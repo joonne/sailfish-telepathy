@@ -20,10 +20,12 @@ Package naming can vary by Sailfish release.
 
 After installing compatible `telepathy-haze`, `libpurple`, TDLib, and a
 TDLib-based `telegram-tdlib` libpurple plugin, create and connect a temporary
-account. Use the Maemo-used `BenWiederhake/tdlib-purple` fork as the initial
-build candidate; the original `ars3niy` source requires exactly TDLib 1.7.9,
-and the fork is archived, so pin and validate the plugin/TDLib pair before
-using this account step. Successful compilation alone is not enough: confirm
+account. Use the `maemo-leste-upstream-forks/tdlib-purple` fork (TDLib 1.8.35) as the
+build candidate; it stores the TDLib session outside Haze's temporary
+directory. Pin and validate the plugin/TDLib pair before using this account
+step. Stock Haze cannot prompt for the Telegram login code, so the session
+is created by the Telegram account plugin and its login helper (not yet
+written); `add-account` below is a diagnostic fallback. Successful compilation alone is not enough: confirm
 that Telegram login completes.
 
 ```sh
