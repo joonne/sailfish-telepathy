@@ -3,3 +3,5 @@
 # telepathy-haze by Simon McVittie (4DE8FF2A63C7CC90).
 libpurple 0ffc9994def10260f98a55cd132deefa8dc4a9835451cc0e982747bd458e2356 https://downloads.sourceforge.net/project/pidgin/Pidgin/2.14.14/pidgin-2.14.14.tar.bz2
 telepathy-haze 3e76049c05f2cd5900c5c0c1cfebdf7ae79eec987a599f1090946673c5b8f9c9 https://telepathy.freedesktop.org/releases/telepathy-haze/telepathy-haze-0.8.0.tar.gz
+tdlib ae6701e6a11913b186778c6b124989888f2d6a83204f8e61b068914feab2fde7 https://github.com/tdlib/td/archive/8d08b34e22a08e58db8341839c4e18ee06c516c5.tar.gz
+tdlib-purple 6fcdf193e99c7a60fc66afd3fe8db0f6522e5ecc3076d3e84d2afa35b380e177 https://github.com/maemo-leste-upstream-forks/tdlib-purple/archive/2681f09490cf55554ce6010ceb24e60d0ab9c2a7.tar.gz
