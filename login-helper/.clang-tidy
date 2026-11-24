@@ -1,0 +1,2 @@
+Checks: 'bugprone-*,cert-*,clang-analyzer-*,misc-*,performance-*,readability-*,-readability-identifier-length,-readability-magic-numbers,-misc-include-cleaner,-bugprone-easily-swappable-parameters'
+WarningsAsErrors: '*'
