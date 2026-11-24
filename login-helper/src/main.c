@@ -22,7 +22,9 @@
 static const char introspection_xml[]
     = "<node>"
       "  <interface name='" INTERFACE "'>"
-      "    <method name='Start'><arg type='s' name='phone' direction='in'/></method>"
+      "    <method name='Start'>"
+      "      <arg type='s' name='phone' direction='in'/><arg type='s' name='account' direction='out'/>"
+      "    </method>"
       "    <method name='Submit'><arg type='s' name='value' direction='in'/></method>"
       "    <method name='Cancel'/>"
       "    <signal name='StateChanged'>"
@@ -68,7 +70,29 @@ quit_if_idle (gpointer data)
   return G_SOURCE_REMOVE;
 }
 
-/* Applies an event; on a state change publishes it, and once finished closes the session. */
+static void
+publish (void)
+{
+  g_dbus_connection_emit_signal (app.bus, NULL, OBJECT_PATH, INTERFACE, "StateChanged",
+                                 g_variant_new ("(ss)", login_state_name (app.state), app.detail), NULL);
+}
+
+/* Closes the session before announcing the result: tdlib-purple closes TDLib synchronously,
+ * so once "done" is seen the session database is free for telepathy-haze. Runs from idle
+ * because the triggering libpurple callbacks run inside tdlib-purple's own client. */
+static gboolean
+finish (gpointer data)
+{
+  (void) data;
+  if (app.account != NULL && !purple_account_is_disconnected (app.account)) {
+    purple_account_disconnect (app.account);
+  }
+  publish ();
+  g_timeout_add_seconds (FINISH_DELAY_SECONDS, quit, NULL);
+  return G_SOURCE_REMOVE;
+}
+
+/* Applies an event and publishes any state change. */
 static void
 apply (LoginEvent event, const char *detail)
 {
@@ -79,14 +103,10 @@ apply (LoginEvent event, const char *detail)
   app.state = next;
   g_free (app.detail);
   app.detail = g_strdup (detail != NULL ? detail : "");
-  g_dbus_connection_emit_signal (app.bus, NULL, OBJECT_PATH, INTERFACE, "StateChanged",
-                                 g_variant_new ("(ss)", login_state_name (next), app.detail), NULL);
-
   if (next == LOGIN_STATE_DONE || next == LOGIN_STATE_FAILED) {
-    if (app.account != NULL && !purple_account_is_disconnected (app.account)) {
-      purple_account_disconnect (app.account);
-    }
-    g_timeout_add_seconds (FINISH_DELAY_SECONDS, quit, NULL);
+    g_idle_add (finish, NULL);
+  } else {
+    publish ();
   }
 }
 
@@ -235,7 +255,7 @@ start (GDBusMethodInvocation *invocation, const char *text)
                                                      G_BUS_NAME_WATCHER_FLAGS_NONE, NULL, caller_vanished,
                                                      NULL, NULL);
   apply (event_of (LOGIN_EVENT_START), NULL);
-  g_dbus_method_invocation_return_value (invocation, NULL);
+  g_dbus_method_invocation_return_value (invocation, g_variant_new ("(s)", phone));
 
   app.account = purple_account_new (phone, PROTOCOL);
   purple_accounts_add (app.account);

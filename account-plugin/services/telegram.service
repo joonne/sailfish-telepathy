@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- No auth group: Mission Control's accounts bridge takes the Telepathy account
+     name from param-account, and the Telegram session is stored by TDLib. -->
+<service id="telegram">
+    <type>IM</type>
+    <provider>telegram</provider>
+    <name>Telegram</name>
+    <icon>image://theme/icon-m-chat</icon>
+
+    <template>
+        <group name="telepathy">
+            <setting name="manager">haze</setting>
+            <setting name="protocol">telegram-tdlib</setting>
+            <setting name="ConnectAutomatically" type="b">true</setting>
+        </group>
+    </template>
+</service>

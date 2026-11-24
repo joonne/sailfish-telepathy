@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE provider>
+<provider version="1.0" id="telegram">
+    <name>Telegram</name>
+    <description>Telegram messaging in the Messages app</description>
+    <icon>/usr/share/pixmaps/pidgin/protocols/48/telegram.png</icon>
+
+    <tags>
+        <tag>user-group:account-telegram</tag>
+    </tags>
+</provider>

@@ -1,0 +1,45 @@
+Name:       sailfish-account-telegram
+Summary:    Telegram account for Sailfish OS Settings and Messages
+Version:    0.1.0
+Release:    1
+License:    GPLv2+
+BuildArch:  noarch
+Source0:    %{name}-%{version}.tar.gz
+Requires:   jolla-settings-accounts
+Requires:   nemo-qml-plugin-dbus-qt5
+Requires:   telepathy-haze
+Requires:   tdlib-purple
+Requires:   telegram-tdlib-login
+Requires(post): /usr/libexec/manage-groups
+Requires(postun): /usr/libexec/manage-groups
+
+%description
+Adds Telegram to Settings > Accounts. Signing in there makes Telegram chats
+appear in the Messages app through Telepathy.
+
+%prep
+%setup -q -n %{name}-%{version}
+
+%build
+
+%install
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/providers providers/telegram.provider
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/services services/telegram.service
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/*.qml
+
+%post
+/usr/libexec/manage-groups add account-telegram || :
+
+%postun
+if [ "$1" -eq 0 ]; then
+    /usr/libexec/manage-groups remove account-telegram || :
+fi
+
+%files
+%{_datadir}/accounts/providers/telegram.provider
+%{_datadir}/accounts/services/telegram.service
+%{_datadir}/accounts/ui/telegram.qml
+%{_datadir}/accounts/ui/telegram-settings.qml
+%{_datadir}/accounts/ui/TelegramBusyPage.qml
+%{_datadir}/accounts/ui/TelegramInputDialog.qml
+%{_datadir}/accounts/ui/TelegramLogin.qml
