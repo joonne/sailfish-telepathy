@@ -1,0 +1,33 @@
+#!/bin/sh
+
+# Build one package from packaging/<package>/ with the Sailfish SDK.
+# The pinned tarball (sources.txt) is fetched, verified, and extracted fresh
+# into packaging/<package>/upstream/ so %prep patches apply to clean sources.
+# RPMs go to packaging/RPMS/, which later builds also use for BuildRequires.
+#
+# Usage: packaging/build.sh <package> [sfdk-target]
+
+set -eu
+
+[ "$#" -ge 1 ] || { printf 'usage: %s <package> [sfdk-target]\n' "$0" >&2; exit 2; }
+package=$1
+target=${2:-SailfishOS-5.2.0.20-aarch64}
+here=$(cd "$(dirname "$0")" && pwd)
+dir="$here/$package"
+
+[ -d "$dir/rpm" ] || { printf 'error: no such package: %s\n' "$package" >&2; exit 1; }
+
+"$here/fetch-sources.sh"
+
+url=$(awk -v p="$package" '$1 == p { print $3 }' "$here/sources.txt")
+[ -n "$url" ] || { printf 'error: %s has no entry in sources.txt\n' "$package" >&2; exit 1; }
+
+rm -rf "$dir/upstream"
+mkdir "$dir/upstream"
+tar -xf "$dir/rpm/${url##*/}" -C "$dir/upstream" --strip-components=1
+
+mkdir -p "$here/RPMS"
+cd "$dir"
+sfdk -c target="$target" -c no-vcs-apply \
+    -c output-dir="$here/RPMS" -c search-output-dir \
+    build --prepare

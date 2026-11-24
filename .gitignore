@@ -1,0 +1,5 @@
+/packaging/*/rpm/*.tar.*
+/packaging/RPMS/
+/packaging/*/RPMS/
+/packaging/*/.sfdk/
+/packaging/*/upstream/
