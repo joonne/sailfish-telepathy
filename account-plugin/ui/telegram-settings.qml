@@ -52,6 +52,16 @@ AccountSettingsAgent {
                 anchors.top: header.bottom
                 accountProvider: root.accountProvider
                 accountDisplayName: account.displayName
+
+                // Going offline should not wait for the page to close.
+                onAccountEnabledChanged: {
+                    if (account.status !== Account.Initialized && account.status !== Account.Synced)
+                        return
+                    if (account.enabled === accountEnabled)
+                        return
+                    account.enabled = accountEnabled
+                    account.sync()
+                }
             }
 
             VerticalScrollDecorator {}
