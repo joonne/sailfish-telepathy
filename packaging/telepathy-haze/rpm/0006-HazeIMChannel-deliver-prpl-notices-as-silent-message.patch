@@ -1,0 +1,284 @@
+From 5c2b7c293c2e234ff4d4b45088845f80fb7101c8 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 14:58:12 +0200
+Subject: [PATCH 6/6] HazeIMChannel: deliver prpl notices as silent messages
+
+tdlib-purple reports what it cannot render as plain text notices:
+polls, pins, stories, locations, calls, send failures, self-destructing
+content and so on. It writes them with PURPLE_MESSAGE_SYSTEM, or with
+NO_LOG alone, and Haze dropped all of them.
+
+Route SYSTEM or NO_LOG without NO_LINKIFY to a Normal message from the
+contact, with the "silent" header set. commhistoryd drops the Notice
+type, but it stores a silent Normal message and only skips the
+notification. libpurple core status chatter (SYSTEM|NO_LINKIFY, such
+as alias changes and room joins) is still ignored. ERROR, including
+ERROR|NO_LOG, still becomes a delivery report.
+
+tdlib-purple passes timestamp 0 for NO_LOG notices. That no longer
+becomes message-sent 0, which commhistoryd would store as 1970.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/im-channel.c           |  14 +++--
+ src/message-route.c        |  34 +++++++++++++
+ src/message-route.h        |   5 ++
+ tests/test-message-route.c | 102 +++++++++++++++++++++++++++++++++++--
+ 4 files changed, 147 insertions(+), 8 deletions(-)
+
+diff --git a/src/im-channel.c b/src/im-channel.c
+index c674714..c485f66 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -738,6 +738,7 @@ haze_im_channel_start (HazeIMChannel *self)
+ 
+ static TpMessage *
+ _make_message (HazeIMChannel *self,
++               HazeMessageRoute route,
+                TpHandle sender,
+                char *text_plain,
+                PurpleMessageFlags flags,
+@@ -756,10 +757,12 @@ _make_message (HazeIMChannel *self,
+   tp_cm_message_set_sender (message, sender);
+   tp_message_set_uint32 (message, 0, "message-type", type);
+ 
+-  /* FIXME: the second half of this test shouldn't be necessary but prpl-jabber
+-   *        or the test are broken.
+-   */
+-  if (flags & PURPLE_MESSAGE_DELAYED || mtime != now)
++  /* Notices are Normal messages: commhistoryd drops the Notice type. Being
++   * silent, they are stored without a notification. */
++  if (haze_message_route_is_silent (route))
++    tp_message_set_boolean (message, 0, "silent", TRUE);
++
++  if (haze_message_has_sent_time (flags, mtime, now))
+     tp_message_set_int64 (message, 0, "message-sent", mtime);
+ 
+   tp_message_set_int64 (message, 0, "message-received", now);
+@@ -823,8 +826,9 @@ haze_im_channel_receive (HazeIMChannel *self,
+      * scrollback in its model only and never writes it to the database. */
+     case HAZE_MESSAGE_ROUTE_RECEIVED:
+     case HAZE_MESSAGE_ROUTE_REMOTE_SENT:
++    case HAZE_MESSAGE_ROUTE_NOTICE:
+       tp_message_mixin_take_received ((GObject *) self,
+-          _make_message (self, sender, text_plain, flags, mtime));
++          _make_message (self, route, sender, text_plain, flags, mtime));
+       break;
+     case HAZE_MESSAGE_ROUTE_LOCAL_ECHO:
+       /* Do nothing: the message mixin emitted sent for us. */
+diff --git a/src/message-route.c b/src/message-route.c
+index 65b583b..0728a23 100644
+--- a/src/message-route.c
++++ b/src/message-route.c
+@@ -16,6 +16,17 @@ has_flag (guint flags,
+   return (flags & (guint) flag) != 0;
+ }
+ 
++/* tdlib-purple writes its notices with SYSTEM or NO_LOG alone (see its
++ * getNotificationFlags). libpurple core adds NO_LINKIFY to its own status
++ * chatter ("X is now known as Y", room joins and parts). */
++static gboolean
++is_prpl_notice (guint flags)
++{
++  return (has_flag (flags, PURPLE_MESSAGE_SYSTEM)
++          || has_flag (flags, PURPLE_MESSAGE_NO_LOG))
++      && !has_flag (flags, PURPLE_MESSAGE_NO_LINKIFY);
++}
++
+ HazeMessageRoute
+ haze_message_route (guint flags)
+ {
+@@ -36,6 +47,11 @@ haze_message_route (guint flags)
+       return HAZE_MESSAGE_ROUTE_DELIVERY_ERROR;
+     }
+ 
++  if (is_prpl_notice (flags))
++    {
++      return HAZE_MESSAGE_ROUTE_NOTICE;
++    }
++
+   return HAZE_MESSAGE_ROUTE_IGNORED;
+ }
+ 
+@@ -48,3 +64,21 @@ haze_message_route_sender (HazeMessageRoute route,
+       ? self_handle
+       : contact_handle;
+ }
++
++gboolean
++haze_message_route_is_silent (HazeMessageRoute route)
++{
++  return route == HAZE_MESSAGE_ROUTE_NOTICE;
++}
++
++/* Upstream Haze also treats any mtime other than "now" as a sent time
++ * (FIXME there: prpl-jabber or its test is broken). A zero mtime, as
++ * tdlib-purple uses for NO_LOG notices, means unknown: never 1970. */
++gboolean
++haze_message_has_sent_time (guint flags,
++                            time_t mtime,
++                            time_t now)
++{
++  return mtime > 0
++      && (has_flag (flags, PURPLE_MESSAGE_DELAYED) || mtime != now);
++}
+diff --git a/src/message-route.h b/src/message-route.h
+index c662c0d..d405e09 100644
+--- a/src/message-route.h
++++ b/src/message-route.h
+@@ -18,12 +18,17 @@ typedef enum {
+     HAZE_MESSAGE_ROUTE_REMOTE_SENT,    /* sent by us from another device */
+     HAZE_MESSAGE_ROUTE_LOCAL_ECHO,     /* sent by us via Telepathy */
+     HAZE_MESSAGE_ROUTE_DELIVERY_ERROR, /* sending failed */
++    HAZE_MESSAGE_ROUTE_NOTICE,         /* prpl notice (call, poll, error...) */
+     HAZE_MESSAGE_ROUTE_IGNORED,
+ } HazeMessageRoute;
+ 
+ /* flags: a bitwise OR of PurpleMessageFlags */
+ HazeMessageRoute haze_message_route (guint flags);
+ 
++gboolean haze_message_has_sent_time (guint flags, time_t mtime, time_t now);
++
++gboolean haze_message_route_is_silent (HazeMessageRoute route);
++
+ guint haze_message_route_sender (HazeMessageRoute route, guint self_handle,
+     guint contact_handle);
+ 
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+index 397b2aa..e005722 100644
+--- a/tests/test-message-route.c
++++ b/tests/test-message-route.c
+@@ -33,10 +33,10 @@ test_error_is_routed_as_delivery_error (void)
+ }
+ 
+ static void
+-test_system_notice_is_ignored (void)
++test_system_notice_is_routed_as_notice (void)
+ {
+   g_assert_cmpint (haze_message_route (PURPLE_MESSAGE_SYSTEM),
+-      ==, HAZE_MESSAGE_ROUTE_IGNORED);
++      ==, HAZE_MESSAGE_ROUTE_NOTICE);
+ }
+ 
+ static void
+@@ -55,6 +55,75 @@ test_received_sender_is_contact (void)
+       ==, 7);
+ }
+ 
++static void
++test_no_log_notice_is_routed_as_notice (void)
++{
++  g_assert_cmpint (haze_message_route (PURPLE_MESSAGE_NO_LOG),
++      ==, HAZE_MESSAGE_ROUTE_NOTICE);
++}
++
++static void
++test_core_status_chatter_is_ignored (void)
++{
++  /* libpurple core status chatter, e.g. "%s is now known as %s" */
++  g_assert_cmpint (
++      haze_message_route (
++          (guint) PURPLE_MESSAGE_SYSTEM | (guint) PURPLE_MESSAGE_NO_LINKIFY),
++      ==, HAZE_MESSAGE_ROUTE_IGNORED);
++}
++
++static void
++test_error_notice_stays_delivery_error (void)
++{
++  /* tdlib-purple's getNotificationFlags keeps ERROR|NO_LOG */
++  g_assert_cmpint (
++      haze_message_route (
++          (guint) PURPLE_MESSAGE_ERROR | (guint) PURPLE_MESSAGE_NO_LOG),
++      ==, HAZE_MESSAGE_ROUTE_DELIVERY_ERROR);
++}
++
++static void
++test_notice_is_silent (void)
++{
++  g_assert_true (haze_message_route_is_silent (HAZE_MESSAGE_ROUTE_NOTICE));
++}
++
++static void
++test_zero_timestamp_has_no_sent_time (void)
++{
++  /* tdlib-purple passes timestamp 0 for NO_LOG notices */
++  g_assert_false (haze_message_has_sent_time (PURPLE_MESSAGE_NO_LOG, 0,
++      1700000000));
++}
++
++static void
++test_past_timestamp_is_sent_time (void)
++{
++  g_assert_true (haze_message_has_sent_time (PURPLE_MESSAGE_RECV,
++      1699999000, 1700000000));
++}
++
++static void
++test_current_timestamp_is_not_sent_time (void)
++{
++  g_assert_false (haze_message_has_sent_time (PURPLE_MESSAGE_RECV,
++      1700000000, 1700000000));
++}
++
++static void
++test_notice_sender_is_contact (void)
++{
++  g_assert_cmpuint (
++      haze_message_route_sender (HAZE_MESSAGE_ROUTE_NOTICE, 1, 7),
++      ==, 7);
++}
++
++static void
++test_received_is_not_silent (void)
++{
++  g_assert_false (haze_message_route_is_silent (HAZE_MESSAGE_ROUTE_RECEIVED));
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -73,7 +142,7 @@ main (int argc, char **argv)
+       test_error_is_routed_as_delivery_error);
+ 
+   g_test_add_func ("/message-route/system",
+-      test_system_notice_is_ignored);
++      test_system_notice_is_routed_as_notice);
+ 
+   g_test_add_func ("/message-route/sender/remote-sent",
+       test_remote_sent_sender_is_self);
+@@ -81,5 +150,32 @@ main (int argc, char **argv)
+   g_test_add_func ("/message-route/sender/received",
+       test_received_sender_is_contact);
+ 
++  g_test_add_func ("/message-route/no-log",
++      test_no_log_notice_is_routed_as_notice);
++
++  g_test_add_func ("/message-route/core-chatter",
++      test_core_status_chatter_is_ignored);
++
++  g_test_add_func ("/message-route/error-no-log",
++      test_error_notice_stays_delivery_error);
++
++  g_test_add_func ("/message-route/silent/notice",
++      test_notice_is_silent);
++
++  g_test_add_func ("/message-route/sent-time/zero",
++      test_zero_timestamp_has_no_sent_time);
++
++  g_test_add_func ("/message-route/sent-time/past",
++      test_past_timestamp_is_sent_time);
++
++  g_test_add_func ("/message-route/sent-time/now",
++      test_current_timestamp_is_not_sent_time);
++
++  g_test_add_func ("/message-route/sender/notice",
++      test_notice_sender_is_contact);
++
++  g_test_add_func ("/message-route/silent/received",
++      test_received_is_not_silent);
++
+   return g_test_run ();
+ }
+-- 
+2.56.1
+
