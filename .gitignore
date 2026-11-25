@@ -3,3 +3,4 @@
 /packaging/*/RPMS/
 /packaging/*/.sfdk/
 /packaging/*/upstream/
+/packaging/*/defines.local

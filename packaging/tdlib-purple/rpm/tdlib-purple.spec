@@ -1,9 +1,12 @@
 %global commit 2681f09490cf55554ce6010ceb24e60d0ab9c2a7
+# Our own Telegram API credentials (my.telegram.org); the built-in default
+# is the public TDLib example, which Telegram rejects with API_ID_PUBLISHED_FLOOD.
+# Kept out of git: packaging/build.sh defines them from tdlib-purple/defines.local.
 
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    1
+Release:    2
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -23,12 +26,16 @@ telepathy-haze it provides Telegram accounts to Telepathy.
 %autosetup -n %{name}-%{version}/upstream
 
 %build
+test -n "%{?tg_api_id}" -a -n "%{?tg_api_hash}" || {
+    echo "error: define tg_api_id and tg_api_hash in packaging/tdlib-purple/defines.local" >&2; exit 1; }
 mkdir -p build
 cd build
 cmake .. \
     -DCMAKE_INSTALL_PREFIX=%{_prefix} \
     -DCMAKE_BUILD_TYPE=Release \
-    -DNoVoip=TRUE
+    -DNoVoip=TRUE \
+    -DAPI_ID=%{tg_api_id} \
+    -DAPI_HASH=%{tg_api_hash}
 %make_build
 
 %install

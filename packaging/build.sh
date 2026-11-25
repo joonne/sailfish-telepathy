@@ -26,8 +26,16 @@ rm -rf "$dir/upstream"
 mkdir "$dir/upstream"
 tar -xf "$dir/rpm/${url##*/}" -C "$dir/upstream" --strip-components=1
 
+# Local, untracked rpm macros: one "name value" per line.
+set --
+if [ -f "$dir/defines.local" ]; then
+    while read -r name value; do
+        if [ -n "$name" ]; then set -- "$@" --define "$name $value"; fi
+    done < "$dir/defines.local"
+fi
+
 mkdir -p "$here/RPMS"
 cd "$dir"
 sfdk -c target="$target" -c no-vcs-apply \
     -c output-dir="$here/RPMS" -c search-output-dir \
-    build --prepare
+    build --prepare -- "$@"
