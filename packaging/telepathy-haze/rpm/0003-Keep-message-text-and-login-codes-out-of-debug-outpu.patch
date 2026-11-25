@@ -1,0 +1,367 @@
+From 94ecac3fbf540be8353fc15d7f13148f8b663442 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 11:16:55 +0200
+Subject: [PATCH 4/4] Keep message text and login codes out of debug output
+
+Haze logged the full text of ignored messages, and the leaky request
+stubs logged default values, which can carry a login code. All libpurple
+debug output, including tdlib-purple's "Authentication code entered"
+lines, went into the TpDebugSender in every case. The sender's cache
+keeps recent messages for any D-Bus client to read with GetMessages.
+
+- Ignored messages are now described only by size and flags
+  (haze_message_summary).
+- The request stub no longer logs default_value.
+- libpurple debug output goes to g_log only with HAZE_DEBUG=purple, as
+  before, and to the debug sender only while a debug client has it
+  enabled. Otherwise it is dropped (haze_purple_debug_destination).
+
+The pure helpers live in a libhaze-pure convenience library shared by
+telepathy-haze and the GTest programs. Linking that library replaces
+compiling ../src files directly in tests/.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am          | 13 ++++++--
+ src/debug.c              | 33 ++++++++++++++++++--
+ src/im-channel-factory.c |  9 ++++--
+ src/im-channel.c         |  9 ++++--
+ src/privacy.c            | 30 +++++++++++++++++++
+ src/privacy.h            | 29 ++++++++++++++++++
+ src/request.c            |  1 -
+ tests/Makefile.am        | 10 +++----
+ tests/test-privacy.c     | 65 ++++++++++++++++++++++++++++++++++++++++
+ 9 files changed, 182 insertions(+), 17 deletions(-)
+ create mode 100644 src/privacy.c
+ create mode 100644 src/privacy.h
+ create mode 100644 tests/test-privacy.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index db6f2ac..da4aeb8 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -45,8 +45,6 @@ telepathy_haze_SOURCES = main.c \
+                          im-channel.c \
+                          im-channel-factory.c \
+                          im-channel-factory.h \
+-                         message-route.c \
+-                         message-route.h \
+                          notify.c \
+                          notify.h \
+                          protocol.c \
+@@ -57,7 +55,16 @@ telepathy_haze_SOURCES = main.c \
+                          util.h \
+                          $(haze_media_sources)
+ 
+-telepathy_haze_LDADD = $(top_builddir)/extensions/libhaze-extensions.la
++# Pure helpers without GObject or Telepathy dependencies, shared with the
++# unit tests in tests/.
++noinst_LTLIBRARIES = libhaze-pure.la
++libhaze_pure_la_SOURCES = message-route.c \
++                          message-route.h \
++                          privacy.c \
++                          privacy.h
++
++telepathy_haze_LDADD = $(top_builddir)/extensions/libhaze-extensions.la \
++                       libhaze-pure.la
+ 
+ AM_CFLAGS = \
+ 	-I$(top_srcdir) \
+diff --git a/src/debug.c b/src/debug.c
+index 976332b..5aeb6b0 100644
+--- a/src/debug.c
++++ b/src/debug.c
+@@ -27,6 +27,8 @@
+ #include <telepathy-glib/debug.h>
+ #include <telepathy-glib/debug-sender.h>
+ 
++#include "privacy.h"
++
+ 
+ typedef enum
+ {
+@@ -91,6 +93,18 @@ log_to_debug_sender (const gchar *domain,
+     g_object_unref (dbg);
+ }
+ 
++static gboolean
++debug_sender_enabled (void)
++{
++    TpDebugSender *dbg = tp_debug_sender_dup ();
++    gboolean enabled = FALSE;
++
++    g_object_get (dbg, "enabled", &enabled, NULL);
++    g_object_unref (dbg);
++
++    return enabled;
++}
++
+ static void
+ haze_debug_print (PurpleDebugLevel level,
+                   const char *category,
+@@ -101,11 +115,24 @@ haze_debug_print (PurpleDebugLevel level,
+     GLogLevelFlags log_level = debug_level_map[level];
+ 
+     /* The default log handler catches g_log. Calling log_to_debug_sender
+-     * and g_log duplicates debug messages */
+-    if (flags & HAZE_DEBUG_PURPLE)
++     * and g_log duplicates debug messages.
++     *
++     * Prpls log message text and login codes, so purple output only goes
++     * somewhere if HAZE_DEBUG=purple was asked for or a debug client is
++     * listening; otherwise it would sit in the debug sender's cache. */
++    switch (haze_purple_debug_destination ((flags & HAZE_DEBUG_PURPLE) != 0,
++        debug_sender_enabled ()))
++      {
++      case HAZE_PURPLE_DEBUG_LOG:
+         g_log (domain, log_level, "%s", argh);
+-    else
++        break;
++      case HAZE_PURPLE_DEBUG_SENDER:
+         log_to_debug_sender (domain, log_level, argh);
++        break;
++      case HAZE_PURPLE_DEBUG_DROP:
++      default:
++        break;
++      }
+ 
+     g_free (domain);
+     g_free(argh);
+diff --git a/src/im-channel-factory.c b/src/im-channel-factory.c
+index 3fb9824..1aecddd 100644
+--- a/src/im-channel-factory.c
++++ b/src/im-channel-factory.c
+@@ -32,6 +32,7 @@
+ #include <telepathy-glib/interfaces.h>
+ 
+ #include "debug.h"
++#include "privacy.h"
+ #include "im-channel.h"
+ #include "connection.h"
+ 
+@@ -418,8 +419,12 @@ haze_write_conv (PurpleConversation *conv,
+             haze_write_im (conv, name, message, flags, mtime);
+             break;
+         default:
+-            DEBUG ("ignoring message to conv type %u (flags=%u; message=%s)",
+-                type, flags, message);
++            {
++                gchar *summary = haze_message_summary (message, flags);
++
++                DEBUG ("ignoring %s to conv type %u", summary, type);
++                g_free (summary);
++            }
+     }
+ }
+ 
+diff --git a/src/im-channel.c b/src/im-channel.c
+index f989203..c674714 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -29,6 +29,7 @@
+ #include "connection.h"
+ #include "debug.h"
+ #include "message-route.h"
++#include "privacy.h"
+ 
+ /* properties */
+ enum
+@@ -834,8 +835,12 @@ haze_im_channel_receive (HazeIMChannel *self,
+       break;
+     case HAZE_MESSAGE_ROUTE_IGNORED:
+     default:
+-      DEBUG ("channel %u: ignoring message %s with flags %u",
+-          self->priv->handle, text_plain, flags);
++      {
++        gchar *summary = haze_message_summary (text_plain, flags);
++
++        DEBUG ("channel %u: ignoring %s", self->priv->handle, summary);
++        g_free (summary);
++      }
+     }
+ 
+   g_free (text_plain);
+diff --git a/src/privacy.c b/src/privacy.c
+new file mode 100644
+index 0000000..4f0b402
+--- /dev/null
++++ b/src/privacy.c
+@@ -0,0 +1,30 @@
++/*
++ * privacy.c — keep message contents and secrets out of debug output
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "privacy.h"
++
++#include <string.h>
++
++gchar *
++haze_message_summary (const gchar *text,
++                      PurpleMessageFlags flags)
++{
++  return g_strdup_printf ("%" G_GSIZE_FORMAT "-byte message, flags 0x%x",
++      text != NULL ? strlen (text) : 0, (guint) flags);
++}
++
++HazePurpleDebugDestination
++haze_purple_debug_destination (gboolean log_purple,
++                               gboolean sender_enabled)
++{
++  if (log_purple)
++    return HAZE_PURPLE_DEBUG_LOG;
++
++  return sender_enabled ? HAZE_PURPLE_DEBUG_SENDER : HAZE_PURPLE_DEBUG_DROP;
++}
+diff --git a/src/privacy.h b/src/privacy.h
+new file mode 100644
+index 0000000..005693b
+--- /dev/null
++++ b/src/privacy.h
+@@ -0,0 +1,29 @@
++#ifndef HAZE_PRIVACY_H
++#define HAZE_PRIVACY_H
++/*
++ * privacy.h — keep message contents and secrets out of debug output
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <libpurple/conversation.h>
++
++G_BEGIN_DECLS
++
++typedef enum {
++    HAZE_PURPLE_DEBUG_DROP,
++    HAZE_PURPLE_DEBUG_SENDER,
++    HAZE_PURPLE_DEBUG_LOG
++} HazePurpleDebugDestination;
++
++HazePurpleDebugDestination haze_purple_debug_destination (
++    gboolean log_purple, gboolean sender_enabled);
++
++gchar *haze_message_summary (const gchar *text, PurpleMessageFlags flags);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/request.c b/src/request.c
+index 8aa7bc9..7b0ba1d 100644
+--- a/src/request.c
++++ b/src/request.c
+@@ -51,7 +51,6 @@ haze_request_input (const char *title,
+     DEBUG ("    title: %s", (title ? title : "(null)"));
+     DEBUG ("    primary: %s", (primary ? primary : "(null)"));
+     DEBUG ("    secondary: %s", (secondary ? secondary : "(null)"));
+-    DEBUG ("    default_value: %s", default_value ? default_value : "(null)");
+ 
+     return NULL;
+ }
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 665c483..c272843 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -6,13 +6,11 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-message-route
++TESTS = test-message-route test-privacy
+ check_PROGRAMS = $(TESTS)
+ 
+-test_message_route_SOURCES = \
+-	test-message-route.c \
+-	$(top_srcdir)/src/message-route.c \
+-	$(top_srcdir)/src/message-route.h
++test_message_route_SOURCES = test-message-route.c
++test_privacy_SOURCES = test-privacy.c
+ 
+ AM_CFLAGS = \
+ 	-I$(top_srcdir) \
+@@ -20,4 +18,4 @@ AM_CFLAGS = \
+ 	@PURPLE_CFLAGS@ \
+ 	@GLIB_CFLAGS@
+ 
+-LDADD = @PURPLE_LIBS@ @GLIB_LIBS@
++LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+diff --git a/tests/test-privacy.c b/tests/test-privacy.c
+new file mode 100644
+index 0000000..4552a41
+--- /dev/null
++++ b/tests/test-privacy.c
+@@ -0,0 +1,65 @@
++#include <glib.h>
++
++#include "src/privacy.h"
++
++static void
++test_message_summary_has_size_and_flags_only (void)
++{
++  gchar *summary = haze_message_summary ("hello", PURPLE_MESSAGE_SYSTEM);
++
++  g_assert_cmpstr (summary, ==, "5-byte message, flags 0x4");
++  g_free (summary);
++}
++
++static void
++test_message_summary_accepts_null_text (void)
++{
++  gchar *summary = haze_message_summary (NULL, 0);
++
++  g_assert_cmpstr (summary, ==, "0-byte message, flags 0x0");
++  g_free (summary);
++}
++
++static void
++test_purple_debug_is_dropped_when_nobody_listens (void)
++{
++  g_assert_cmpint (haze_purple_debug_destination (FALSE, FALSE),
++      ==, HAZE_PURPLE_DEBUG_DROP);
++}
++
++static void
++test_purple_debug_goes_to_enabled_debug_sender (void)
++{
++  g_assert_cmpint (haze_purple_debug_destination (FALSE, TRUE),
++      ==, HAZE_PURPLE_DEBUG_SENDER);
++}
++
++static void
++test_purple_debug_is_logged_when_explicitly_requested (void)
++{
++  g_assert_cmpint (haze_purple_debug_destination (TRUE, FALSE),
++      ==, HAZE_PURPLE_DEBUG_LOG);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/privacy/message-summary",
++      test_message_summary_has_size_and_flags_only);
++
++  g_test_add_func ("/privacy/message-summary/null",
++      test_message_summary_accepts_null_text);
++
++  g_test_add_func ("/privacy/purple-debug/nobody-listens",
++      test_purple_debug_is_dropped_when_nobody_listens);
++
++  g_test_add_func ("/privacy/purple-debug/sender-enabled",
++      test_purple_debug_goes_to_enabled_debug_sender);
++
++  g_test_add_func ("/privacy/purple-debug/requested",
++      test_purple_debug_is_logged_when_explicitly_requested);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

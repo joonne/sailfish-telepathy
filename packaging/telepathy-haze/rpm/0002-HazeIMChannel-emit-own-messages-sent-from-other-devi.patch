@@ -1,0 +1,322 @@
+From f5c75239bb73e47181ecdb40df9d16e5529f3996 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 11:02:01 +0200
+Subject: [PATCH 2/4] HazeIMChannel: emit own messages sent from other devices
+
+libpurple flags messages that the user sent from another client with
+PURPLE_MESSAGE_SEND|PURPLE_MESSAGE_REMOTE_SEND (tdlib-purple does this
+for Telegram). Haze dropped every SEND message, assuming it was the echo
+of one sent through Telepathy, so these messages were lost.
+
+Emit them as received messages whose sender is the connection's self
+handle. commhistoryd stores such messages as outbound and read. Unlike
+the Maemo Leste fork, do not use the libpurple "who" (the self display
+name) as a contact id, and do not mark them as scrollback, because
+commhistoryd never writes scrollback to its database.
+
+The flag classification and sender choice are pure helpers in
+message-route.[ch], covered by a GTest program run by "make check".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am            |  2 +
+ src/im-channel.c           | 38 ++++++++++++-----
+ src/message-route.c        | 37 +++++++++++++++++
+ src/message-route.h        | 31 ++++++++++++++
+ tests/Makefile.am          | 16 ++++++++
+ tests/test-message-route.c | 84 ++++++++++++++++++++++++++++++++++++++
+ 6 files changed, 197 insertions(+), 11 deletions(-)
+ create mode 100644 src/message-route.c
+ create mode 100644 src/message-route.h
+ create mode 100644 tests/test-message-route.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index bc9fd28..db6f2ac 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -45,6 +45,8 @@ telepathy_haze_SOURCES = main.c \
+                          im-channel.c \
+                          im-channel-factory.c \
+                          im-channel-factory.h \
++                         message-route.c \
++                         message-route.h \
+                          notify.c \
+                          notify.h \
+                          protocol.c \
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 8301e7e..f989203 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -28,6 +28,7 @@
+ #include "im-channel.h"
+ #include "connection.h"
+ #include "debug.h"
++#include "message-route.h"
+ 
+ /* properties */
+ enum
+@@ -736,6 +737,7 @@ haze_im_channel_start (HazeIMChannel *self)
+ 
+ static TpMessage *
+ _make_message (HazeIMChannel *self,
++               TpHandle sender,
+                char *text_plain,
+                PurpleMessageFlags flags,
+                time_t mtime)
+@@ -750,7 +752,7 @@ _make_message (HazeIMChannel *self,
+   else if (purple_message_meify (text_plain, -1))
+     type = TP_CHANNEL_TEXT_MESSAGE_TYPE_ACTION;
+ 
+-  tp_cm_message_set_sender (message, self->priv->handle);
++  tp_cm_message_set_sender (message, sender);
+   tp_message_set_uint32 (message, 0, "message-type", type);
+ 
+   /* FIXME: the second half of this test shouldn't be necessary but prpl-jabber
+@@ -800,6 +802,10 @@ haze_im_channel_receive (HazeIMChannel *self,
+                          time_t mtime)
+ {
+   gchar *line_broken, *text_plain;
++  HazeMessageRoute route = haze_message_route (flags);
++  TpHandle sender = haze_message_route_sender (route,
++      tp_base_connection_get_self_handle ((TpBaseConnection *) self->priv->conn),
++      self->priv->handle);
+ 
+   /* Replaces newline characters with <br>, which then get turned back into
+    * newlines by purple_markup_strip_html (which replaces "\n" with " ")...
+@@ -808,19 +814,29 @@ haze_im_channel_receive (HazeIMChannel *self,
+   text_plain = purple_markup_strip_html (line_broken);
+   g_free (line_broken);
+ 
+-  if (flags & PURPLE_MESSAGE_RECV)
+-    tp_message_mixin_take_received ((GObject *) self,
+-        _make_message (self, text_plain, flags, mtime));
+-  else if (flags & PURPLE_MESSAGE_SEND)
++  switch (route)
+     {
++    /* Own messages sent from another device are received messages whose
++     * sender is the self handle; commhistoryd stores those as outbound.
++     * They are deliberately not marked as scrollback: commhistoryd keeps
++     * scrollback in its model only and never writes it to the database. */
++    case HAZE_MESSAGE_ROUTE_RECEIVED:
++    case HAZE_MESSAGE_ROUTE_REMOTE_SENT:
++      tp_message_mixin_take_received ((GObject *) self,
++          _make_message (self, sender, text_plain, flags, mtime));
++      break;
++    case HAZE_MESSAGE_ROUTE_LOCAL_ECHO:
+       /* Do nothing: the message mixin emitted sent for us. */
++      break;
++    case HAZE_MESSAGE_ROUTE_DELIVERY_ERROR:
++      tp_message_mixin_take_received ((GObject *) self,
++          _make_delivery_report (self, text_plain));
++      break;
++    case HAZE_MESSAGE_ROUTE_IGNORED:
++    default:
++      DEBUG ("channel %u: ignoring message %s with flags %u",
++          self->priv->handle, text_plain, flags);
+     }
+-  else if (flags & PURPLE_MESSAGE_ERROR)
+-    tp_message_mixin_take_received ((GObject *) self,
+-        _make_delivery_report (self, text_plain));
+-  else
+-    DEBUG ("channel %u: ignoring message %s with flags %u",
+-        self->priv->handle, text_plain, flags);
+ 
+   g_free (text_plain);
+ }
+diff --git a/src/message-route.c b/src/message-route.c
+new file mode 100644
+index 0000000..5f4c0db
+--- /dev/null
++++ b/src/message-route.c
+@@ -0,0 +1,37 @@
++/*
++ * message-route.c — decide what a libpurple message means for Telepathy
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "message-route.h"
++
++HazeMessageRoute
++haze_message_route (PurpleMessageFlags flags)
++{
++  if (flags & PURPLE_MESSAGE_RECV)
++    return HAZE_MESSAGE_ROUTE_RECEIVED;
++
++  if (flags & PURPLE_MESSAGE_SEND)
++    return (flags & PURPLE_MESSAGE_REMOTE_SEND)
++        ? HAZE_MESSAGE_ROUTE_REMOTE_SENT
++        : HAZE_MESSAGE_ROUTE_LOCAL_ECHO;
++
++  if (flags & PURPLE_MESSAGE_ERROR)
++    return HAZE_MESSAGE_ROUTE_DELIVERY_ERROR;
++
++  return HAZE_MESSAGE_ROUTE_IGNORED;
++}
++
++guint
++haze_message_route_sender (HazeMessageRoute route,
++                           guint self_handle,
++                           guint contact_handle)
++{
++  return (route == HAZE_MESSAGE_ROUTE_REMOTE_SENT)
++      ? self_handle
++      : contact_handle;
++}
+diff --git a/src/message-route.h b/src/message-route.h
+new file mode 100644
+index 0000000..308aec2
+--- /dev/null
++++ b/src/message-route.h
+@@ -0,0 +1,31 @@
++#ifndef HAZE_MESSAGE_ROUTE_H
++#define HAZE_MESSAGE_ROUTE_H
++/*
++ * message-route.h — decide what a libpurple message means for Telepathy
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <libpurple/conversation.h>
++
++G_BEGIN_DECLS
++
++typedef enum {
++    HAZE_MESSAGE_ROUTE_RECEIVED,       /* from the remote contact */
++    HAZE_MESSAGE_ROUTE_REMOTE_SENT,    /* sent by us from another device */
++    HAZE_MESSAGE_ROUTE_LOCAL_ECHO,     /* sent by us via Telepathy */
++    HAZE_MESSAGE_ROUTE_DELIVERY_ERROR, /* sending failed */
++    HAZE_MESSAGE_ROUTE_IGNORED
++} HazeMessageRoute;
++
++HazeMessageRoute haze_message_route (PurpleMessageFlags flags);
++
++guint haze_message_route_sender (HazeMessageRoute route, guint self_handle,
++    guint contact_handle);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index af9cb85..665c483 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -5,3 +5,19 @@ SUBDIRS += twisted
+ endif
+ 
+ CLEANFILES = haze-testing.log
++
++TESTS = test-message-route
++check_PROGRAMS = $(TESTS)
++
++test_message_route_SOURCES = \
++	test-message-route.c \
++	$(top_srcdir)/src/message-route.c \
++	$(top_srcdir)/src/message-route.h
++
++AM_CFLAGS = \
++	-I$(top_srcdir) \
++	$(ERROR_CFLAGS) \
++	@PURPLE_CFLAGS@ \
++	@GLIB_CFLAGS@
++
++LDADD = @PURPLE_LIBS@ @GLIB_LIBS@
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+new file mode 100644
+index 0000000..e7507e6
+--- /dev/null
++++ b/tests/test-message-route.c
+@@ -0,0 +1,84 @@
++#include <glib.h>
++
++#include "src/message-route.h"
++
++static void
++test_remote_sent_is_routed_as_own_message (void)
++{
++  g_assert_cmpint (
++      haze_message_route (PURPLE_MESSAGE_SEND | PURPLE_MESSAGE_REMOTE_SEND),
++      ==, HAZE_MESSAGE_ROUTE_REMOTE_SENT);
++}
++
++static void
++test_local_echo_is_routed_as_echo (void)
++{
++  g_assert_cmpint (haze_message_route (PURPLE_MESSAGE_SEND),
++      ==, HAZE_MESSAGE_ROUTE_LOCAL_ECHO);
++}
++
++static void
++test_received_is_routed_as_received (void)
++{
++  g_assert_cmpint (haze_message_route (PURPLE_MESSAGE_RECV),
++      ==, HAZE_MESSAGE_ROUTE_RECEIVED);
++}
++
++static void
++test_error_is_routed_as_delivery_error (void)
++{
++  g_assert_cmpint (haze_message_route (PURPLE_MESSAGE_ERROR),
++      ==, HAZE_MESSAGE_ROUTE_DELIVERY_ERROR);
++}
++
++static void
++test_system_notice_is_ignored (void)
++{
++  g_assert_cmpint (haze_message_route (PURPLE_MESSAGE_SYSTEM),
++      ==, HAZE_MESSAGE_ROUTE_IGNORED);
++}
++
++static void
++test_remote_sent_sender_is_self (void)
++{
++  g_assert_cmpuint (
++      haze_message_route_sender (HAZE_MESSAGE_ROUTE_REMOTE_SENT, 1, 7),
++      ==, 1);
++}
++
++static void
++test_received_sender_is_contact (void)
++{
++  g_assert_cmpuint (
++      haze_message_route_sender (HAZE_MESSAGE_ROUTE_RECEIVED, 1, 7),
++      ==, 7);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/message-route/remote-sent",
++      test_remote_sent_is_routed_as_own_message);
++
++  g_test_add_func ("/message-route/local-echo",
++      test_local_echo_is_routed_as_echo);
++
++  g_test_add_func ("/message-route/received",
++      test_received_is_routed_as_received);
++
++  g_test_add_func ("/message-route/error",
++      test_error_is_routed_as_delivery_error);
++
++  g_test_add_func ("/message-route/system",
++      test_system_notice_is_ignored);
++
++  g_test_add_func ("/message-route/sender/remote-sent",
++      test_remote_sent_sender_is_self);
++
++  g_test_add_func ("/message-route/sender/received",
++      test_received_sender_is_contact);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+
