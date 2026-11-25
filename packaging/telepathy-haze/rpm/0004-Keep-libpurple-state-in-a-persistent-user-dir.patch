@@ -1,0 +1,564 @@
+From a06a2910f55b25e7e57a4f84c51cc81d9414fefd Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 11:47:39 +0200
+Subject: [PATCH] Keep libpurple state in a persistent user dir
+
+Haze ran libpurple in a fresh mkdtemp directory every time and deleted
+the PurpleAccount when a connection went away. Every prpl setting was
+lost on each reconnect, including tdlib-purple's per-chat last-message
+markers, so history was fetched again.
+
+- Use $XDG_DATA_HOME/telepathy-haze (mode 0700) and keep it on exit.
+- Reuse the stored PurpleAccount for a new connection. Refuse only
+  while another live connection holds it (haze_account_action).
+- On finalize, release the account instead of deleting it: disable it,
+  close its notify and request handles, destroy its conversations and
+  clear ui_data.
+- At startup, disable every stored account, so libpurple never connects
+  one that has no HazeConnection.
+- Reset options that are missing from the parameters to the prpl
+  default, and do not connect twice when enabling a reused account
+  whose stored status is online already connects it.
+- Never remember passwords. libpurple then never writes <password> to
+  accounts.xml, and a stale in-memory password is replaced.
+
+src/util.[ch] only served the temporary dir and is removed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am          |  4 +-
+ src/connection.c         | 81 ++++++++++++++++++++++++++++++++--------
+ src/contact-list.c       |  4 +-
+ src/main.c               | 40 ++++++++++++--------
+ src/persistence.c        | 26 +++++++++++++
+ src/persistence.h        | 28 ++++++++++++++
+ src/util.c               | 55 ---------------------------
+ src/util.h               | 20 ----------
+ tests/Makefile.am        |  3 +-
+ tests/test-persistence.c | 54 +++++++++++++++++++++++++++
+ 10 files changed, 204 insertions(+), 111 deletions(-)
+ create mode 100644 src/persistence.c
+ create mode 100644 src/persistence.h
+ delete mode 100644 src/util.c
+ delete mode 100644 src/util.h
+ create mode 100644 tests/test-persistence.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index da4aeb8..84f5ce6 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -51,8 +51,6 @@ telepathy_haze_SOURCES = main.c \
+                          protocol.h \
+                          request.c \
+                          request.h \
+-                         util.c \
+-                         util.h \
+                          $(haze_media_sources)
+ 
+ # Pure helpers without GObject or Telepathy dependencies, shared with the
+@@ -60,6 +58,8 @@ telepathy_haze_SOURCES = main.c \
+ noinst_LTLIBRARIES = libhaze-pure.la
+ libhaze_pure_la_SOURCES = message-route.c \
+                           message-route.h \
++                          persistence.c \
++                          persistence.h \
+                           privacy.c \
+                           privacy.h
+ 
+diff --git a/src/connection.c b/src/connection.c
+index 5518214..7a0a7aa 100644
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -31,6 +31,9 @@
+ #include <telepathy-glib/svc-generic.h>
+ 
+ #include <libpurple/accountopt.h>
++#include <libpurple/conversation.h>
++#include <libpurple/notify.h>
++#include <libpurple/request.h>
+ #include <libpurple/version.h>
+ 
+ #include "debug.h"
+@@ -42,6 +45,7 @@
+ #include "connection-avatars.h"
+ #include "connection-mail.h"
+ #include "extensions/extensions.h"
++#include "persistence.h"
+ #include "request.h"
+ 
+ #include "connection-capabilities.h"
+@@ -360,8 +364,13 @@ set_option (
+     const PurpleAccountOption *option,
+     GHashTable *params)
+ {
++  /* A reused account still has the values of the previous connection;
++   * fall back to the prpl default like a fresh account would. */
+   if (g_hash_table_lookup (params, option->pref_name) == NULL)
+-    return;
++    {
++      purple_account_remove_setting (account, option->pref_name);
++      return;
++    }
+ 
+   switch (option->type)
+     {
+@@ -405,22 +414,34 @@ haze_connection_create_account (HazeConnection *self,
+     GHashTable *params = priv->parameters;
+     PurplePluginProtocolInfo *prpl_info = priv->prpl_info;
+     GList *l;
++    PurpleAccount *stored = purple_accounts_find (priv->username,
++        priv->prpl_id);
+ 
+     g_return_val_if_fail (self->account == NULL, FALSE);
+ 
+-    if (purple_accounts_find (priv->username, priv->prpl_id) != NULL)
++    switch (haze_account_action (stored != NULL,
++        stored != NULL && stored->ui_data != NULL))
+       {
++      case HAZE_ACCOUNT_REFUSE:
+         g_set_error (error, TP_ERROR, TP_ERROR_NOT_AVAILABLE,
+             "a connection already exists to %s on %s", priv->username,
+             priv->prpl_id);
+         return FALSE;
++      case HAZE_ACCOUNT_REUSE:
++        /* Loaded from accounts.xml or kept from an earlier connection, with
++         * the prpl's own settings and the buddy list. */
++        self->account = stored;
++        break;
++      case HAZE_ACCOUNT_CREATE:
++      default:
++        self->account = purple_account_new (priv->username, priv->prpl_id);
++        purple_accounts_add (self->account);
+       }
+ 
+-    self->account = purple_account_new (priv->username, priv->prpl_id);
+-    purple_accounts_add (self->account);
+-
+-    if (priv->password != NULL)
+-      purple_account_set_password (self->account, priv->password);
++    /* Never write the password to accounts.xml; setting it (or NULL) also
++     * replaces whatever a reused account still had. */
++    purple_account_set_remember_password (self->account, FALSE);
++    purple_account_set_password (self->account, priv->password);
+ 
+     self->account->ui_data = self;
+ 
+@@ -432,6 +453,17 @@ haze_connection_create_account (HazeConnection *self,
+     return TRUE;
+ }
+ 
++/* Enabling a reused account whose stored status is online already makes
++ * libpurple connect it; connecting again would start a second session. */
++static void
++connect_account (PurpleAccount *account)
++{
++    purple_account_set_enabled (account, UI_ID, TRUE);
++
++    if (purple_account_is_disconnected (account))
++        purple_account_connect (account);
++}
++
+ static void
+ _haze_connection_password_manager_prompt_cb (GObject *source,
+     GAsyncResult *result,
+@@ -483,8 +515,7 @@ _haze_connection_password_manager_prompt_cb (GObject *source,
+     {
+       purple_account_set_password (self->account, priv->password);
+ 
+-      purple_account_set_enabled(self->account, UI_ID, TRUE);
+-      purple_account_connect (self->account);
++      connect_account (self->account);
+       priv->connect_called = TRUE;
+     }
+ }
+@@ -527,8 +558,7 @@ _haze_connection_start_connecting (TpBaseConnection *base,
+       }
+     else
+       {
+-        purple_account_set_enabled(self->account, UI_ID, TRUE);
+-        purple_account_connect (self->account);
++        connect_account (self->account);
+         priv->connect_called = TRUE;
+       }
+ 
+@@ -755,6 +785,30 @@ haze_connection_dispose (GObject *object)
+     G_OBJECT_CLASS (haze_connection_parent_class)->dispose (object);
+ }
+ 
++/* Detach the account from this connection but keep it, with its settings
++ * and buddies, in the persistent libpurple user dir for the next one. */
++static void
++release_account (PurpleAccount *account)
++{
++    GList *iter;
++
++    purple_account_set_enabled (account, UI_ID, FALSE);
++    purple_notify_close_with_handle (account);
++    purple_request_close_with_handle (account);
++
++    iter = purple_get_conversations ();
++    while (iter != NULL)
++      {
++        PurpleConversation *conv = iter->data;
++
++        iter = iter->next;
++        if (purple_conversation_get_account (conv) == account)
++          purple_conversation_destroy (conv);
++      }
++
++    account->ui_data = NULL;
++}
++
+ static void
+ haze_connection_finalize (GObject *object)
+ {
+@@ -771,10 +825,7 @@ haze_connection_finalize (GObject *object)
+     g_free (priv->password);
+ 
+     if (self->account != NULL)
+-      {
+-        DEBUG ("deleting account %s", self->account->username);
+-        purple_accounts_delete (self->account);
+-      }
++      release_account (self->account);
+ 
+     G_OBJECT_CLASS (haze_connection_parent_class)->finalize (object);
+ }
+diff --git a/src/contact-list.c b/src/contact-list.c
+index fc46de8..30d6b21 100644
+--- a/src/contact-list.c
++++ b/src/contact-list.c
+@@ -322,9 +322,7 @@ buddy_removed_cb (PurpleBuddy *buddy, gpointer unused)
+     GSList *buddies, *l;
+     gboolean last_instance = TRUE;
+ 
+-    /* Every buddy gets removed after disconnection, because the PurpleAccount
+-     * gets deleted.  So let's ignore removals when we're offline.
+-     */
++    /* Removals while we're offline don't concern any Telepathy client. */
+     if (base_conn->status == TP_CONNECTION_STATUS_DISCONNECTED)
+         return;
+ 
+diff --git a/src/main.c b/src/main.c
+index 0c48ac5..7bb873f 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -30,6 +30,7 @@
+ 
+ #include <dbus/dbus.h>
+ #include <glib.h>
++#include <glib/gstdio.h>
+ 
+ #include <libpurple/account.h>
+ #include <libpurple/core.h>
+@@ -53,8 +54,8 @@
+ #include "debug.h"
+ #include "connection-manager.h"
+ #include "notify.h"
++#include "persistence.h"
+ #include "request.h"
+-#include "util.h"
+ 
+ #ifdef ENABLE_MEDIA
+ #include "media-backend.h"
+@@ -175,14 +176,29 @@ set_libpurple_preferences (void)
+ 
+ }
+ 
++/* Accounts loaded from accounts.xml belong to no connection until one
++ * reuses them; make sure libpurple never connects them on its own, even if
++ * a crash left them enabled. */
+ static void
+-init_libpurple (void)
++disable_stored_accounts (void)
+ {
+-    user_dir = g_strconcat (g_get_tmp_dir (), G_DIR_SEPARATOR_S,
+-                                  "haze-XXXXXX", NULL);
++    GList *l;
++
++    for (l = purple_accounts_get_all (); l != NULL; l = l->next)
++        purple_account_set_enabled (l->data, UI_ID, FALSE);
++}
+ 
+-    if (!mkdtemp (user_dir)) {
+-        g_error ("Couldn't make temporary conf directory: %s",
++static void
++init_libpurple (void)
++{
++    /* Persistent, so prpl state such as tdlib-purple's per-chat markers
++     * survives restarts. Passwords are never remembered (see
++     * haze_connection_create_account). */
++    user_dir = haze_user_dir_path (g_get_user_data_dir ());
++
++    if (g_mkdir_with_parents (user_dir, 0700) != 0
++        || g_chmod (user_dir, 0700) != 0) {
++        g_error ("Couldn't create conf directory %s: %s", user_dir,
+                  strerror (errno));
+     }
+ 
+@@ -202,6 +218,8 @@ init_libpurple (void)
+     purple_dbus_uninit ();
+ #endif
+ 
++    disable_stored_accounts ();
++
+     purple_set_blist(purple_blist_new());
+     purple_blist_load();
+ 
+@@ -239,14 +257,6 @@ get_cm (void)
+     return (TpBaseConnectionManager *) g_object_new (HAZE_TYPE_CONNECTION_MANAGER, NULL);
+ }
+ 
+-static void
+-delete_user_dir (void)
+-{
+-    if (!haze_remove_directory (user_dir))
+-        g_warning ("couldn't delete %s", user_dir);
+-    g_free (user_dir);
+-}
+-
+ int
+ main(int argc,
+      char **argv)
+@@ -268,7 +278,7 @@ main(int argc,
+                                      argv);
+ 
+     purple_core_quit ();
+-    delete_user_dir ();
++    g_free (user_dir);
+ 
+     return ret;
+ }
+diff --git a/src/persistence.c b/src/persistence.c
+new file mode 100644
+index 0000000..0548681
+--- /dev/null
++++ b/src/persistence.c
+@@ -0,0 +1,26 @@
++/*
++ * persistence.c — where libpurple state lives and how accounts are reused
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "persistence.h"
++
++gchar *
++haze_user_dir_path (const gchar *data_home)
++{
++  return g_build_filename (data_home, "telepathy-haze", NULL);
++}
++
++HazeAccountAction
++haze_account_action (gboolean stored,
++                     gboolean in_use)
++{
++  if (!stored)
++    return HAZE_ACCOUNT_CREATE;
++
++  return in_use ? HAZE_ACCOUNT_REFUSE : HAZE_ACCOUNT_REUSE;
++}
+diff --git a/src/persistence.h b/src/persistence.h
+new file mode 100644
+index 0000000..a6dc66d
+--- /dev/null
++++ b/src/persistence.h
+@@ -0,0 +1,28 @@
++#ifndef HAZE_PERSISTENCE_H
++#define HAZE_PERSISTENCE_H
++/*
++ * persistence.h — where libpurple state lives and how accounts are reused
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++gchar *haze_user_dir_path (const gchar *data_home);
++
++typedef enum {
++    HAZE_ACCOUNT_CREATE,
++    HAZE_ACCOUNT_REUSE,
++    HAZE_ACCOUNT_REFUSE
++} HazeAccountAction;
++
++HazeAccountAction haze_account_action (gboolean stored, gboolean in_use);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/util.c b/src/util.c
+deleted file mode 100644
+index 5cbb4fb..0000000
+--- a/src/util.c
++++ /dev/null
+@@ -1,55 +0,0 @@
+-/*
+- * util.c — utility functions
+- * Copyright © 2007 Will Thompson
+- *
+- * Copying and distribution of this file, with or without modification,
+- * are permitted in any medium without royalty provided the copyright
+- * notice and this notice are preserved.
+- */
+-
+-#include "util.h"
+-
+-#include <glib/gstdio.h>
+-
+-#include "debug.h"
+-
+-gboolean
+-haze_remove_directory (const gchar *path)
+-{
+-  const gchar *child_path;
+-  GDir *dir = g_dir_open (path, 0, NULL);
+-  gboolean ret = TRUE;
+-
+-  if (!dir)
+-    return FALSE;
+-
+-  while (ret && (child_path = g_dir_read_name (dir)))
+-    {
+-      gchar *child_full_path = g_build_filename (path, child_path, NULL);
+-
+-      if (g_file_test (child_full_path, G_FILE_TEST_IS_DIR))
+-        {
+-          if (!haze_remove_directory (child_full_path))
+-            ret = FALSE;
+-        }
+-      else
+-        {
+-          DEBUG ("deleting %s", child_full_path);
+-
+-          if (g_unlink (child_full_path))
+-            ret = FALSE;
+-        }
+-
+-      g_free (child_full_path);
+-    }
+-
+-  g_dir_close (dir);
+-
+-  if (ret)
+-    {
+-      DEBUG ("deleting %s", path);
+-      ret = !g_rmdir (path);
+-    }
+-
+-  return ret;
+-}
+diff --git a/src/util.h b/src/util.h
+deleted file mode 100644
+index 4487e1b..0000000
+--- a/src/util.h
++++ /dev/null
+@@ -1,20 +0,0 @@
+-#ifndef HAZE_UTIL_H
+-#define HAZE_UTIL_H
+-/*
+- * util.h — header for utility functions
+- * Copyright © 2007 Will Thompson
+- *
+- * Copying and distribution of this file, with or without modification,
+- * are permitted in any medium without royalty provided the copyright
+- * notice and this notice are preserved.
+- */
+-
+-#include <glib.h>
+-
+-G_BEGIN_DECLS
+-
+-gboolean haze_remove_directory (const gchar *dir);
+-
+-G_END_DECLS
+-
+-#endif /* #ifndef __HAZE_CONNECTION_H__*/
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index c272843..24fec10 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -6,10 +6,11 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-message-route test-privacy
++TESTS = test-message-route test-persistence test-privacy
+ check_PROGRAMS = $(TESTS)
+ 
+ test_message_route_SOURCES = test-message-route.c
++test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+ 
+ AM_CFLAGS = \
+diff --git a/tests/test-persistence.c b/tests/test-persistence.c
+new file mode 100644
+index 0000000..3be1334
+--- /dev/null
++++ b/tests/test-persistence.c
+@@ -0,0 +1,54 @@
++#include <glib.h>
++
++#include "src/persistence.h"
++
++static void
++test_user_dir_is_under_data_home (void)
++{
++  gchar *path = haze_user_dir_path ("/home/defaultuser/.local/share");
++
++  g_assert_cmpstr (path, ==,
++      "/home/defaultuser/.local/share/telepathy-haze");
++  g_free (path);
++}
++
++static void
++test_unknown_account_is_created (void)
++{
++  g_assert_cmpint (haze_account_action (FALSE, FALSE),
++      ==, HAZE_ACCOUNT_CREATE);
++}
++
++static void
++test_stored_idle_account_is_reused (void)
++{
++  g_assert_cmpint (haze_account_action (TRUE, FALSE),
++      ==, HAZE_ACCOUNT_REUSE);
++}
++
++static void
++test_account_in_use_is_refused (void)
++{
++  g_assert_cmpint (haze_account_action (TRUE, TRUE),
++      ==, HAZE_ACCOUNT_REFUSE);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/persistence/user-dir",
++      test_user_dir_is_under_data_home);
++
++  g_test_add_func ("/persistence/account/unknown",
++      test_unknown_account_is_created);
++
++  g_test_add_func ("/persistence/account/stored",
++      test_stored_idle_account_is_reused);
++
++  g_test_add_func ("/persistence/account/in-use",
++      test_account_in_use_is_refused);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

@@ -1,7 +1,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.0
-Release:    2
+Release:    3
 License:    GPLv2+
 URL:        https://github.com/TelepathyIM/telepathy-haze
 Source0:    https://telepathy.freedesktop.org/releases/telepathy-haze/%{name}-%{version}.tar.gz
@@ -11,6 +11,7 @@ Patch0:     0001-telepathy-haze-Reword-comment-for-Wimplicit-fallthro.patch
 # Sailfish fork (~/code/projects/telepathy-haze, branch sailfish).
 Patch1:     0002-HazeIMChannel-emit-own-messages-sent-from-other-devi.patch
 Patch2:     0003-Keep-message-text-and-login-codes-out-of-debug-outpu.patch
+Patch3:     0004-Keep-libpurple-state-in-a-persistent-user-dir.patch
 BuildRequires:  pkgconfig(purple) >= 2.7
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)
