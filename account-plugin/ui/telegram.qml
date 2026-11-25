@@ -22,8 +22,10 @@ AccountCreationAgent {
         var prompts = {
             "code": { title: qsTr("Login code"), label: qsTr("Code"), masked: false,
                       hints: Qt.ImhDigitsOnly },
-            "password": { title: qsTr("Two-step verification"), label: qsTr("Password"), masked: true,
-                          hints: Qt.ImhNone },
+            "password": { title: qsTr("Two-step verification"), label: qsTr("Telegram password"), masked: true,
+                          hints: Qt.ImhNone,
+                          intro: qsTr("Telegram accepted your login code. Enter the two-step verification "
+                                      + "password you set in Telegram, not a code.") },
             "email": { title: qsTr("Login e-mail"), label: qsTr("E-mail address"), masked: false,
                        hints: Qt.ImhEmailCharactersOnly },
             "email-code": { title: qsTr("E-mail code"), label: qsTr("Code"), masked: false,
@@ -33,7 +35,8 @@ AccountCreationAgent {
         if (prompt === undefined)
             return
         root._pendingPrompt = {
-            "title": prompt.title, "label": prompt.label, "detail": detail,
+            "title": prompt.title, "label": prompt.label,
+            "detail": prompt.intro !== undefined ? prompt.intro + "\n\n" + detail : detail,
             "masked": prompt.masked, "inputMethodHints": prompt.hints
         }
         _showPendingPrompt()

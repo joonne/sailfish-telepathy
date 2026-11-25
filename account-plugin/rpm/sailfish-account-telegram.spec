@@ -17,6 +17,9 @@ Requires(postun): /usr/libexec/manage-groups
 Adds Telegram to Settings > Accounts. Signing in there makes Telegram chats
 appear in the Messages app through Telepathy.
 
+Restart the device after installing: apps get access to the account through
+the account-telegram group, which running processes do not pick up.
+
 %prep
 %setup -q -n %{name}-%{version}
 

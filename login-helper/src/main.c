@@ -223,6 +223,23 @@ static PurpleEventLoopUiOps eventloop_ops = {
   .timeout_add_seconds = g_timeout_add_seconds,
 };
 
+/* libpurple core UI: tdlib-purple reads the UI name from here */
+
+static GHashTable *
+get_ui_info (void)
+{
+  static GHashTable *info = NULL;
+  if (info == NULL) {
+    info = g_hash_table_new (g_str_hash, g_str_equal);
+    g_hash_table_insert (info, (gpointer) "name", (gpointer) UI_ID);
+  }
+  return info;
+}
+
+static PurpleCoreUiOps core_ops = {
+  .get_ui_info = get_ui_info,
+};
+
 /* D-Bus methods */
 
 static void
@@ -358,6 +375,7 @@ main (void)
   }
   purple_util_set_user_dir (app.user_dir);
   purple_debug_set_enabled (FALSE);
+  purple_core_set_ui_ops (&core_ops);
   purple_eventloop_set_ui_ops (&eventloop_ops);
   if (!purple_core_init (UI_ID)) {
     remove_tree (app.user_dir);
