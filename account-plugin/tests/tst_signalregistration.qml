@@ -1,0 +1,41 @@
+import QtQuick 2.0
+import QtTest 1.0
+import "../ui/SignalRegistration.js" as Registration
+
+TestCase {
+    name: "SignalRegistration"
+
+    function test_parsePhone_strips_formatting_to_e164() {
+        compare(Registration.parsePhone("+358 40 123-4567"), "+358401234567")
+    }
+
+    function test_parsePhone_rejects_non_e164_data() {
+        return [
+            { tag: "no country code", text: "040 123 4567" },
+            { tag: "too short", text: "+358 40" },
+            { tag: "too long", text: "+1234567890123456" },
+            { tag: "letters", text: "+358 40 CALL ME" }
+        ]
+    }
+
+    function test_parsePhone_rejects_non_e164(data) {
+        compare(Registration.parsePhone(data.text), null)
+    }
+
+    function test_captchaToken_takes_token_from_signalcaptcha_url() {
+        compare(Registration.captchaToken("signalcaptcha://signal-hcaptcha.x1.registration.y2"),
+                "signal-hcaptcha.x1.registration.y2")
+    }
+
+    function test_captchaToken_ignores_other_urls_data() {
+        return [
+            { tag: "captcha page", url: "https://signalcaptchas.org/registration/generate" },
+            { tag: "empty token", url: "signalcaptcha://" },
+            { tag: "scheme elsewhere", url: "https://example.org/?next=signalcaptcha://x" }
+        ]
+    }
+
+    function test_captchaToken_ignores_other_urls(data) {
+        compare(Registration.captchaToken(data.url), null)
+    }
+}
