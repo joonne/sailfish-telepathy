@@ -1,0 +1,105 @@
+# Signal on Sailfish: architecture decision record
+
+**Status:** proposed, 2026-11-26. Nothing is built yet.
+**Scope:** Signal text messaging in stock Messages, with Sailfish as the **primary and only** Signal device: it registers with a phone number and has no linked devices.
+**Read first:** [messages-integration.md](messages-integration.md), the protocol-independent contract a connection manager has to meet.
+
+## Decision
+
+Write a **native Signal connection manager** with two parts:
+
+- A **TelepathyQt service front end in C++**, like telepathy-morse.
+- A **Rust back end** that uses Presage, linked in as a static library through a small C interface.
+
+Registration runs in a **Settings account plugin** with a registration helper, the same pattern as Telegram. The helper uses the same Rust back end.
+
+Do **not** use telepathy-haze with purple-presage for Signal.
+
+```text
+Signal service
+    ↕ libsignal-service-rs / libsignal
+Presage + presage-store-sqlite (SQLCipher-encrypted store)
+    ↕ C interface (staticlib)
+telepathy-signal: TelepathyQt5Service BaseConnectionManager / BaseConnection / Text channels
+    ↕ D-Bus, contract in messages-integration.md
+Mission Control ─▶ Messages handler + CommHistory observer ─▶ libcommhistory
+                                                      ▲
+telepathy-signal deletes expired events ──────────────┘  (disappearing messages)
+
+Settings › Accounts › Signal (QML: number, captcha WebView, code)
+    ↕ D-Bus
+signal-register helper (same Rust back end) ─▶ writes the registered store
+```
+
+## Why not Haze + purple-presage
+
+purple-presage (GPL-3.0, active, commit `eb332c1`, 2026-11-18) would reuse the Telegram pipeline. It fails the primary-device requirement:
+
+- **It only links as a secondary device.** It has no registration code. A helper could register the store first, since its login does call `Manager::load_registered` (`src/rust/src/core.rs`).
+- **It can wipe a primary identity.** If `whoami` fails, or the server answers `Unauthorized`, it falls back to `link()`. Presage's `link_secondary_device` starts with `store.clear_registration()`, which deletes the identity keys, sessions and pre-keys.
+  - For a linked device that is harmless. For a primary it resets the Signal identity: every contact sees a new safety number, and pending messages are lost.
+- **Its store is plaintext.** It opens `<purple_user_dir>/presage/<username>.db3` with the passphrase hard-coded to `None`.
+- **It has no disappearing-message handling,** and its README says the contact list is currently empty because of presage#303.
+- **Haze reports every group send as sent,** even when it fails (see messages-integration.md).
+
+Every one of these would need a fork patch. With both Haze and the plugin forked, the reuse argument is gone, and the result is still built around a linked device.
+
+## Why this native design
+
+- **Presage supports primary registration.** `Manager::register` takes SMS or voice and a captcha, then `confirm_verification_code` registers a new main device (`presage/src/manager/registration.rs`, `confirmation.rs`, at commit `c16d00b`).
+- **Presage has an encrypted store.** `presage-store-sqlite` builds with SQLCipher by default, and `SqliteStore::open_with_passphrase` sets the key.
+- **The TelepathyQt service library is already on the platform.** The 5.2.0.22 `telepathy-qt5` package contains `libtelepathy-qt5-service.so.1`, and `telepathy-qt5-devel` contains `TelepathyQt5Service.pc` and the `BaseConnectionManager` and `BaseConnection` headers. So the manager adds no new platform library.
+- **We control the whole Messages contract:**
+  - stable `TargetID`s
+  - own messages from the self handle, with no echo report
+  - truthful delivery reports
+  - de-duplication
+  - rooms that publish `RoomConfig1.Title`
+- **Disappearing messages are possible.** `libcommhistory-qt5-devel` is in the SDK (LGPL), so the manager can delete expired events from history itself.
+- **Captcha has a precedent.** Whisperfish gets the captcha on Sailfish with a `Sailfish.WebView` page that loads `https://signalcaptchas.org/registration/generate` and intercepts the `signalcaptcha://` redirect (`qml/pages/RegistrationCaptcha.qml`). The account plugin can do the same.
+
+**Alternatives rejected:**
+
+- **Telepathy interfaces written directly in Rust with zbus.** This needs about ten interfaces written by hand: Connection, Requests, Contacts, ContactList, Aliasing, SimplePresence, Text, Messages, Room2 and RoomConfig1.
+- **Wrapping Whisperfish.** Whisperfish uses `libsignal-service-rs` directly, not Presage (its `Cargo.lock` has no `presage` crate). It is also an app, not a library.
+
+## Constraints found (checked 2026-11-26)
+
+| Topic | Finding | Consequence |
+| --- | --- | --- |
+| Rust toolchain | The SDK target `SailfishOS-5.2.0.22-aarch64` offers `rust` and `cargo` **1.75.0**. `presage-store-sqlite` uses edition 2024, which needs Rust 1.85 or newer. Whisperfish requires 1.89 and builds in `sailo-rs` images (`registry.gitlab.com/whisperfish/sailo-rs/rust-<arch>-<sfos>`). | First risk to clear: provide Rust 1.89 or newer for the target, plus vendored crates for an offline RPM build. |
+| Registration lock / PIN | Presage registers with `registration_lock: None` and `recovery_password: None`. It creates no master key or SVR backup on primary registration; it only stores a master key when linking. | If the number has registration lock enabled on the current phone, turn it off there first. The Sailfish account starts **without a PIN**, so a SIM-swapped number could be re-registered. No Storage Service backup means profile and groups can't be recovered. Implementing a PIN is a later increment, possibly upstream work. |
+| Moving the number | `skip_device_transfer = true`. | Registering moves the number away from the current Signal phone, and its history is not transferred. |
+| Losing the store | The store holds the only copy of the identity keys. | Losing or wiping the store means a new identity. Back it up and protect it. Never let any code path call `clear_registration` automatically. |
+| Contact discovery | Finding which phone numbers are on Signal needs Presage's `cdsi` feature, which depends on `libsignal-net` and BoringSSL. SQLCipher with OpenSSL conflicts with that, so `cdsi` uses `libsqlite3-sys` with `bundled-sqlcipher-custom-crypto` (Presage README). | Milestone 1 can reply to whoever writes first. Starting a chat with an address-book contact needs a `cdsi` build, which is a separate build risk. |
+| Disappearing messages | Presage stores each thread's `expire_timer` and applies it to outgoing messages. It does not delete expired messages; that's the client's job (Whisperfish has `worker/message_expiry.rs`). | The manager schedules expiry. When a message expires, it deletes it from the Presage store and from commhistory, and removes its notification. Until then, Messages must not show disappearing chats, or must clearly mark them as unsupported. |
+| Store key | No platform choice has been verified yet. | Open question, see below. |
+| Licences | Presage and libsignal are AGPL-3.0. TelepathyQt and libcommhistory are LGPL-2.1. | The manager is AGPL-3.0 and its source must be published with it. |
+
+## Privacy rules (apply to every increment)
+
+- Never log message bodies, phone numbers, ACIs or PNIs, profile names, group titles, captcha tokens, codes or store keys. Log IDs only as short hashes.
+- Presage and libsignal use `tracing`. Install a subscriber that drops the `presage` and `libsignal*` targets below `warn`, and never pass `RUST_LOG=trace` on the device.
+- Only the expiry rule may remove message history. Nothing else writes plaintext outside the encrypted store and commhistory.
+
+## Open questions
+
+1. **Where the store key lives.** Options: Sailfish Secrets, a key stored next to the account in signon credentials, or no passphrase with reliance on home encryption. Decide in increment 3 (registration helper), after checking what the device offers.
+2. **Rust 1.89 for the target.** Options: use the `sailo-rs` image, `rustup` with the SDK sysroot as a cross linker, or package Rust ourselves. Decide in increment 2.
+3. **PIN and registration lock.** Implement in Presage (SVR2 and the `registration_lock` attribute) or accept the risk. This is upstream work; decide after Milestone 1.
+
+## Proof-of-concept plan
+
+Work top-down: start with the user-visible layer, test-first where possible, and replace stubs with real layers below it.
+
+1. **Account plugin** (Settings › Accounts › Signal): phone number, captcha WebView, code. It talks to the registration helper's D-Bus interface, which is stubbed at first.
+2. **Registration helper,** following `login-helper/`. Store layout: `~/.local/share/telepathy-signal/<account>/store.db3`, directory mode 0700. Includes the Rust toolchain for the target (open question 2): build Presage for aarch64 against the 5.2.0.22 sysroot and register a real number. The user enters the number, captcha and code by hand, and none of them appear in output.
+3. **telepathy-signal:** receive a 1:1 message and show it in Messages, then send a reply. Contract checks as in messages-integration.md; verify in commhistory by IDs and counts only.
+4. Contacts and `cdsi`; 5. groups (rooms); 6. disappearing messages; 7. PIN and registration lock.
+
+## Sources checked (2026-11-26)
+
+- [Presage](https://github.com/whisperfish/presage) at `c16d00b`: README, `presage/src/manager/{registration,confirmation,linking,registered}.rs`, `presage/src/store.rs`, `presage-store-sqlite/{Cargo.toml,src/lib.rs}`, `CHANGELOG.md`, `LICENSE.md`
+- [purple-presage](https://github.com/hoehermann/purple-presage) at `eb332c1`: README, `src/rust/{Cargo.toml,src/core.rs}`, `src/c/connection.c`
+- [Whisperfish](https://gitlab.com/whisperfish/whisperfish) at `0c5a44e`: `Cargo.toml`, `whisperfish/Cargo.toml`, `rpm/harbour-whisperfish.spec`, `.gitlab-ci.yml`, `qml/pages/RegistrationCaptcha.qml`, `whisperfish/src/worker/message_expiry.rs`
+- Sailfish SDK target `SailfishOS-5.2.0.22-aarch64` repositories: `rust`/`cargo` 1.75.0, `telepathy-qt5` 0.9.8 file lists, `libcommhistory-qt5-devel`, `telepathy-glib-devel`, `protobuf-compiler` 25.1

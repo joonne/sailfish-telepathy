@@ -113,6 +113,8 @@ Haze + telegram-tdlib  (reuses the session when the account is enabled)
 
 ### Signal boundary
 
+The Signal decision record is [signal-architecture.md](signal-architecture.md).
+
 Whisperfish is an existing native Sailfish Signal client, and Presage is a Rust Signal client library used in that ecosystem. Presage documents incoming/outgoing messages, groups, attachments, device linking, and SQLite storage with optional SQLCipher encryption. Neither project is already a Telepathy connection manager. If Signal is pursued after the Telegram gate, the work is a new Telepathy-facing backend or service around Presage, not a switch that automatically makes Whisperfish appear in Messages. That design must explicitly preserve Signal E2EE, encrypted local state, disappearing-message expiry, and log privacy. Whisperfish's current status notes and version history also show that these protocol clients require active compatibility and security maintenance.
 
 ## Recommended architecture decision record
