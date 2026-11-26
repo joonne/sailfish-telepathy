@@ -1,7 +1,7 @@
-From a06a2910f55b25e7e57a4f84c51cc81d9414fefd Mon Sep 17 00:00:00 2001
+From 07708795a7330cfb61ef08881e415905bd36e09f Mon Sep 17 00:00:00 2001
 From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
 Date: Wed, 25 Nov 2026 11:47:39 +0200
-Subject: [PATCH] Keep libpurple state in a persistent user dir
+Subject: [PATCH 3/8] Keep libpurple state in a persistent user dir
 
 Haze ran libpurple in a fresh mkdtemp directory every time and deleted
 the PurpleAccount when a connection went away. Every prpl setting was
@@ -44,10 +44,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 tests/test-persistence.c
 
 diff --git a/src/Makefile.am b/src/Makefile.am
-index da4aeb8..84f5ce6 100644
+index 78e0333..d94c301 100644
 --- a/src/Makefile.am
 +++ b/src/Makefile.am
-@@ -51,8 +51,6 @@ telepathy_haze_SOURCES = main.c \
+@@ -57,8 +57,6 @@ telepathy_haze_SOURCES = main.c \
                           protocol.h \
                           request.c \
                           request.h \
@@ -56,7 +56,7 @@ index da4aeb8..84f5ce6 100644
                           $(haze_media_sources)
  
  # Pure helpers without GObject or Telepathy dependencies, shared with the
-@@ -60,6 +58,8 @@ telepathy_haze_SOURCES = main.c \
+@@ -66,6 +64,8 @@ telepathy_haze_SOURCES = main.c \
  noinst_LTLIBRARIES = libhaze-pure.la
  libhaze_pure_la_SOURCES = message-route.c \
                            message-route.h \
@@ -66,7 +66,7 @@ index da4aeb8..84f5ce6 100644
                            privacy.h
  
 diff --git a/src/connection.c b/src/connection.c
-index 5518214..7a0a7aa 100644
+index 473f17c..ce5d353 100644
 --- a/src/connection.c
 +++ b/src/connection.c
 @@ -31,6 +31,9 @@
@@ -181,7 +181,7 @@ index 5518214..7a0a7aa 100644
          priv->connect_called = TRUE;
        }
  
-@@ -755,6 +785,30 @@ haze_connection_dispose (GObject *object)
+@@ -776,6 +806,30 @@ haze_connection_dispose (GObject *object)
      G_OBJECT_CLASS (haze_connection_parent_class)->dispose (object);
  }
  
@@ -212,7 +212,7 @@ index 5518214..7a0a7aa 100644
  static void
  haze_connection_finalize (GObject *object)
  {
-@@ -771,10 +825,7 @@ haze_connection_finalize (GObject *object)
+@@ -792,10 +846,7 @@ haze_connection_finalize (GObject *object)
      g_free (priv->password);
  
      if (self->account != NULL)
@@ -225,7 +225,7 @@ index 5518214..7a0a7aa 100644
      G_OBJECT_CLASS (haze_connection_parent_class)->finalize (object);
  }
 diff --git a/src/contact-list.c b/src/contact-list.c
-index fc46de8..30d6b21 100644
+index 710ed19..fe30c0e 100644
 --- a/src/contact-list.c
 +++ b/src/contact-list.c
 @@ -322,9 +322,7 @@ buddy_removed_cb (PurpleBuddy *buddy, gpointer unused)
@@ -240,7 +240,7 @@ index fc46de8..30d6b21 100644
          return;
  
 diff --git a/src/main.c b/src/main.c
-index 0c48ac5..7bb873f 100644
+index 13f9eca..3cf2f07 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -30,6 +30,7 @@
@@ -251,9 +251,9 @@ index 0c48ac5..7bb873f 100644
  
  #include <libpurple/account.h>
  #include <libpurple/core.h>
-@@ -53,8 +54,8 @@
- #include "debug.h"
+@@ -54,8 +55,8 @@
  #include "connection-manager.h"
+ #include "conversation-ui.h"
  #include "notify.h"
 +#include "persistence.h"
  #include "request.h"
@@ -261,7 +261,7 @@ index 0c48ac5..7bb873f 100644
  
  #ifdef ENABLE_MEDIA
  #include "media-backend.h"
-@@ -175,14 +176,29 @@ set_libpurple_preferences (void)
+@@ -176,14 +177,29 @@ set_libpurple_preferences (void)
  
  }
  
@@ -296,7 +296,7 @@ index 0c48ac5..7bb873f 100644
                   strerror (errno));
      }
  
-@@ -202,6 +218,8 @@ init_libpurple (void)
+@@ -203,6 +219,8 @@ init_libpurple (void)
      purple_dbus_uninit ();
  #endif
  
@@ -305,7 +305,7 @@ index 0c48ac5..7bb873f 100644
      purple_set_blist(purple_blist_new());
      purple_blist_load();
  
-@@ -239,14 +257,6 @@ get_cm (void)
+@@ -240,14 +258,6 @@ get_cm (void)
      return (TpBaseConnectionManager *) g_object_new (HAZE_TYPE_CONNECTION_MANAGER, NULL);
  }
  
@@ -320,7 +320,7 @@ index 0c48ac5..7bb873f 100644
  int
  main(int argc,
       char **argv)
-@@ -268,7 +278,7 @@ main(int argc,
+@@ -269,7 +279,7 @@ main(int argc,
                                       argv);
  
      purple_core_quit ();

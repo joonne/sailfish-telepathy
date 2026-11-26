@@ -1,0 +1,291 @@
+From af3011efac4b5c8d41ab4da2e091fd5ef520b536 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 15:48:41 +0200
+Subject: [PATCH 6/8] HazeIMChannel: show a placeholder for inline images
+
+tdlib-purple shows photos and stickers as an <img id=N> purple_imgstore
+tag, followed by an optional caption. purple_markup_strip_html drops the
+tag, so a photo without a caption, whether received or sent from
+another device, reached commhistoryd as an empty message.
+
+Replace each <img ...> tag with "[image]" before stripping. Matching is
+case-insensitive, like tdlib-purple's own parser. The caption and any
+forward or quote lines stay where they were. The wording names neither
+photo nor sticker because the markup cannot tell them apart. The
+brackets match tdlib-purple's "[photo]" and "[sticker]" placeholders in
+quoted replies.
+
+The pure helper lives in message-body.[ch], is covered by
+test-message-body, and is included in the lint target.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am           |  4 +-
+ src/im-channel.c          |  9 ++++-
+ src/message-body.c        | 58 +++++++++++++++++++++++++++
+ src/message-body.h        | 20 ++++++++++
+ tests/Makefile.am         |  5 ++-
+ tests/test-message-body.c | 84 +++++++++++++++++++++++++++++++++++++++
+ 6 files changed, 175 insertions(+), 5 deletions(-)
+ create mode 100644 src/message-body.c
+ create mode 100644 src/message-body.h
+ create mode 100644 tests/test-message-body.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index d94c301..754b9da 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -62,7 +62,9 @@ telepathy_haze_SOURCES = main.c \
+ # Pure helpers without GObject or Telepathy dependencies, shared with the
+ # unit tests in tests/.
+ noinst_LTLIBRARIES = libhaze-pure.la
+-libhaze_pure_la_SOURCES = message-route.c \
++libhaze_pure_la_SOURCES = message-body.c \
++                          message-body.h \
++                          message-route.c \
+                           message-route.h \
+                           persistence.c \
+                           persistence.h \
+diff --git a/src/im-channel.c b/src/im-channel.c
+index de23b8a..e3a6268 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -29,6 +29,7 @@
+ #include "connection.h"
+ #include "debug.h"
+ #include "conversation-ui.h"
++#include "message-body.h"
+ #include "message-route.h"
+ #include "privacy.h"
+ 
+@@ -817,16 +818,20 @@ haze_im_channel_receive (HazeIMChannel *self,
+                          PurpleMessageFlags flags,
+                          time_t mtime)
+ {
+-  gchar *line_broken, *text_plain;
++  gchar *with_placeholders, *line_broken, *text_plain;
+   HazeMessageRoute route = haze_message_route (flags);
+   TpHandle sender = haze_message_route_sender (route,
+       tp_base_connection_get_self_handle ((TpBaseConnection *) self->priv->conn),
+       self->priv->handle);
+ 
++  /* purple_markup_strip_html drops <img>, which would leave a photo or
++   * sticker as an empty message. */
++  with_placeholders = haze_markup_replace_images (xhtml_message);
+   /* Replaces newline characters with <br>, which then get turned back into
+    * newlines by purple_markup_strip_html (which replaces "\n" with " ")...
+    */
+-  line_broken = purple_strdup_withhtml (xhtml_message);
++  line_broken = purple_strdup_withhtml (with_placeholders);
++  g_free (with_placeholders);
+   text_plain = purple_markup_strip_html (line_broken);
+   g_free (line_broken);
+ 
+diff --git a/src/message-body.c b/src/message-body.c
+new file mode 100644
+index 0000000..69f2554
+--- /dev/null
++++ b/src/message-body.c
+@@ -0,0 +1,58 @@
++/*
++ * message-body.c — turn libpurple message markup into a Telepathy body
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "message-body.h"
++
++#include <string.h>
++
++/* Photos and stickers both arrive as <img id=N> (purple_imgstore), so the
++ * placeholder must not claim either. The bracket style matches
++ * tdlib-purple's own "[photo]" and "[sticker]" in quoted replies. */
++static const gchar image_placeholder[] = "[image]";
++
++static const gchar *
++find_image_tag (const gchar *markup)
++{
++  const gchar *tag;
++
++  for (tag = strchr (markup, '<'); tag != NULL; tag = strchr (tag + 1, '<'))
++    {
++      if (g_ascii_strncasecmp (tag, "<img", 4) == 0)
++        {
++          return tag;
++        }
++    }
++
++  return NULL;
++}
++
++gchar *
++haze_markup_replace_images (const gchar *xhtml)
++{
++  GString *body = g_string_new (NULL);
++  const gchar *rest = xhtml != NULL ? xhtml : "";
++  const gchar *tag;
++
++  while ((tag = find_image_tag (rest)) != NULL)
++    {
++      const gchar *end = strchr (tag, '>');
++
++      if (end == NULL)
++        {
++          break;
++        }
++
++      g_string_append_len (body, rest, tag - rest);
++      g_string_append (body, image_placeholder);
++      rest = end + 1;
++    }
++
++  g_string_append (body, rest);
++  return g_string_free (body, FALSE);
++}
+diff --git a/src/message-body.h b/src/message-body.h
+new file mode 100644
+index 0000000..3c2ce79
+--- /dev/null
++++ b/src/message-body.h
+@@ -0,0 +1,20 @@
++#ifndef HAZE_MESSAGE_BODY_H
++#define HAZE_MESSAGE_BODY_H
++/*
++ * message-body.h — turn libpurple message markup into a Telepathy body
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++gchar *haze_markup_replace_images (const gchar *xhtml);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 9bdbfc0..32b0510 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -6,9 +6,10 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-message-route test-persistence test-privacy
++TESTS = test-message-body test-message-route test-persistence test-privacy
+ check_PROGRAMS = $(TESTS)
+ 
++test_message_body_SOURCES = test-message-body.c
+ test_message_route_SOURCES = test-message-route.c
+ test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+@@ -24,7 +25,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # clang-tidy over the pure helpers and their tests only; legacy upstream
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+-LINT_HELPERS = message-route persistence privacy
++LINT_HELPERS = message-body message-route persistence privacy
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-message-body.c b/tests/test-message-body.c
+new file mode 100644
+index 0000000..f250d08
+--- /dev/null
++++ b/tests/test-message-body.c
+@@ -0,0 +1,84 @@
++#include <glib.h>
++
++#include "src/message-body.h"
++
++static void
++test_inline_image_becomes_placeholder (void)
++{
++  gchar *body = haze_markup_replace_images ("<img id=\"1\">");
++
++  g_assert_cmpstr (body, ==, "[image]");
++  g_free (body);
++}
++
++static void
++test_caption_is_kept_after_placeholder (void)
++{
++  /* tdlib-purple's photo markup: makeInlineImageText, then the caption */
++  gchar *body = haze_markup_replace_images ("\n<img id=\"3\">\nnice view");
++
++  g_assert_cmpstr (body, ==, "\n[image]\nnice view");
++  g_free (body);
++}
++
++static void
++test_upper_case_image_tag_is_replaced (void)
++{
++  gchar *body = haze_markup_replace_images ("<IMG ID=\"2\">");
++
++  g_assert_cmpstr (body, ==, "[image]");
++  g_free (body);
++}
++
++static void
++test_markup_without_image_is_unchanged (void)
++{
++  gchar *body = haze_markup_replace_images ("<b>hi</b> there");
++
++  g_assert_cmpstr (body, ==, "<b>hi</b> there");
++  g_free (body);
++}
++
++static void
++test_unterminated_image_tag_is_left_alone (void)
++{
++  gchar *body = haze_markup_replace_images ("a <img id=\"4\"");
++
++  g_assert_cmpstr (body, ==, "a <img id=\"4\"");
++  g_free (body);
++}
++
++static void
++test_null_markup_gives_empty_body (void)
++{
++  gchar *body = haze_markup_replace_images (NULL);
++
++  g_assert_cmpstr (body, ==, "");
++  g_free (body);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/message-body/inline-image",
++      test_inline_image_becomes_placeholder);
++
++  g_test_add_func ("/message-body/caption",
++      test_caption_is_kept_after_placeholder);
++
++  g_test_add_func ("/message-body/upper-case",
++      test_upper_case_image_tag_is_replaced);
++
++  g_test_add_func ("/message-body/no-image",
++      test_markup_without_image_is_unchanged);
++
++  g_test_add_func ("/message-body/unterminated",
++      test_unterminated_image_tag_is_left_alone);
++
++  g_test_add_func ("/message-body/null",
++      test_null_markup_gives_empty_body);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

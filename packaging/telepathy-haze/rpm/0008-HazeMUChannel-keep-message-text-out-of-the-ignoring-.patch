@@ -1,0 +1,39 @@
+From 0192a98c00aa506d977060dda8fd9cdd0b7e0016 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 21:57:49 +0200
+Subject: [PATCH 8/8] HazeMUChannel: keep message text out of the
+ ignoring-message debug line
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/mu-channel.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 48e5c65..b0909ce 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -29,6 +29,7 @@
+ #include "connection.h"
+ #include "debug.h"
+ #include "conversation-ui.h"
++#include "privacy.h"
+ 
+ 
+ /* properties */
+@@ -897,8 +898,10 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+     }
+     else
+     {
+-        DEBUG ("channel %u: ignoring message %s with flags %u",
+-               self->priv->handle, text_plain, flags);
++        gchar *summary = haze_message_summary (text_plain, flags);
++
++        DEBUG ("channel %u: ignoring %s", self->priv->handle, summary);
++        g_free (summary);
+     }
+ 
+     g_free (text_plain);
+-- 
+2.56.1
+

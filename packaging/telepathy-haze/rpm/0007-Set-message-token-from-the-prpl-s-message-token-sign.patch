@@ -1,0 +1,389 @@
+From 3ef2407c5a4508f9c5a8c82e54cb8b88d300141c Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 18:34:29 +0200
+Subject: [PATCH 7/8] Set message-token from the prpl's message-token signal
+
+libpurple 2.x gives a UI no id for a written message. Our tdlib-purple
+fork now emits a "message-token" signal on its plugin handle,
+(PurpleAccount *, const char *token), with "<chat_id>:<message_id>"
+(or "...:notice") right before each conversation write and with NULL
+right after.
+
+Connect to that signal on the connection's prpl and keep the current
+token on the HazeConnection, keyed by account. Received, remote-sent and
+notice messages carry it as "message-token". Prpls without the signal
+are unaffected. Incoming tokens are parsed, not trusted: graphic ASCII
+only and at most 128 bytes (haze_message_token_parse). They are never
+logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am            |  2 +
+ src/connection.c           | 22 +++++++++++
+ src/connection.h           |  4 ++
+ src/im-channel-factory.c   |  4 +-
+ src/im-channel.c           | 10 ++++-
+ src/im-channel.h           |  6 +--
+ src/message-token.c        | 47 ++++++++++++++++++++++++
+ src/message-token.h        | 20 ++++++++++
+ tests/Makefile.am          |  6 ++-
+ tests/test-message-token.c | 75 ++++++++++++++++++++++++++++++++++++++
+ 10 files changed, 188 insertions(+), 8 deletions(-)
+ create mode 100644 src/message-token.c
+ create mode 100644 src/message-token.h
+ create mode 100644 tests/test-message-token.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 754b9da..14f47db 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -66,6 +66,8 @@ libhaze_pure_la_SOURCES = message-body.c \
+                           message-body.h \
+                           message-route.c \
+                           message-route.h \
++                          message-token.c \
++                          message-token.h \
+                           persistence.c \
+                           persistence.h \
+                           privacy.c \
+diff --git a/src/connection.c b/src/connection.c
+index ce5d353..5bd650f 100644
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -34,6 +34,7 @@
+ #include <libpurple/conversation.h>
+ #include <libpurple/notify.h>
+ #include <libpurple/request.h>
++#include <libpurple/signals.h>
+ #include <libpurple/version.h>
+ 
+ #include "debug.h"
+@@ -45,6 +46,7 @@
+ #include "connection-avatars.h"
+ #include "connection-mail.h"
+ #include "extensions/extensions.h"
++#include "message-token.h"
+ #include "persistence.h"
+ #include "request.h"
+ 
+@@ -395,6 +397,18 @@ set_option (
+   g_hash_table_remove (params, option->pref_name);
+ }
+ 
++static void
++message_token_cb (PurpleAccount *account,
++                  const char *token,
++                  HazeConnection *self)
++{
++    if (account != self->account)
++        return;
++
++    g_free (self->message_token);
++    self->message_token = haze_message_token_parse (token);
++}
++
+ /**
+  * haze_connection_create_account:
+  *
+@@ -445,6 +459,11 @@ haze_connection_create_account (HazeConnection *self,
+ 
+     self->account->ui_data = self;
+ 
++    /* Only prpls that register "message-token" (our tdlib-purple) emit it;
++     * for others this connects nothing. */
++    purple_signal_connect (purple_find_prpl (priv->prpl_id), "message-token",
++        self, PURPLE_CALLBACK (message_token_cb), self);
++
+     for (l = prpl_info->protocol_options; l != NULL; l = l->next)
+       set_option (self->account, l->data, params);
+ 
+@@ -845,6 +864,9 @@ haze_connection_finalize (GObject *object)
+     g_free (priv->username);
+     g_free (priv->password);
+ 
++    purple_signals_disconnect_by_handle (self);
++    g_free (self->message_token);
++
+     if (self->account != NULL)
+       release_account (self->account);
+ 
+diff --git a/src/connection.h b/src/connection.h
+index 5ad3b44..01ad455 100644
+--- a/src/connection.h
++++ b/src/connection.h
+@@ -69,6 +69,10 @@ struct _HazeConnection {
+     /* Part of the hack for Jabber media caps */
+     gulong status_changed_id;
+ 
++    /* Token of the message the prpl is writing right now, set by its
++     * "message-token" signal; NULL outside such a write. */
++    gchar *message_token;
++
+     HazeConnectionPrivate *priv;
+ };
+ 
+diff --git a/src/im-channel-factory.c b/src/im-channel-factory.c
+index 613e74e..2eebf2a 100644
+--- a/src/im-channel-factory.c
++++ b/src/im-channel-factory.c
+@@ -417,7 +417,9 @@ haze_im_write_im (PurpleConversation *conv,
+     HazeIMChannel *chan = get_im_channel (im_factory, ui_data->contact_handle,
+         ui_data->contact_handle, NULL, NULL);
+ 
+-    haze_im_channel_receive (chan, who, xhtml_message, flags, mtime);
++    haze_im_channel_receive (chan,
++        ACCOUNT_GET_HAZE_CONNECTION (account)->message_token, xhtml_message,
++        flags, mtime);
+ }
+ 
+ static void
+diff --git a/src/im-channel.c b/src/im-channel.c
+index e3a6268..4fb0245 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -749,6 +749,7 @@ static TpMessage *
+ _make_message (HazeIMChannel *self,
+                HazeMessageRoute route,
+                TpHandle sender,
++               const char *token,
+                char *text_plain,
+                PurpleMessageFlags flags,
+                time_t mtime)
+@@ -774,6 +775,10 @@ _make_message (HazeIMChannel *self,
+   if (haze_message_route_is_silent (route))
+     tp_message_set_boolean (message, 0, "silent", TRUE);
+ 
++  /* Stable per Telegram message, e.g. "<chat_id>:<message_id>". */
++  if (token != NULL)
++    tp_message_set_string (message, 0, "message-token", token);
++
+   if (haze_message_has_sent_time (flags, mtime, now))
+     tp_message_set_int64 (message, 0, "message-sent", mtime);
+ 
+@@ -813,7 +818,7 @@ _make_delivery_report (HazeIMChannel *self,
+ 
+ void
+ haze_im_channel_receive (HazeIMChannel *self,
+-                         const char *who,
++                         const char *token,
+                          const char *xhtml_message,
+                          PurpleMessageFlags flags,
+                          time_t mtime)
+@@ -845,7 +850,8 @@ haze_im_channel_receive (HazeIMChannel *self,
+     case HAZE_MESSAGE_ROUTE_REMOTE_SENT:
+     case HAZE_MESSAGE_ROUTE_NOTICE:
+       tp_message_mixin_take_received ((GObject *) self,
+-          _make_message (self, route, sender, text_plain, flags, mtime));
++          _make_message (self, route, sender, token, text_plain, flags,
++              mtime));
+       break;
+     case HAZE_MESSAGE_ROUTE_LOCAL_ECHO:
+       /* Do nothing: the message mixin emitted sent for us. */
+diff --git a/src/im-channel.h b/src/im-channel.h
+index b0fc785..a0d005b 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -69,9 +69,9 @@ GType haze_im_channel_get_type (void);
+ 
+ void haze_im_channel_start (HazeIMChannel *self);
+ 
+-void haze_im_channel_receive (HazeIMChannel *self, const char *who,
+-                              const char *xhtml_message,
+-                              PurpleMessageFlags flags, time_t mtime);
++void haze_im_channel_receive (HazeIMChannel *self, const char *token,
++    const char *xhtml_message,
++    PurpleMessageFlags flags, time_t mtime);
+ 
+ void haze_im_channel_pending_messages_removed (HazeIMChannel *self,
+                                                const GArray *ids);
+diff --git a/src/message-token.c b/src/message-token.c
+new file mode 100644
+index 0000000..ec16eb0
+--- /dev/null
++++ b/src/message-token.c
+@@ -0,0 +1,47 @@
++/*
++ * message-token.c — accept message tokens announced by prpls
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "message-token.h"
++
++#include <string.h>
++
++enum { MAX_TOKEN_LENGTH = 128 };
++
++static gboolean
++is_graphic_ascii (const gchar *text)
++{
++  const gchar *c;
++
++  for (c = text; *c != '\0'; c++)
++    {
++      if (!g_ascii_isgraph (*c))
++        {
++          return FALSE;
++        }
++    }
++
++  return TRUE;
++}
++
++/* Tokens are opaque ids such as tdlib-purple's "<chat_id>:<message_id>",
++ * never text, so anything that could carry text is refused. */
++static gboolean
++is_valid_token (const gchar *raw)
++{
++  return raw != NULL && *raw != '\0' && strlen (raw) <= MAX_TOKEN_LENGTH
++      && is_graphic_ascii (raw);
++}
++
++/* Returns a copy of @raw if it is a usable Telepathy message-token, or
++ * NULL (also for the NULL that ends a prpl's token scope). */
++gchar *
++haze_message_token_parse (const gchar *raw)
++{
++  return is_valid_token (raw) ? g_strdup (raw) : NULL;
++}
+diff --git a/src/message-token.h b/src/message-token.h
+new file mode 100644
+index 0000000..0d9518a
+--- /dev/null
++++ b/src/message-token.h
+@@ -0,0 +1,20 @@
++#ifndef HAZE_MESSAGE_TOKEN_H
++#define HAZE_MESSAGE_TOKEN_H
++/*
++ * message-token.h — accept message tokens announced by prpls
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++gchar *haze_message_token_parse (const gchar *raw);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 32b0510..9fc48a1 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -6,11 +6,13 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-message-body test-message-route test-persistence test-privacy
++TESTS = test-message-body test-message-route test-message-token \
++	test-persistence test-privacy
+ check_PROGRAMS = $(TESTS)
+ 
+ test_message_body_SOURCES = test-message-body.c
+ test_message_route_SOURCES = test-message-route.c
++test_message_token_SOURCES = test-message-token.c
+ test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+ 
+@@ -25,7 +27,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # clang-tidy over the pure helpers and their tests only; legacy upstream
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+-LINT_HELPERS = message-body message-route persistence privacy
++LINT_HELPERS = message-body message-route message-token persistence privacy
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-message-token.c b/tests/test-message-token.c
+new file mode 100644
+index 0000000..98276f0
+--- /dev/null
++++ b/tests/test-message-token.c
+@@ -0,0 +1,75 @@
++#include <glib.h>
++
++#include "src/message-token.h"
++
++static void
++test_prpl_token_is_kept (void)
++{
++  gchar *token = haze_message_token_parse ("5:7");
++
++  g_assert_cmpstr (token, ==, "5:7");
++  g_free (token);
++}
++
++static void
++test_null_clears_token (void)
++{
++  /* the NULL that ends a prpl's token scope */
++  g_assert_null (haze_message_token_parse (NULL));
++}
++
++static void
++test_empty_token_is_no_token (void)
++{
++  g_assert_null (haze_message_token_parse (""));
++}
++
++static void
++test_token_with_space_is_refused (void)
++{
++  /* tokens are opaque ids, never text; refuse anything that could be */
++  g_assert_null (haze_message_token_parse ("5:7 hello"));
++}
++
++static void
++test_overlong_token_is_refused (void)
++{
++  gchar *long_token = g_strnfill (129, '7');
++
++  g_assert_null (haze_message_token_parse (long_token));
++  g_free (long_token);
++}
++
++static void
++test_group_notice_token_is_kept (void)
++{
++  gchar *token = haze_message_token_parse ("-1001234:42:notice");
++
++  g_assert_cmpstr (token, ==, "-1001234:42:notice");
++  g_free (token);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/message-token/kept", test_prpl_token_is_kept);
++
++  g_test_add_func ("/message-token/null",
++      test_null_clears_token);
++
++  g_test_add_func ("/message-token/empty",
++      test_empty_token_is_no_token);
++
++  g_test_add_func ("/message-token/not-printable",
++      test_token_with_space_is_refused);
++
++  g_test_add_func ("/message-token/too-long",
++      test_overlong_token_is_refused);
++
++  g_test_add_func ("/message-token/group-notice",
++      test_group_notice_token_is_kept);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

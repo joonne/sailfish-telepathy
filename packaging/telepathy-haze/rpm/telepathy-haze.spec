@@ -1,25 +1,28 @@
+%global commit 42cdc70e3c72f960b8f99d492bdbc85586ac0d5e
+
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
-Version:    0.8.0
-Release:    4
+Version:    0.8.1
+Release:    1
 License:    GPLv2+
-URL:        https://github.com/TelepathyIM/telepathy-haze
-Source0:    https://telepathy.freedesktop.org/releases/telepathy-haze/%{name}-%{version}.tar.gz
-# From sailfishos/telepathy-haze (Jolla), needed for current GCC. Its other
-# patch (deprecated-declarations warning) is already in the 0.8.0 tarball.
-Patch0:     0001-telepathy-haze-Reword-comment-for-Wimplicit-fallthro.patch
-# Sailfish fork (~/code/projects/telepathy-haze, branch sailfish).
-Patch1:     0002-HazeIMChannel-emit-own-messages-sent-from-other-devi.patch
-Patch2:     0003-Keep-message-text-and-login-codes-out-of-debug-outpu.patch
-Patch3:     0004-Keep-libpurple-state-in-a-persistent-user-dir.patch
-Patch4:     0005-Add-clang-tidy-lint-for-the-pure-helpers.patch
-Patch5:     0006-HazeIMChannel-deliver-prpl-notices-as-silent-message.patch
-BuildRequires:  pkgconfig(purple) >= 2.7
+URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
+# Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
+Source0:    https://github.com/maemo-leste-upstream-forks/telepathy-haze/archive/%{commit}.tar.gz
+# Sailfish fork (~/code/projects/telepathy-haze, branch sailfish-maemo).
+Patch0:     0001-HazeIMChannel-emit-own-messages-sent-from-other-devi.patch
+Patch1:     0002-Keep-message-text-and-login-codes-out-of-debug-outpu.patch
+Patch2:     0003-Keep-libpurple-state-in-a-persistent-user-dir.patch
+Patch3:     0004-Add-clang-tidy-lint-for-the-pure-helpers.patch
+Patch4:     0005-HazeIMChannel-deliver-prpl-notices-as-silent-message.patch
+Patch5:     0006-HazeIMChannel-show-a-placeholder-for-inline-images.patch
+Patch6:     0007-Set-message-token-from-the-prpl-s-message-token-sign.patch
+Patch7:     0008-HazeMUChannel-keep-message-text-out-of-the-ignoring-.patch
+BuildRequires:  pkgconfig(purple) >= 2.10.12
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)
 BuildRequires:  pkgconfig(glib-2.0)
 BuildRequires:  libxslt
-BuildRequires:  python
+BuildRequires:  python3-base
 
 %description
 telepathy-haze is a Telepathy connection manager built around libpurple. It
@@ -30,8 +33,9 @@ Mission Control and its clients.
 %autosetup -p1 -n %{name}-%{version}/upstream
 
 %build
-# Text only: Haze 0.8.0 call code predates the libpurple 2.10+ media API.
-%reconfigure --disable-static --disable-media
+# Text only: Haze call code predates the libpurple 2.10+ media API.
+# The code generators need Python 3; the SDK's "python" is Python 2.
+%reconfigure --disable-static --disable-media PYTHON=%{__python3}
 %make_build
 
 %check

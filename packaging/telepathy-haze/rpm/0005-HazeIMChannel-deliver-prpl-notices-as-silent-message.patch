@@ -1,7 +1,7 @@
-From 5c2b7c293c2e234ff4d4b45088845f80fb7101c8 Mon Sep 17 00:00:00 2001
+From c64730fbcaad181e30848dcfb9a32bcc4b519b47 Mon Sep 17 00:00:00 2001
 From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
 Date: Wed, 25 Nov 2026 14:58:12 +0200
-Subject: [PATCH 6/6] HazeIMChannel: deliver prpl notices as silent messages
+Subject: [PATCH 5/8] HazeIMChannel: deliver prpl notices as silent messages
 
 tdlib-purple reports what it cannot render as plain text notices:
 polls, pins, stories, locations, calls, send failures, self-destructing
@@ -20,17 +20,17 @@ becomes message-sent 0, which commhistoryd would store as 1970.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/im-channel.c           |  14 +++--
+ src/im-channel.c           |  13 +++--
  src/message-route.c        |  34 +++++++++++++
  src/message-route.h        |   5 ++
  tests/test-message-route.c | 102 +++++++++++++++++++++++++++++++++++--
- 4 files changed, 147 insertions(+), 8 deletions(-)
+ 4 files changed, 148 insertions(+), 6 deletions(-)
 
 diff --git a/src/im-channel.c b/src/im-channel.c
-index c674714..c485f66 100644
+index 72d5b20..de23b8a 100644
 --- a/src/im-channel.c
 +++ b/src/im-channel.c
-@@ -738,6 +738,7 @@ haze_im_channel_start (HazeIMChannel *self)
+@@ -746,6 +746,7 @@ haze_im_channel_start (HazeIMChannel *self)
  
  static TpMessage *
  _make_message (HazeIMChannel *self,
@@ -38,24 +38,23 @@ index c674714..c485f66 100644
                 TpHandle sender,
                 char *text_plain,
                 PurpleMessageFlags flags,
-@@ -756,10 +757,12 @@ _make_message (HazeIMChannel *self,
-   tp_cm_message_set_sender (message, sender);
-   tp_message_set_uint32 (message, 0, "message-type", type);
+@@ -767,8 +768,13 @@ _make_message (HazeIMChannel *self,
+   if (flags & PURPLE_MESSAGE_DELAYED)
+     tp_message_set_boolean (message, 0, "scrollback", TRUE);
  
--  /* FIXME: the second half of this test shouldn't be necessary but prpl-jabber
--   *        or the test are broken.
--   */
--  if (flags & PURPLE_MESSAGE_DELAYED || mtime != now)
+-  if (mtime)
+-      tp_message_set_int64 (message, 0, "message-sent", mtime);
 +  /* Notices are Normal messages: commhistoryd drops the Notice type. Being
 +   * silent, they are stored without a notification. */
 +  if (haze_message_route_is_silent (route))
 +    tp_message_set_boolean (message, 0, "silent", TRUE);
 +
 +  if (haze_message_has_sent_time (flags, mtime, now))
-     tp_message_set_int64 (message, 0, "message-sent", mtime);
++    tp_message_set_int64 (message, 0, "message-sent", mtime);
  
    tp_message_set_int64 (message, 0, "message-received", now);
-@@ -823,8 +826,9 @@ haze_im_channel_receive (HazeIMChannel *self,
+ 
+@@ -832,8 +838,9 @@ haze_im_channel_receive (HazeIMChannel *self,
       * scrollback in its model only and never writes it to the database. */
      case HAZE_MESSAGE_ROUTE_RECEIVED:
      case HAZE_MESSAGE_ROUTE_REMOTE_SENT:

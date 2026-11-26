@@ -1,7 +1,7 @@
-From b7e769e5e3c29c0492217cbb003f6d30dab4e793 Mon Sep 17 00:00:00 2001
+From 0c38c6cfee01bad2f2decb5b1b71bc2c8309954a Mon Sep 17 00:00:00 2001
 From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
 Date: Wed, 25 Nov 2026 14:49:40 +0200
-Subject: [PATCH 5/6] Add clang-tidy lint for the pure helpers
+Subject: [PATCH 4/8] Add clang-tidy lint for the pure helpers
 
 "make -C tests lint" runs clang-tidy over message-route, persistence,
 privacy and their tests, with WarningsAsErrors. It uses the same

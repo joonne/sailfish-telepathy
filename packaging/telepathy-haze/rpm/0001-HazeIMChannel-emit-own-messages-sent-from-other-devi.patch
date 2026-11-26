@@ -1,7 +1,7 @@
-From f5c75239bb73e47181ecdb40df9d16e5529f3996 Mon Sep 17 00:00:00 2001
+From cb3ead21b93eb5cc59411a04b0ca80f3442d9114 Mon Sep 17 00:00:00 2001
 From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
 Date: Wed, 25 Nov 2026 11:02:01 +0200
-Subject: [PATCH 2/4] HazeIMChannel: emit own messages sent from other devices
+Subject: [PATCH 1/8] HazeIMChannel: emit own messages sent from other devices
 
 libpurple flags messages that the user sent from another client with
 PURPLE_MESSAGE_SEND|PURPLE_MESSAGE_REMOTE_SEND (tdlib-purple does this
@@ -20,42 +20,42 @@ message-route.[ch], covered by a GTest program run by "make check".
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/Makefile.am            |  2 +
- src/im-channel.c           | 38 ++++++++++++-----
+ src/im-channel.c           | 52 ++++++++++++-----------
  src/message-route.c        | 37 +++++++++++++++++
  src/message-route.h        | 31 ++++++++++++++
  tests/Makefile.am          | 16 ++++++++
  tests/test-message-route.c | 84 ++++++++++++++++++++++++++++++++++++++
- 6 files changed, 197 insertions(+), 11 deletions(-)
+ 6 files changed, 198 insertions(+), 24 deletions(-)
  create mode 100644 src/message-route.c
  create mode 100644 src/message-route.h
  create mode 100644 tests/test-message-route.c
 
 diff --git a/src/Makefile.am b/src/Makefile.am
-index bc9fd28..db6f2ac 100644
+index bde59ba..cc304d4 100644
 --- a/src/Makefile.am
 +++ b/src/Makefile.am
-@@ -45,6 +45,8 @@ telepathy_haze_SOURCES = main.c \
-                          im-channel.c \
-                          im-channel-factory.c \
-                          im-channel-factory.h \
+@@ -51,6 +51,8 @@ telepathy_haze_SOURCES = main.c \
+                          mu-channel-manager.h \
+                          mu-channel.c \
+                          mu-channel.h \
 +                         message-route.c \
 +                         message-route.h \
                           notify.c \
                           notify.h \
                           protocol.c \
 diff --git a/src/im-channel.c b/src/im-channel.c
-index 8301e7e..f989203 100644
+index cfd9de0..b84ffbc 100644
 --- a/src/im-channel.c
 +++ b/src/im-channel.c
-@@ -28,6 +28,7 @@
- #include "im-channel.h"
+@@ -29,6 +29,7 @@
  #include "connection.h"
  #include "debug.h"
+ #include "conversation-ui.h"
 +#include "message-route.h"
  
  /* properties */
  enum
-@@ -736,6 +737,7 @@ haze_im_channel_start (HazeIMChannel *self)
+@@ -744,6 +745,7 @@ haze_im_channel_start (HazeIMChannel *self)
  
  static TpMessage *
  _make_message (HazeIMChannel *self,
@@ -63,7 +63,7 @@ index 8301e7e..f989203 100644
                 char *text_plain,
                 PurpleMessageFlags flags,
                 time_t mtime)
-@@ -750,7 +752,7 @@ _make_message (HazeIMChannel *self,
+@@ -758,7 +760,7 @@ _make_message (HazeIMChannel *self,
    else if (purple_message_meify (text_plain, -1))
      type = TP_CHANNEL_TEXT_MESSAGE_TYPE_ACTION;
  
@@ -71,8 +71,8 @@ index 8301e7e..f989203 100644
 +  tp_cm_message_set_sender (message, sender);
    tp_message_set_uint32 (message, 0, "message-type", type);
  
-   /* FIXME: the second half of this test shouldn't be necessary but prpl-jabber
-@@ -800,6 +802,10 @@ haze_im_channel_receive (HazeIMChannel *self,
+   if (flags & PURPLE_MESSAGE_DELAYED)
+@@ -809,6 +811,10 @@ haze_im_channel_receive (HazeIMChannel *self,
                           time_t mtime)
  {
    gchar *line_broken, *text_plain;
@@ -83,7 +83,7 @@ index 8301e7e..f989203 100644
  
    /* Replaces newline characters with <br>, which then get turned back into
     * newlines by purple_markup_strip_html (which replaces "\n" with " ")...
-@@ -808,19 +814,29 @@ haze_im_channel_receive (HazeIMChannel *self,
+@@ -817,31 +823,29 @@ haze_im_channel_receive (HazeIMChannel *self,
    text_plain = purple_markup_strip_html (line_broken);
    g_free (line_broken);
  
@@ -91,8 +91,20 @@ index 8301e7e..f989203 100644
 -    tp_message_mixin_take_received ((GObject *) self,
 -        _make_message (self, text_plain, flags, mtime));
 -  else if (flags & PURPLE_MESSAGE_SEND)
+-  {
+-    if (flags & PURPLE_MESSAGE_REMOTE_SEND)
 +  switch (route)
      {
+-      HazeIMChannelPrivate *priv = self->priv;
+-      TpMessage *message = _make_message (self, text_plain, flags, mtime);
+-      TpBaseConnection *conn = (TpBaseConnection *) (priv->conn);
+-      TpHandleRepoIface *contact_handles =
+-          tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
+-      TpHandle handle = tp_handle_ensure (contact_handles, who, NULL, NULL);
+-
+-      tp_cm_message_set_sender (message, handle);
+-      tp_message_set_boolean (message, 0, "scrollback", TRUE);
+-      tp_message_mixin_take_received ((GObject *) self, message);
 +    /* Own messages sent from another device are received messages whose
 +     * sender is the self handle; commhistoryd stores those as outbound.
 +     * They are deliberately not marked as scrollback: commhistoryd keeps
@@ -103,7 +115,7 @@ index 8301e7e..f989203 100644
 +          _make_message (self, sender, text_plain, flags, mtime));
 +      break;
 +    case HAZE_MESSAGE_ROUTE_LOCAL_ECHO:
-       /* Do nothing: the message mixin emitted sent for us. */
++      /* Do nothing: the message mixin emitted sent for us. */
 +      break;
 +    case HAZE_MESSAGE_ROUTE_DELIVERY_ERROR:
 +      tp_message_mixin_take_received ((GObject *) self,
@@ -114,6 +126,7 @@ index 8301e7e..f989203 100644
 +      DEBUG ("channel %u: ignoring message %s with flags %u",
 +          self->priv->handle, text_plain, flags);
      }
+-  }
 -  else if (flags & PURPLE_MESSAGE_ERROR)
 -    tp_message_mixin_take_received ((GObject *) self,
 -        _make_delivery_report (self, text_plain));

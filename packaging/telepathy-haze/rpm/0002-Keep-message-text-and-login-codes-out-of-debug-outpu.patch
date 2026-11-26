@@ -1,7 +1,7 @@
-From 94ecac3fbf540be8353fc15d7f13148f8b663442 Mon Sep 17 00:00:00 2001
+From c8c84229b80a8d99f7561a1771011eb93292d3f0 Mon Sep 17 00:00:00 2001
 From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
 Date: Wed, 25 Nov 2026 11:16:55 +0200
-Subject: [PATCH 4/4] Keep message text and login codes out of debug output
+Subject: [PATCH 2/8] Keep message text and login codes out of debug output
 
 Haze logged the full text of ignored messages, and the leaky request
 stubs logged default values, which can carry a login code. All libpurple
@@ -24,32 +24,32 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/Makefile.am          | 13 ++++++--
  src/debug.c              | 33 ++++++++++++++++++--
- src/im-channel-factory.c |  9 ++++--
+ src/im-channel-factory.c |  1 +
  src/im-channel.c         |  9 ++++--
  src/privacy.c            | 30 +++++++++++++++++++
  src/privacy.h            | 29 ++++++++++++++++++
  src/request.c            |  1 -
  tests/Makefile.am        | 10 +++----
  tests/test-privacy.c     | 65 ++++++++++++++++++++++++++++++++++++++++
- 9 files changed, 182 insertions(+), 17 deletions(-)
+ 9 files changed, 176 insertions(+), 15 deletions(-)
  create mode 100644 src/privacy.c
  create mode 100644 src/privacy.h
  create mode 100644 tests/test-privacy.c
 
 diff --git a/src/Makefile.am b/src/Makefile.am
-index db6f2ac..da4aeb8 100644
+index cc304d4..78e0333 100644
 --- a/src/Makefile.am
 +++ b/src/Makefile.am
-@@ -45,8 +45,6 @@ telepathy_haze_SOURCES = main.c \
-                          im-channel.c \
-                          im-channel-factory.c \
-                          im-channel-factory.h \
+@@ -51,8 +51,6 @@ telepathy_haze_SOURCES = main.c \
+                          mu-channel-manager.h \
+                          mu-channel.c \
+                          mu-channel.h \
 -                         message-route.c \
 -                         message-route.h \
                           notify.c \
                           notify.h \
                           protocol.c \
-@@ -57,7 +55,16 @@ telepathy_haze_SOURCES = main.c \
+@@ -63,7 +61,16 @@ telepathy_haze_SOURCES = main.c \
                           util.h \
                           $(haze_media_sources)
  
@@ -128,7 +128,7 @@ index 976332b..5aeb6b0 100644
      g_free (domain);
      g_free(argh);
 diff --git a/src/im-channel-factory.c b/src/im-channel-factory.c
-index 3fb9824..1aecddd 100644
+index 267a693..613e74e 100644
 --- a/src/im-channel-factory.c
 +++ b/src/im-channel-factory.c
 @@ -32,6 +32,7 @@
@@ -138,35 +138,20 @@ index 3fb9824..1aecddd 100644
 +#include "privacy.h"
  #include "im-channel.h"
  #include "connection.h"
- 
-@@ -418,8 +419,12 @@ haze_write_conv (PurpleConversation *conv,
-             haze_write_im (conv, name, message, flags, mtime);
-             break;
-         default:
--            DEBUG ("ignoring message to conv type %u (flags=%u; message=%s)",
--                type, flags, message);
-+            {
-+                gchar *summary = haze_message_summary (message, flags);
-+
-+                DEBUG ("ignoring %s to conv type %u", summary, type);
-+                g_free (summary);
-+            }
-     }
- }
- 
+ #include "conversation-ui.h"
 diff --git a/src/im-channel.c b/src/im-channel.c
-index f989203..c674714 100644
+index b84ffbc..72d5b20 100644
 --- a/src/im-channel.c
 +++ b/src/im-channel.c
-@@ -29,6 +29,7 @@
- #include "connection.h"
+@@ -30,6 +30,7 @@
  #include "debug.h"
+ #include "conversation-ui.h"
  #include "message-route.h"
 +#include "privacy.h"
  
  /* properties */
  enum
-@@ -834,8 +835,12 @@ haze_im_channel_receive (HazeIMChannel *self,
+@@ -843,8 +844,12 @@ haze_im_channel_receive (HazeIMChannel *self,
        break;
      case HAZE_MESSAGE_ROUTE_IGNORED:
      default:
