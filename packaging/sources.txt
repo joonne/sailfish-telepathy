@@ -7,3 +7,5 @@ tdlib ae6701e6a11913b186778c6b124989888f2d6a83204f8e61b068914feab2fde7 https://g
 tdlib-purple 6fcdf193e99c7a60fc66afd3fe8db0f6522e5ecc3076d3e84d2afa35b380e177 https://github.com/maemo-leste-upstream-forks/tdlib-purple/archive/2681f09490cf55554ce6010ceb24e60d0ab9c2a7.tar.gz
 # commhistory-daemon: Sailfish OS upstream, tag 0.9.6 (as installed on 5.2).
 commhistory-daemon bdd03b282f40f5e4a4cb2c415282fbb01d6f0436f134f5ab31c8af1eb822fe80 https://github.com/sailfishos/commhistory-daemon/archive/4c30b373d4ae4799b136787997b6d15e7adc37db.tar.gz
+# libcommhistory-qt5: Sailfish OS upstream, tag 1.13.1 (as installed on 5.2).
+libcommhistory-qt5 9ff0be46dc874959b6abb8e9897d6e795593e0880deb3a8101bf60ba01bee5bd https://github.com/sailfishos/libcommhistory/archive/4d709a112d8247214d3253173b665c7ce4d794cf.tar.gz

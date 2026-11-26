@@ -1,0 +1,231 @@
+From 39e266cf8b4639bb8dc0212795561ee54b35c54d Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 26 Nov 2026 13:12:54 +0200
+Subject: [PATCH] Keep a room's recipients to the room itself
+
+GroupManager added every sender to the group's recipients. For a room
+the senders are participants, not addresses: Messages then sees several
+targets and offers no channel to reply on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/groupmanager.cpp                          |  3 +-
+ src/grouprecipients.cpp                       | 33 ++++++++++++++
+ src/grouprecipients_p.h                       | 36 ++++++++++++++++
+ src/src.pro                                   |  2 +
+ tests/unit_tests.pro                          |  3 +-
+ .../grouprecipientstest.cpp                   | 43 +++++++++++++++++++
+ .../ut_grouprecipients/ut_grouprecipients.pro | 15 +++++++
+ 7 files changed, 133 insertions(+), 2 deletions(-)
+ create mode 100644 src/grouprecipients.cpp
+ create mode 100644 src/grouprecipients_p.h
+ create mode 100644 tests/ut_grouprecipients/grouprecipientstest.cpp
+ create mode 100644 tests/ut_grouprecipients/ut_grouprecipients.pro
+
+diff --git a/src/groupmanager.cpp b/src/groupmanager.cpp
+index 911c6e6..473d934 100644
+--- a/src/groupmanager.cpp
++++ b/src/groupmanager.cpp
+@@ -35,6 +35,7 @@
+ #include "dbus_p.h"
+ #include "contactlistener.h"
+ #include "debug_p.h"
++#include "grouprecipients_p.h"
+ 
+ namespace {
+ 
+@@ -302,7 +303,7 @@ void GroupManagerPrivate::eventsAddedSlot(const QList<Event> &events)
+             go->setEndTimeT(event.endTimeT());
+             go->setSubscriberIdentity(event.subscriberIdentity());
+         }
+-        go->setRecipients(RecipientList(go->recipients()).unite(event.recipients()));
++        go->setRecipients(groupRecipientsWithEvent(go->chatType(), go->recipients(), event.recipients()));
+         if (!event.isRead())
+             go->setUnreadMessages(go->unreadMessages() + 1);
+         emit q->groupUpdated(go);
+diff --git a/src/grouprecipients.cpp b/src/grouprecipients.cpp
+new file mode 100644
+index 0000000..66d0ce3
+--- /dev/null
++++ b/src/grouprecipients.cpp
+@@ -0,0 +1,33 @@
++/******************************************************************************
++**
++** This file is part of libcommhistory.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++** This library is distributed in the hope that it will be useful, but
++** WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++** or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
++** License for more details.
++**
++** You should have received a copy of the GNU Lesser General Public License
++** along with this library; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
++**
++******************************************************************************/
++
++#include "grouprecipients_p.h"
++
++namespace CommHistory {
++
++RecipientList groupRecipientsWithEvent(Group::ChatType chatType,
++                                       const RecipientList &groupRecipients,
++                                       const RecipientList &eventRecipients)
++{
++    if (chatType == Group::ChatTypeRoom)
++        return groupRecipients;
++    return RecipientList(groupRecipients).unite(eventRecipients);
++}
++
++}
+diff --git a/src/grouprecipients_p.h b/src/grouprecipients_p.h
+new file mode 100644
+index 0000000..edc1593
+--- /dev/null
++++ b/src/grouprecipients_p.h
+@@ -0,0 +1,36 @@
++/******************************************************************************
++**
++** This file is part of libcommhistory.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++** This library is distributed in the hope that it will be useful, but
++** WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++** or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
++** License for more details.
++**
++** You should have received a copy of the GNU Lesser General Public License
++** along with this library; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
++**
++******************************************************************************/
++
++#ifndef COMMHISTORY_GROUPRECIPIENTS_P_H
++#define COMMHISTORY_GROUPRECIPIENTS_P_H
++
++#include "group.h"
++#include "recipient.h"
++
++namespace CommHistory {
++
++/* The recipients a group has after an event in it. A room is addressed by
++ * its own id, so the people writing there do not become its recipients. */
++RecipientList groupRecipientsWithEvent(Group::ChatType chatType,
++                                       const RecipientList &groupRecipients,
++                                       const RecipientList &eventRecipients);
++
++}
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index f84715b..4a5c0b7 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -119,6 +119,7 @@ HEADERS += \
+            smshistory_p.h \
+            callhistory_p.h \
+            groupmodel_p.h \
++           grouprecipients_p.h \
+            conversationmodel_p.h \
+            recipient_p.h \
+            recipienteventmodel_p.h \
+@@ -135,6 +136,7 @@ SOURCES += commonutils.cpp \
+            callhistory.cpp \
+            callmodel.cpp \
+            groupmodel.cpp \
++           grouprecipients.cpp \
+            group.cpp \
+            adaptor.cpp \
+            debug.cpp \
+diff --git a/tests/unit_tests.pro b/tests/unit_tests.pro
+index e1a7440..a776992 100644
+--- a/tests/unit_tests.pro
++++ b/tests/unit_tests.pro
+@@ -31,5 +31,6 @@ SUBDIRS = \
+     ut_groupmodel \
+     ut_recentcontactsmodel \
+     ut_singleeventmodel \
+-    ut_recipienteventmodel
++    ut_recipienteventmodel \
++    ut_grouprecipients
+ 
+diff --git a/tests/ut_grouprecipients/grouprecipientstest.cpp b/tests/ut_grouprecipients/grouprecipientstest.cpp
+new file mode 100644
+index 0000000..0c7a0b7
+--- /dev/null
++++ b/tests/ut_grouprecipients/grouprecipientstest.cpp
+@@ -0,0 +1,43 @@
++/******************************************************************************
++**
++** This file is part of libcommhistory.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include <QtTest>
++
++#include "grouprecipients_p.h"
++
++using namespace CommHistory;
++
++static const QString account = QStringLiteral("/org/freedesktop/Telepathy/Account/haze/x/y");
++
++class GroupRecipientsTest : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void roomKeepsItsRecipients()
++    {
++        const RecipientList room(Recipient(account, QStringLiteral("room")));
++        const RecipientList sender(Recipient(account, QStringLiteral("sender")));
++
++        QCOMPARE(groupRecipientsWithEvent(Group::ChatTypeRoom, room, sender), room);
++    }
++
++    void otherGroupsGainTheSenders()
++    {
++        const RecipientList first(Recipient(account, QStringLiteral("first")));
++        const RecipientList second(Recipient(account, QStringLiteral("second")));
++
++        QCOMPARE(groupRecipientsWithEvent(Group::ChatTypeP2P, first, second),
++                 RecipientList(first).unite(second));
++    }
++};
++
++QTEST_GUILESS_MAIN(GroupRecipientsTest)
++#include "grouprecipientstest.moc"
+diff --git a/tests/ut_grouprecipients/ut_grouprecipients.pro b/tests/ut_grouprecipients/ut_grouprecipients.pro
+new file mode 100644
+index 0000000..93be3ac
+--- /dev/null
++++ b/tests/ut_grouprecipients/ut_grouprecipients.pro
+@@ -0,0 +1,15 @@
++include( ../../common-project-config.pri )
++include( ../../common-vars.pri )
++
++QT          = core testlib
++TEMPLATE    = app
++TARGET      = ut_grouprecipients
++INCLUDEPATH += $$PWD/../../src
++LIBS        += ../../src/libcommhistory-qt5.so
++
++SOURCES += grouprecipientstest.cpp \
++           $$PWD/../../src/grouprecipients.cpp
++HEADERS += $$PWD/../../src/grouprecipients_p.h
++
++target.path = /opt/tests/$${PROJECT_NAME}/auto
++INSTALLS += target
+-- 
+2.56.1
+
