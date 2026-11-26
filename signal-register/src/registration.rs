@@ -37,12 +37,24 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     CodeRejected,
+    RateLimited,
+    RegistrationLocked,
+    CodeRefused,
+    Unreachable,
+    Other,
 }
 
 impl Failure {
     fn detail(self) -> &'static str {
         match self {
             Failure::CodeRejected => "Signal did not accept the code",
+            Failure::RateLimited => "Too many attempts. Try again later.",
+            Failure::RegistrationLocked => {
+                "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone, then try again."
+            }
+            Failure::CodeRefused => "Signal refused to send a registration code",
+            Failure::Unreachable => "Could not reach Signal. Check the connection and try again.",
+            Failure::Other => "Registration failed",
         }
     }
 }

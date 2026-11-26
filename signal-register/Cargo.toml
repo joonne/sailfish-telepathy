@@ -6,9 +6,19 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dependencies]
+presage = { git = "https://github.com/whisperfish/presage", rev = "c16d00bba8679aa2f1f694b6496fd5e897b44991" }
+presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "c16d00bba8679aa2f1f694b6496fd5e897b44991" }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 zbus_xml = "5"
+
+# Presage's own workspace patch; [patch] does not carry over from dependencies.
+[patch.crates-io]
+libsqlite3-sys = { version = "0.36.0", git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+
+# Unoptimized ML-KEM can overflow the stack (as in Presage's workspace).
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3
