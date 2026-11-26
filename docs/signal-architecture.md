@@ -73,7 +73,7 @@ Every one of these would need a fork patch. With both Haze and the plugin forked
 | Losing the store | The store holds the only copy of the identity keys. | Losing or wiping the store means a new identity. Back it up and protect it. Never let any code path call `clear_registration` automatically. |
 | Contact discovery | Finding which phone numbers are on Signal needs Presage's `cdsi` feature, which depends on `libsignal-net` and BoringSSL. SQLCipher with OpenSSL conflicts with that, so `cdsi` uses `libsqlite3-sys` with `bundled-sqlcipher-custom-crypto` (Presage README). | Milestone 1 can reply to whoever writes first. Starting a chat with an address-book contact needs a `cdsi` build, which is a separate build risk. |
 | Disappearing messages | Presage stores each thread's `expire_timer` and applies it to outgoing messages. It does not delete expired messages; that's the client's job (Whisperfish has `worker/message_expiry.rs`). | The manager schedules expiry. When a message expires, it deletes it from the Presage store and from commhistory, and removes its notification. Until then, Messages must not show disappearing chats, or must clearly mark them as unsupported. |
-| Store key | No platform choice has been verified yet. | Open question, see below. |
+| Store key | `/home` is LUKS-encrypted on the device; `sailfishsecretsd` is available. | No passphrase for now (open question 1). |
 | Licences | Presage and libsignal are AGPL-3.0. TelepathyQt and libcommhistory are LGPL-2.1. | The manager is AGPL-3.0 and its source must be published with it. |
 
 ## Privacy rules (apply to every increment)
@@ -84,7 +84,7 @@ Every one of these would need a fork patch. With both Haze and the plugin forked
 
 ## Open questions
 
-1. **Where the store key lives.** Options: Sailfish Secrets, a key stored next to the account in signon credentials, or no passphrase with reliance on home encryption. Decide in increment 3 (registration helper), after checking what the device offers.
+1. **Where the store key lives.** Decided 2026-11-26: no SQLCipher passphrase for now. The store relies on `/home` being LUKS-encrypted (verified on the Xperia 10 III, 5.2.0.22), in a 0700 directory. Any unsandboxed process running as `defaultuser` can read it while the phone is unlocked. Sailfish Secrets (`sailfishsecretsd` is running) remains the upgrade path; SQLCipher can rekey the existing store.
 2. **Rust 1.89 for the target.** Options: use the `sailo-rs` image, `rustup` with the SDK sysroot as a cross linker, or package Rust ourselves. Decide in increment 2.
 3. **PIN and registration lock.** Implement in Presage (SVR2 and the `registration_lock` attribute) or accept the risk. This is upstream work; decide after Milestone 1.
 

@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use zbus::message::Header;
 use zbus::names::{BusName, UniqueName};
@@ -36,6 +36,7 @@ struct Shared {
     connection: Connection,
     task: std::sync::Mutex<Option<JoinHandle<()>>>,
     caller_watch: std::sync::Mutex<Option<JoinHandle<()>>>,
+    states: watch::Sender<State>,
 }
 
 fn runner<R: Registrar>(registrar: R) -> Box<dyn Fn(Backend) -> Option<Reply> + Send + Sync> {
@@ -64,6 +65,7 @@ fn handle(shared: Arc<Shared>, event: Event) -> Handled {
         let mut state = shared.state.lock().await;
         let (next, effects) = step(state.clone(), event)?;
         *state = next;
+        shared.states.send_replace(state.clone());
         for effect in effects {
             match effect {
                 Effect::StateChanged(name, detail) => {
@@ -179,19 +181,46 @@ impl Service {
     ) -> zbus::Result<()>;
 }
 
+/// The running service. Dropping it does not stop the service; closing its
+/// connection does.
+pub struct Served {
+    pub connection: Connection,
+    states: watch::Receiver<State>,
+}
+
+impl Served {
+    /// Resolves once the registration has succeeded or failed.
+    pub async fn finished(&mut self) {
+        let _ = self
+            .states
+            .wait_for(|state| matches!(state, State::Done | State::Failed))
+            .await;
+    }
+
+    /// No registration has been started yet.
+    pub fn is_idle(&self) -> bool {
+        *self.states.borrow() == State::Idle
+    }
+}
+
 /// Exports the service on `connection` and claims its bus name.
-pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::Result<Connection> {
+pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::Result<Served> {
+    let (states, state_changes) = watch::channel(State::Idle);
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Idle),
         run: runner(registrar),
         connection: connection.clone(),
         task: std::sync::Mutex::new(None),
         caller_watch: std::sync::Mutex::new(None),
+        states,
     });
     connection
         .object_server()
         .at(PATH, Service { shared })
         .await?;
     connection.request_name(NAME).await?;
-    Ok(connection)
+    Ok(Served {
+        connection,
+        states: state_changes,
+    })
 }

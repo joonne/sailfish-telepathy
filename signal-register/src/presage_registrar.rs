@@ -1,5 +1,8 @@
 //! Registers this device with Signal through Presage.
 
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
 use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::prelude::phonenumber;
@@ -31,8 +34,8 @@ enum Request {
 }
 
 impl PresageRegistrar {
-    /// Starts the Presage thread, which opens the store at `path`.
-    pub fn spawn(path: String, passphrase: Option<String>) -> Self {
+    /// Starts the Presage thread. Each phone number's store is kept under `root`.
+    pub fn spawn(root: PathBuf) -> Self {
         let (requests, receiver) = mpsc::unbounded_channel();
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -42,7 +45,7 @@ impl PresageRegistrar {
                 return;
             };
             let local = tokio::task::LocalSet::new();
-            runtime.block_on(local.run_until(serve_requests(path, passphrase, receiver)));
+            runtime.block_on(local.run_until(serve_requests(root, receiver)));
         });
         PresageRegistrar { requests }
     }
@@ -71,17 +74,7 @@ impl Registrar for PresageRegistrar {
     }
 }
 
-async fn serve_requests(
-    path: String,
-    passphrase: Option<String>,
-    mut requests: mpsc::UnboundedReceiver<Request>,
-) {
-    // Dropping the requests answers each with a failure.
-    let Ok(store) =
-        SqliteStore::open_with_passphrase(&path, passphrase.as_deref(), OnNewIdentity::Trust).await
-    else {
-        return;
-    };
+async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Request>) {
     let mut confirmation = None;
     while let Some(request) = requests.recv().await {
         match request {
@@ -90,6 +83,10 @@ async fn serve_requests(
                 captcha,
                 mut reply,
             } => {
+                let Ok(store) = open_store(&root, &phone).await else {
+                    let _ = reply.send(Event::Failed(Failure::Other));
+                    continue;
+                };
                 // A cancelled registration drops `reply`; stop talking to Signal then.
                 tokio::select! {
                     event = register(&store, &phone, captcha.as_deref(), &mut confirmation) => {
@@ -106,6 +103,16 @@ async fn serve_requests(
             }
         }
     }
+}
+
+/// Opens the phone number's store. No passphrase: the store relies on the
+/// encrypted home partition (docs/signal-architecture.md, open question 1).
+async fn open_store(root: &Path, phone: &str) -> Result<SqliteStore, ()> {
+    let path = prepare_store(root, phone).map_err(|_| ())?;
+    let path = path.to_str().ok_or(())?;
+    SqliteStore::open_with_passphrase(path, None, OnNewIdentity::Trust)
+        .await
+        .map_err(|_| ())
 }
 
 async fn register(
@@ -145,6 +152,18 @@ async fn confirm(
         Ok(_) => Event::Registered,
         Err(error) => event_for(&error),
     }
+}
+
+/// Creates `<root>/<phone>/`, readable only by this user, and returns the
+/// store path inside it.
+pub fn prepare_store(root: &Path, phone: &str) -> std::io::Result<PathBuf> {
+    let directory = root.join(phone);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    Ok(directory.join("store.db3"))
 }
 
 /// The registration event a Presage error stands for.

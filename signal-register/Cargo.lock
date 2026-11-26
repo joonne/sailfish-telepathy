@@ -3419,6 +3419,7 @@ dependencies = [
  "futures-util",
  "presage",
  "presage-store-sqlite",
+ "tempfile",
  "tokio",
  "zbus",
  "zbus_xml",

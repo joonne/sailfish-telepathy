@@ -254,3 +254,21 @@ async fn exported_interface_matches_the_xml_contract() {
     };
     assert_eq!(find(&exported), find(&contract));
 }
+
+#[tokio::test]
+async fn finishes_once_the_registration_ends() {
+    let bus = TestBus::start();
+    let mut served = service::serve(bus.connect().await, Silent)
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+    let () = proxy
+        .call("Start", &("+358401234567",))
+        .await
+        .expect("Start");
+    let () = proxy.call("Cancel", &()).await.expect("Cancel");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), served.finished())
+        .await
+        .expect("finished within 5 s");
+}
