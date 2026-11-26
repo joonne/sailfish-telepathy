@@ -168,6 +168,17 @@ After Milestone 1 passes, add reproducible RPM packaging, dependency/version con
 
 Evaluate groups, attachments, delivery/read receipts, edits/deletes, and Telegram secret-chat behavior against Telepathy and `libcommhistory` semantics. Add only features that can be represented without misleading the user about encryption or message lifecycle. Add contactsd/address-book integration and notification behavior, then document unsupported cases and maintenance ownership.
 
+### Deferred: group chat UI that needs Patchmanager
+
+Telegram groups work end to end through open-source components: receiving, one conversation per group, the group name in notifications and the conversation list, and replying. Two UI gaps remain. Both are in the proprietary Messages QML (`jolla-messages` 1.1.77, `/usr/share/jolla-messages`).
+
+- **Conversation header shows the chat ID instead of the group name.** `common/CurrentConversation.qml` sets `conversation.title` from `_conversationTitle(people)` in `_updatePeople()`, which joins the display labels of the group's recipients. It never reads `chatName`, though `contactGroup.groups[].chatName` carries it (`GroupDelegate.qml` in the conversation list already uses `model.chatName`).
+- **Group messages show no sender name.** Each inbound event already stores the sender in its `remoteUid`; the message delegate does not display it. Not yet inspected.
+
+Both would need a Patchmanager diff. We do not use Patchmanager: patches have to be unapplied before every OS upgrade and reapplied afterwards. Our replacement RPMs (libcommhistory, commhistory-daemon, nemo-qml-plugin-messages, Haze) are built from open sources, and an OS upgrade simply replaces them with Jolla's newer builds. The fixes then need a rebuild, but nothing breaks.
+
+A possible open-source route for the header (unverified): `CurrentConversation` resolves each recipient with `resolveOnlineAccount(localUid, remoteUid)`. A contact that holds the group's `chat-<id>` as an online account under the Telegram account, named after the group, would make the header show that name.
+
 ### Milestone 4 — Signal design and implementation (only after Telegram gate)
 
 Prototype a separate native Rust Telepathy backend using Presage, reusing the same standard Text-channel contract where valid. Before coding, define encrypted local storage, primary-vs-linked-device registration, message expiry deletion from both service storage and history/UI, receipts, attachments, groups, and privacy-safe diagnostics. The Signal integration must not flatten E2EE or disappearing-message semantics into ordinary retained plaintext history. Do not modify closed Sailfish components.
