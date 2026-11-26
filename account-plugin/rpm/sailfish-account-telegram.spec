@@ -28,7 +28,7 @@ the account-telegram group, which running processes do not pick up.
 %install
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/providers providers/telegram.provider
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/services services/telegram.service
-install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/*.qml
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/telegram*.qml ui/Telegram*.qml
 
 %post
 /usr/libexec/manage-groups add account-telegram || :

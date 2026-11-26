@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE provider>
+<provider version="1.0" id="signal">
+    <name>Signal</name>
+    <description>Signal messaging in the Messages app</description>
+    <icon>image://theme/icon-m-chat</icon>
+
+    <tags>
+        <tag>user-group:account-signal</tag>
+    </tags>
+</provider>

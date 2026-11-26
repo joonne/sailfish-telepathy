@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- No auth group: Mission Control's accounts bridge takes the Telepathy account
+     name from param-account, and signal-register stores the registration. -->
+<service id="signal">
+    <type>IM</type>
+    <provider>signal</provider>
+    <name>Signal</name>
+    <icon>image://theme/icon-m-chat</icon>
+
+    <template>
+        <group name="telepathy">
+            <setting name="manager">signal</setting>
+            <setting name="protocol">signal</setting>
+            <setting name="ConnectAutomatically" type="b">true</setting>
+        </group>
+    </template>
+</service>
