@@ -11,10 +11,13 @@ DBusInterface {
 
     signal callFailed(string message)
 
-    function start(phone) { typedCall("Start", [{ "type": "s", "value": phone }], undefined, _failed) }
-    function submit(value) { typedCall("Submit", [{ "type": "s", "value": value }], undefined, _failed) }
-    function cancel() { typedCall("Cancel", [], undefined, _failed) }
+    function start(phone) { typedCall("Start", [{ "type": "s", "value": phone }], _sent, _failed) }
+    function submit(value) { typedCall("Submit", [{ "type": "s", "value": value }], _sent, _failed) }
+    function cancel() { typedCall("Cancel", [], _sent, _failed) }
 
+    // Nemo.DBus only waits for the reply, and so only reports errors, when the
+    // success callback is a function.
+    function _sent() {}
     function _failed(error, message) { root.callFailed(message) }
 
     service: "io.github.sailfish_telepathy.SignalRegister"
