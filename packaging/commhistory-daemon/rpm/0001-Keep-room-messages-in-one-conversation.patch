@@ -1,0 +1,329 @@
+From eaeb2ec2ef7c835c8f9b4ee625987feb80eae98a Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 26 Nov 2026 09:16:37 +0200
+Subject: [PATCH] Keep room messages in one conversation
+
+libcommhistory adds every sender to a room group's recipients in
+memory, so a new channel for the room no longer found its group as an
+exact single-recipient match, and the multi-member fallback never ran
+(the loop ends with row == end + 1). Each new room channel then created
+a new conversation.
+
+Match room channels against room groups that contain the room, and
+keep 1:1 channels on the exact match so a private chat never lands in
+a room its sender has written in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/groupmatch.cpp                            | 40 ++++++++++
+ src/groupmatch.h                              | 37 ++++++++++
+ src/src.pro                                   |  2 +
+ src/textchannellistener.cpp                   | 43 +++--------
+ tests/tests.pro                               |  3 +-
+ tests/ut_groupmatch/ut_groupmatch.cpp         | 73 +++++++++++++++++++
+ tests/ut_groupmatch/ut_groupmatch.pro         |  9 +++
+ .../ut_textchannellistener.pro                |  2 +
+ 8 files changed, 176 insertions(+), 33 deletions(-)
+ create mode 100644 src/groupmatch.cpp
+ create mode 100644 src/groupmatch.h
+ create mode 100644 tests/ut_groupmatch/ut_groupmatch.cpp
+ create mode 100644 tests/ut_groupmatch/ut_groupmatch.pro
+
+diff --git a/src/groupmatch.cpp b/src/groupmatch.cpp
+new file mode 100644
+index 0000000..cdca80e
+--- /dev/null
++++ b/src/groupmatch.cpp
+@@ -0,0 +1,40 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++** This library is distributed in the hope that it will be useful, but
++** WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++** or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
++** License for more details.
++**
++** You should have received a copy of the GNU Lesser General Public License
++** along with this library; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
++**
++******************************************************************************/
++
++#include "groupmatch.h"
++
++namespace RTComLogger {
++
++int findChannelGroup(const QList<CommHistory::Group> &groups,
++                     const CommHistory::Recipient &target,
++                     bool room)
++{
++    for (int i = 0; i < groups.count(); ++i) {
++        const CommHistory::Group &group = groups.at(i);
++        if (!group.isValid() || !group.recipients().containsMatch(target))
++            continue;
++        // Room groups also list everyone who has written there
++        if (room ? group.chatType() == CommHistory::Group::ChatTypeRoom
++                 : group.recipients().count() == 1)
++            return i;
++    }
++    return -1;
++}
++
++} // namespace RTComLogger
+diff --git a/src/groupmatch.h b/src/groupmatch.h
+new file mode 100644
+index 0000000..225f146
+--- /dev/null
++++ b/src/groupmatch.h
+@@ -0,0 +1,37 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++** This library is distributed in the hope that it will be useful, but
++** WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++** or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
++** License for more details.
++**
++** You should have received a copy of the GNU Lesser General Public License
++** along with this library; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
++**
++******************************************************************************/
++
++#ifndef GROUPMATCH_H
++#define GROUPMATCH_H
++
++#include <CommHistory/Group>
++#include <CommHistory/Recipient>
++#include <QList>
++
++namespace RTComLogger {
++
++// Index of the group that messages of a text channel to target belong to,
++// or -1 if there is none yet.
++int findChannelGroup(const QList<CommHistory::Group> &groups,
++                     const CommHistory::Recipient &target,
++                     bool room);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index a2db6e4..e946df0 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -52,6 +52,7 @@ packagesExist(qt5-boostable) {
+ HEADERS += logger.h \
+            channellistener.h \
+            textchannellistener.h \
++           groupmatch.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+            serialisable.h \
+@@ -76,6 +77,7 @@ SOURCES += main.cpp \
+            logger.cpp \
+            channellistener.cpp \
+            textchannellistener.cpp \
++           groupmatch.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+            serialisable.cpp \
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 0e883a2..2baa04e 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -63,6 +63,7 @@
+ #include <QVersitContactImporter>
+ 
+ #include "textchannellistener.h"
++#include "groupmatch.h"
+ #include "notificationmanager.h"
+ #include "locstrings.h"
+ #include "constants.h"
+@@ -1484,39 +1485,17 @@ void TextChannelListener::updateCurrentGroup(int start, int end, const QModelInd
+ {
+     qCDebug(lcCommhistoryd) << __PRETTY_FUNCTION__ << start << end;
+ 
+-    const Recipient recipient(m_Account->objectPath(), targetId());
+-    int fallbackRow = -1;
+-    int row = start;
+-    for ( ; row <= end; row++) {
+-        const QModelIndex &index = m_GroupModel->index(row, 0, parent);
+-        const CommHistory::Group &group = m_GroupModel->group(index);
++    QList<CommHistory::Group> groups;
++    for (int row = start; row <= end; row++)
++        groups.append(m_GroupModel->group(m_GroupModel->index(row, 0, parent)));
+ 
+-        qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "Inserted group's account: " << group.localUid();
+-        qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "Inserted group's first target: " << group.recipients().value(0).remoteUid();
+-
+-        if (group.isValid()) {
+-            const CommHistory::RecipientList &recipients = group.recipients();
+-            if (recipients.count() > 1) {
+-                qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "has multiple recipients" << recipients.count();
+-                // This is a multi-member group; prefer to continue searching for an exact match
+-                if (fallbackRow == -1 && recipients.containsMatch(recipient)) {
+-                    qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "set fallbackRow" << fallbackRow;
+-                    fallbackRow = row;
+-                }
+-            } else if (recipients.containsMatch(recipient)) {
+-                m_Group = group;
+-                qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "found existing group:" << m_Group.id();
+-                return;
+-            }
+-        }
+-    }
+-    if (row == end) {
+-        if (fallbackRow != -1) {
+-            m_Group = m_GroupModel->group(m_GroupModel->index(fallbackRow, 0));
+-            qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "found existing multi-member group:" << m_Group.id();
+-        } else {
+-            qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "no existing group found for targetId:" << targetId();
+-        }
++    const int match = findChannelGroup(groups, Recipient(m_Account->objectPath(), targetId()),
++                                       m_IsGroupChat && m_GroupHandleType == Tp::HandleTypeRoom);
++    if (match != -1) {
++        m_Group = groups.at(match);
++        qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "found existing group:" << m_Group.id();
++    } else {
++        qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "no existing group found for targetId:" << targetId();
+     }
+ }
+ 
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 5efee4e..8aceb80 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -23,7 +23,8 @@
+ PROJECT_NAME = commhistory-daemon
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = ut_notificationmanager \
++SUBDIRS = ut_groupmatch \
++          ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+ 
+diff --git a/tests/ut_groupmatch/ut_groupmatch.cpp b/tests/ut_groupmatch/ut_groupmatch.cpp
+new file mode 100644
+index 0000000..3bb2e18
+--- /dev/null
++++ b/tests/ut_groupmatch/ut_groupmatch.cpp
+@@ -0,0 +1,73 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++** This library is distributed in the hope that it will be useful, but
++** WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++** or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
++** License for more details.
++**
++** You should have received a copy of the GNU Lesser General Public License
++** along with this library; if not, write to the Free Software Foundation, Inc.,
++** 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
++**
++******************************************************************************/
++
++#include "groupmatch.h"
++#include <QtTest>
++
++using namespace CommHistory;
++using RTComLogger::findChannelGroup;
++
++namespace {
++
++const QString Account = QStringLiteral("/org/freedesktop/Telepathy/Account/haze/telegram/a");
++
++Group makeGroup(int id, const QStringList &remoteUids, Group::ChatType chatType)
++{
++    Group group;
++    group.setId(id);
++    group.setLocalUid(Account);
++    group.setRecipients(RecipientList::fromUids(Account, remoteUids));
++    group.setChatType(chatType);
++    return group;
++}
++
++} // namespace
++
++class Ut_GroupMatch : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void roomGroupWithSendersMatchesRoom();
++    void privateChannelSkipsRoomsOfTheSender();
++};
++
++void Ut_GroupMatch::roomGroupWithSendersMatchesRoom()
++{
++    // libcommhistory adds every sender to a room group's recipients in memory
++    const QList<Group> groups {
++        makeGroup(1, {"id1"}, Group::ChatTypeP2P),
++        makeGroup(2, {"chat5", "id1"}, Group::ChatTypeRoom),
++    };
++
++    QCOMPARE(findChannelGroup(groups, Recipient(Account, "chat5"), true), 1);
++}
++
++void Ut_GroupMatch::privateChannelSkipsRoomsOfTheSender()
++{
++    const QList<Group> groups {
++        makeGroup(1, {"chat5", "id1"}, Group::ChatTypeRoom),
++        makeGroup(2, {"id1"}, Group::ChatTypeP2P),
++    };
++
++    QCOMPARE(findChannelGroup(groups, Recipient(Account, "id1"), false), 1);
++}
++
++QTEST_GUILESS_MAIN(Ut_GroupMatch)
++#include "ut_groupmatch.moc"
+diff --git a/tests/ut_groupmatch/ut_groupmatch.pro b/tests/ut_groupmatch/ut_groupmatch.pro
+new file mode 100644
+index 0000000..03772c6
+--- /dev/null
++++ b/tests/ut_groupmatch/ut_groupmatch.pro
+@@ -0,0 +1,9 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_groupmatch
++
++HEADERS += $$COMMHISTORYDSRCDIR/groupmatch.h
++SOURCES += ut_groupmatch.cpp \
++           $$COMMHISTORYDSRCDIR/groupmatch.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index 81ab2ef..f5a0af0 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -41,9 +41,11 @@ TARGET = ut_textchannellistener
+ PKGCONFIG += mlocale5
+ 
+ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
++                $$COMMHISTORYDSRCDIR/groupmatch.cpp \
+                 $$COMMHISTORYDSRCDIR/channellistener.cpp
+ 
+ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
++                $$COMMHISTORYDSRCDIR/groupmatch.h \
+                 $$COMMHISTORYDSRCDIR/channellistener.h
+ 
+ HEADERS     += ut_textchannellistener.h \
+-- 
+2.56.1
+
