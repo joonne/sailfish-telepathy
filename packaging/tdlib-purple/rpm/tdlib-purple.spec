@@ -6,11 +6,14 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    2
+Release:    4
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
 Source0:    https://github.com/maemo-leste-upstream-forks/tdlib-purple/archive/%{commit}.tar.gz
+# Sailfish fork (~/code/projects/tdlib-purple, branch sailfish).
+Patch0:     0001-Emit-a-message-token-signal-around-shown-messages.patch
+Patch1:     0002-Treat-group-administrators-as-members.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35
@@ -23,7 +26,7 @@ tdlib-purple adds the telegram-tdlib protocol to libpurple. With
 telepathy-haze it provides Telegram accounts to Telepathy.
 
 %prep
-%autosetup -n %{name}-%{version}/upstream
+%autosetup -p1 -n %{name}-%{version}/upstream
 
 %build
 test -n "%{?tg_api_id}" -a -n "%{?tg_api_hash}" || {

@@ -1,0 +1,355 @@
+From a2612d5efd6888f6d1cf93330ab6331bbefb8d2f Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 25 Nov 2026 18:25:20 +0200
+Subject: [PATCH] Emit a message-token signal around shown messages
+
+libpurple 2.x has no message id, so a UI cannot tell which Telegram
+message a conversation write belongs to. telepathy-haze needs that to
+set Telepathy's message-token (commhistoryd stores it), and later for
+delivery reports and edits.
+
+Register a "message-token" signal on the plugin handle:
+
+  void (PurpleAccount *account, const char *token)
+
+showMessageTextIm emits it with "<chat_id>:<message_id>" right before
+writing message content, and with "<chat_id>:<message_id>:notice" before
+writing a notice about that message. After each write it emits NULL.
+Writes without a known message id, such as call state notices and send
+failures, get no token. Everything is synchronous on the main loop, and
+the token is keyed by account, because the conversation may not exist
+until serv_got_im creates it.
+
+The token format is pure (message-token.cpp). It is covered by a new
+"unit-tests" gtest target that needs neither TDLib nor libpurple; the
+existing "tests" target no longer builds against TDLib 1.8.35.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt              |  2 ++
+ message-token-signal.cpp    | 32 ++++++++++++++++++++++++++++++++
+ message-token-signal.h      | 32 ++++++++++++++++++++++++++++++++
+ message-token.cpp           | 16 ++++++++++++++++
+ message-token.h             | 18 ++++++++++++++++++
+ receiving.cpp               | 15 ++++++++++++---
+ receiving.h                 |  3 ++-
+ tdlib-purple.cpp            | 11 ++++++++++-
+ test/CMakeLists.txt         | 13 +++++++++++++
+ test/message-token-test.cpp | 25 +++++++++++++++++++++++++
+ 10 files changed, 162 insertions(+), 5 deletions(-)
+ create mode 100644 message-token-signal.cpp
+ create mode 100644 message-token-signal.h
+ create mode 100644 message-token.cpp
+ create mode 100644 message-token.h
+ create mode 100644 test/message-token-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2b05311..0137337 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -67,6 +67,8 @@ add_library(telegram-tdlib SHARED
+     call.cpp
+     identifiers.cpp
+     secret-chat.cpp
++    message-token.cpp
++    message-token-signal.cpp
+ )
+ 
+ # libpurple uses the deprecated glib-type `GParameter` and the deprecated glib-macro `G_CONST_RETURN`, which
+diff --git a/message-token-signal.cpp b/message-token-signal.cpp
+new file mode 100644
+index 0000000..4790452
+--- /dev/null
++++ b/message-token-signal.cpp
+@@ -0,0 +1,32 @@
++#include "message-token-signal.h"
++
++static const char  *signalName   = "message-token";
++static PurplePlugin *signalPlugin = nullptr;
++
++void registerMessageTokenSignal(PurplePlugin *plugin)
++{
++    signalPlugin = plugin;
++    purple_signal_register(plugin, signalName, purple_marshal_VOID__POINTER_POINTER, NULL, 2,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING));
++}
++
++void unregisterMessageTokenSignal(PurplePlugin *plugin)
++{
++    purple_signal_unregister(plugin, signalName);
++    signalPlugin = nullptr;
++}
++
++MessageTokenScope::MessageTokenScope(PurpleAccount *account, const std::string &token)
++: m_account(account),
++  m_active((signalPlugin != nullptr) && !token.empty())
++{
++    if (m_active)
++        purple_signal_emit(signalPlugin, signalName, m_account, token.c_str());
++}
++
++MessageTokenScope::~MessageTokenScope()
++{
++    if (m_active)
++        purple_signal_emit(signalPlugin, signalName, m_account, static_cast<const char *>(NULL));
++}
+diff --git a/message-token-signal.h b/message-token-signal.h
+new file mode 100644
+index 0000000..01ac3eb
+--- /dev/null
++++ b/message-token-signal.h
+@@ -0,0 +1,32 @@
++#ifndef _MESSAGE_TOKEN_SIGNAL_H
++#define _MESSAGE_TOKEN_SIGNAL_H
++
++#include <purple.h>
++#include <string>
++
++// "message-token" signal on the plugin handle, for UIs such as telepathy-haze
++// that need a stable id per shown message (libpurple 2.x has no such field).
++//
++//   void (PurpleAccount *account, const char *token)
++//
++// Emitted with a token right before a message for that account is written to
++// a conversation (purple_conv_im_write / serv_got_im), and with NULL right
++// after. A UI keeps the last token per account and attaches it in its
++// write_im/write_conv op. Everything runs synchronously on the libpurple main
++// loop, so writes cannot interleave, and the token is keyed by account rather
++// than by conversation, which may not exist yet before serv_got_im.
++void registerMessageTokenSignal(PurplePlugin *plugin);
++void unregisterMessageTokenSignal(PurplePlugin *plugin);
++
++class MessageTokenScope {
++public:
++    MessageTokenScope(PurpleAccount *account, const std::string &token);
++    ~MessageTokenScope();
++    MessageTokenScope(const MessageTokenScope &) = delete;
++    MessageTokenScope &operator=(const MessageTokenScope &) = delete;
++private:
++    PurpleAccount *m_account;
++    bool           m_active;
++};
++
++#endif
+diff --git a/message-token.cpp b/message-token.cpp
+new file mode 100644
+index 0000000..92eb492
+--- /dev/null
++++ b/message-token.cpp
+@@ -0,0 +1,16 @@
++#include "message-token.h"
++
++std::string messageToken(int64_t chatId, int64_t messageId)
++{
++    if (messageId == 0)
++        return std::string();
++    return std::to_string(chatId) + ":" + std::to_string(messageId);
++}
++
++std::string noticeToken(int64_t chatId, int64_t messageId)
++{
++    std::string token = messageToken(chatId, messageId);
++    if (token.empty())
++        return token;
++    return token + ":notice";
++}
+diff --git a/message-token.h b/message-token.h
+new file mode 100644
+index 0000000..cb4cc9c
+--- /dev/null
++++ b/message-token.h
+@@ -0,0 +1,18 @@
++#ifndef _MESSAGE_TOKEN_H
++#define _MESSAGE_TOKEN_H
++
++#include <stdint.h>
++#include <string>
++
++// Telepathy message tokens for messages shown from Telegram.
++//
++// Format: "<chat_id>:<message_id>" for message content, and
++// "<chat_id>:<message_id>:notice" for a notice about that message (one
++// Telegram message can produce both). Ids are TDLib's decimal int64 values;
++// chat ids of groups and channels are negative. Server message ids are stable
++// across sessions and devices of the same account, so re-fetched history gets
++// the same token. An empty string means "no token" (no message id known).
++std::string messageToken(int64_t chatId, int64_t messageId);
++std::string noticeToken(int64_t chatId, int64_t messageId);
++
++#endif
+diff --git a/receiving.cpp b/receiving.cpp
+index 854b2f6..df75fcd 100644
+--- a/receiving.cpp
++++ b/receiving.cpp
+@@ -6,6 +6,8 @@
+ #include "sticker.h"
+ #include "config.h"
+ #include "call.h"
++#include "message-token.h"
++#include "message-token-signal.h"
+ #include <algorithm>
+ 
+ enum {
+@@ -83,11 +85,14 @@ void sendConversationReadReceipts(TdAccountData &account, PurpleConversation *co
+ }
+ 
+ void showMessageTextIm(TdAccountData &account, const char *purpleUserName, const char *text,
+-                       const char *notification, time_t timestamp, PurpleMessageFlags flags)
++                       const char *notification, time_t timestamp, PurpleMessageFlags flags,
++                       ChatId chatId, MessageId messageId)
+ {
+     PurpleConversation *conv = NULL;
+ 
+     if (text) {
++        MessageTokenScope tokenScope(account.purpleAccount,
++                                     messageToken(chatId.value(), messageId.value()));
+         if (flags & PURPLE_MESSAGE_SEND) {
+             // serv_got_im seems to work for messages sent from another client, but not for
+             // echoed messages from this client. Therefore, this (code snippet from facebook plugin).
+@@ -105,6 +110,8 @@ void showMessageTextIm(TdAccountData &account, const char *purpleUserName, const
+     if (notification) {
+         if (conv == NULL)
+             conv = getImConversation(account.purpleAccount, purpleUserName);
++        MessageTokenScope tokenScope(account.purpleAccount,
++                                     noticeToken(chatId.value(), messageId.value()));
+         purple_conv_im_write(purple_conversation_get_im_data(conv), purpleUserName, notification,
+                              getNotificationFlags(flags), timestamp);
+     }
+@@ -271,13 +278,15 @@ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const
+         // to alias, so use display name instead of idXXXXXXXXX
+         if (!purple_find_buddy(account.purpleAccount, userName.c_str()))
+             userName = account.getDisplayName(*privateUser);
+-        showMessageTextIm(account, userName.c_str(), text, notification, message.timestamp, flags);
++        showMessageTextIm(account, userName.c_str(), text, notification, message.timestamp, flags,
++                          getId(chat), message.id);
+     }
+ 
+     SecretChatId secretChatId = getSecretChatId(chat);
+     if (secretChatId.valid()) {
+         std::string userName = getSecretChatBuddyName(secretChatId);
+-        showMessageTextIm(account, userName.c_str(), text, notification, message.timestamp, flags);
++        showMessageTextIm(account, userName.c_str(), text, notification, message.timestamp, flags,
++                          getId(chat), message.id);
+     }
+ 
+     if (getBasicGroupId(chat).valid() || getSupergroupId(chat).valid())
+diff --git a/receiving.h b/receiving.h
+index 5c7454d..1e5b32d 100644
+--- a/receiving.h
++++ b/receiving.h
+@@ -12,7 +12,8 @@ void sendConversationReadReceipts(TdAccountData &account, PurpleConversation *co
+ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const TgMessageInfo &message,
+                      const char *text, const char *notification, uint32_t extraFlags = 0);
+ void showMessageTextIm(TdAccountData &account, const char *purpleUserName, const char *text,
+-                       const char *notification, time_t timestamp, PurpleMessageFlags flags);
++                       const char *notification, time_t timestamp, PurpleMessageFlags flags,
++                       ChatId chatId = ChatId::invalid, MessageId messageId = MessageId::invalid);
+ void showChatNotification(TdAccountData &account, const td::td_api::chat &chat,
+                           const char *notification, PurpleMessageFlags extraFlags = (PurpleMessageFlags)0);
+ void showChatNotification(TdAccountData &account, const td::td_api::chat &chat,
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index 2dea5e6..d996533 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -4,6 +4,7 @@
+ #include "purple-info.h"
+ #include "format.h"
+ #include "buildopt.h"
++#include "message-token-signal.h"
+ #include <purple.h>
+ 
+ #include <cstdint>
+@@ -892,6 +893,8 @@ static PurplePluginProtocolInfo prpl_info = {
+ 
+ static gboolean tgprpl_load (PurplePlugin *plugin)
+ {
++    registerMessageTokenSignal(plugin);
++
+     purple_cmd_register("kick", "s", PURPLE_CMD_P_PLUGIN,
+                         (PurpleCmdFlag)(PURPLE_CMD_FLAG_CHAT | PURPLE_CMD_FLAG_PRPL_ONLY),
+                         config::pluginId, tgprpl_cmd_kick,
+@@ -907,6 +910,12 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+     return TRUE;
+ }
+ 
++static gboolean tgprpl_unload (PurplePlugin *plugin)
++{
++    unregisterMessageTokenSignal(plugin);
++    return TRUE;
++}
++
+ static void addChoice(GList *&choices, const char *description, const char *value)
+ {
+     PurpleKeyValuePair *kvp = g_new0(PurpleKeyValuePair, 1);
+@@ -1158,7 +1167,7 @@ static PurplePluginInfo plugin_info = {
+     .author            = config::pluginAuthor,
+     .homepage          = config::projectUrl,
+     .load              = tgprpl_load,
+-    .unload            = NULL,
++    .unload            = tgprpl_unload,
+     .destroy           = NULL,
+     .ui_info           = NULL,
+     .extra_info        = &prpl_info,
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 82d4c03..72bb888 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -36,6 +36,8 @@ add_executable(tests EXCLUDE_FROM_ALL
+     ../call.cpp
+     ../identifiers.cpp
+     ../secret-chat.cpp
++    ../message-token.cpp
++    ../message-token-signal.cpp
+ )
+ 
+ set_property(TARGET tests PROPERTY CXX_STANDARD 14)
+@@ -72,3 +74,14 @@ if (NOT NoVoip)
+ endif (NOT NoVoip)
+ 
+ add_custom_target(run-tests ${CMAKE_CURRENT_BINARY_DIR}/tests DEPENDS tests)
++
++# Unit tests of pure helpers; unlike "tests" they need neither TDLib nor
++# libpurple, so they build against the current gtest.
++add_executable(unit-tests EXCLUDE_FROM_ALL
++    message-token-test.cpp
++    ../message-token.cpp
++)
++set_property(TARGET unit-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(unit-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(unit-tests PRIVATE gtest gtest_main pthread)
++add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests DEPENDS unit-tests)
+diff --git a/test/message-token-test.cpp b/test/message-token-test.cpp
+new file mode 100644
+index 0000000..d53b427
+--- /dev/null
++++ b/test/message-token-test.cpp
+@@ -0,0 +1,25 @@
++#include "message-token.h"
++#include <gtest/gtest.h>
++
++TEST(MessageToken, IsChatIdColonMessageId)
++{
++    EXPECT_EQ("5:7", messageToken(5, 7));
++}
++
++TEST(MessageToken, IsEmptyWithoutMessageId)
++{
++    // Call state notices and send failures are not tied to a stored message
++    EXPECT_EQ("", messageToken(5, 0));
++}
++
++TEST(MessageToken, NoticeIsDistinctFromMessageContent)
++{
++    // One Telegram message can produce its text and a notice (e.g. caption
++    // and "Downloading photo"); tokens must stay unique per Telepathy message
++    EXPECT_EQ("5:7:notice", noticeToken(5, 7));
++}
++
++TEST(MessageToken, NoticeIsEmptyWithoutMessageId)
++{
++    EXPECT_EQ("", noticeToken(5, 0));
++}
+-- 
+2.56.1
+
