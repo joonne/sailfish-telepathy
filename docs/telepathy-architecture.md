@@ -177,7 +177,7 @@ Telegram groups work end to end through open-source components: receiving, one c
 
 Both would need a Patchmanager diff. We do not use Patchmanager: patches have to be unapplied before every OS upgrade and reapplied afterwards. Our replacement RPMs (libcommhistory, commhistory-daemon, nemo-qml-plugin-messages, Haze) are built from open sources, and an OS upgrade simply replaces them with Jolla's newer builds. The fixes then need a rebuild, but nothing breaks.
 
-A possible open-source route for the header (unverified): `CurrentConversation` resolves each recipient with `resolveOnlineAccount(localUid, remoteUid)`. A contact that holds the group's `chat-<id>` as an online account under the Telegram account, named after the group, would make the header show that name.
+An open-source route for the header exists, at a cost. `CurrentConversation` resolves each recipient with `resolveOnlineAccount(localUid, remoteUid)`. SeasideCache matches that only against *aggregate* contacts, which the People app lists (`nemo-qml-plugin-contacts` `seasidecache.cpp`). A contact named after the group with the online account (Telegram account path, `chat-<id>`) would make the header show the name. The least code would be for Haze to also expose tdlib-purple's buddy-list chat nodes in its roster, so that contactsd's Telepathy plugin creates those contacts. Every group would then appear in People, and messaging one from there would need redirecting to the room channel. Not pursued for now.
 
 ### Milestone 4 — Signal design and implementation (only after Telegram gate)
 
