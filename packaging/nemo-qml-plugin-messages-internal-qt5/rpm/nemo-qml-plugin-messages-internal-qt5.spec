@@ -1,0 +1,50 @@
+%global commit a6eca1b23ec4a0b3d38bb4f53abc0131c5308390
+
+Name:       nemo-qml-plugin-messages-internal-qt5
+Summary:    QML plugin for internal messages functionality
+Version:    0.1.32
+# Above Jolla's 0.1.32-1.8.1.jolla so it replaces the installed build.
+Release:    1.8.1.1
+License:    BSD
+URL:        https://github.com/sailfishos/nemo-qml-plugin-messages
+# Sailfish OS upstream, tag 0.1.32.
+Source0:    https://github.com/sailfishos/nemo-qml-plugin-messages/archive/%{commit}.tar.gz
+# Sailfish fork (~/code/projects/nemo-qml-plugin-messages, branch sailfish).
+Patch0:     0001-Reply-to-chat-rooms-through-room-channels.patch
+BuildRequires:  pkgconfig(Qt5Core)
+BuildRequires:  pkgconfig(Qt5Qml)
+BuildRequires:  pkgconfig(Qt5Contacts)
+BuildRequires:  pkgconfig(Qt5Test)
+BuildRequires:  pkgconfig(TelepathyQt5)
+BuildRequires:  pkgconfig(commhistory-qt5)
+BuildRequires:  pkgconfig(qtcontacts-sqlite-qt5-extensions)
+
+%description
+QML plugin for internal messages functionality in Nemo
+
+%package tests
+Summary:    QML plugin for internal messages functionality tests
+Requires:   %{name} = %{version}-%{release}
+
+%description tests
+%{summary}.
+
+%prep
+%autosetup -p1 -n %{name}-%{version}/upstream
+
+%build
+%qmake5
+%make_build
+
+%check
+./tests/tst_roomtarget/tst_roomtarget
+
+%install
+%qmake_install
+
+%files
+%license LICENSE.BSD
+%{_libdir}/qt5/qml/org/nemomobile/messages/internal/*
+
+%files tests
+/opt/tests/nemo-qml-plugin-messages/*

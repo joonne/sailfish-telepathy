@@ -1,0 +1,217 @@
+From 2aa7a595c8f0cc6fdd3e9333a80e929e67e6c8c4 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 26 Nov 2026 15:20:52 +0200
+Subject: [PATCH 11/12] HazeMUChannel: join requested rooms through the prpl
+
+A requested room without an open conversation got a bare libpurple
+conversation with chat id 0, so the prpl could not send to it. Ask the
+prpl to join instead: it opens the conversation with the right id. The
+same goes for a conversation left on a reconnect.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am        |  4 +++-
+ src/mu-channel.c       | 27 +++++++++++++++++++++++++++
+ src/room-join.c        | 16 ++++++++++++++++
+ src/room-join.h        | 20 ++++++++++++++++++++
+ tests/Makefile.am      |  5 +++--
+ tests/test-room-join.c | 35 +++++++++++++++++++++++++++++++++++
+ 6 files changed, 104 insertions(+), 3 deletions(-)
+ create mode 100644 src/room-join.c
+ create mode 100644 src/room-join.h
+ create mode 100644 tests/test-room-join.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index a5b8dd6..382b696 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -73,7 +73,9 @@ libhaze_pure_la_SOURCES = message-body.c \
+                           privacy.c \
+                           privacy.h \
+                           room-title.c \
+-                          room-title.h
++                          room-title.h \
++                          room-join.c \
++                          room-join.h
+ 
+ telepathy_haze_LDADD = $(top_builddir)/extensions/libhaze-extensions.la \
+                        libhaze-pure.la
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 24360dc..c80355c 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -25,11 +25,14 @@
+ #include <telepathy-glib/interfaces.h>
+ #include <telepathy-glib/svc-generic.h>
+ 
++#include <libpurple/server.h>
++
+ #include "mu-channel.h"
+ #include "connection.h"
+ #include "debug.h"
+ #include "conversation-ui.h"
+ #include "privacy.h"
++#include "room-join.h"
+ #include "room-title.h"
+ 
+ 
+@@ -837,6 +840,21 @@ haze_mu_channel_init (HazeMUChannel *self)
+                                               HazeMUChannelPrivate);
+ }
+ 
++static void
++join_through_prpl (PurpleAccount *account, const char *room_name)
++{
++    PurpleConnection *gc = purple_account_get_connection (account);
++    PurplePluginProtocolInfo *prpl_info = PURPLE_PLUGIN_PROTOCOL_INFO (gc->prpl);
++    GHashTable *components;
++
++    if (prpl_info->chat_info_defaults == NULL)
++        return;
++
++    components = prpl_info->chat_info_defaults (gc, room_name);
++    serv_join_chat (gc, components);
++    g_hash_table_destroy (components);
++}
++
+ void
+ haze_mu_channel_start (HazeMUChannel *self)
+ {
+@@ -851,6 +869,15 @@ haze_mu_channel_start (HazeMUChannel *self)
+     priv->conv = purple_find_conversation_with_account(
+         PURPLE_CONV_TYPE_CHAT, recipient, priv->conn->account);
+ 
++    if (haze_room_needs_join (priv->conv != NULL, priv->conv != NULL
++            && purple_conv_chat_has_left (PURPLE_CONV_CHAT (priv->conv))))
++    {
++        /* Only the prpl knows the chat id; a bare conversation has none */
++        join_through_prpl (priv->conn->account, recipient);
++        priv->conv = purple_find_conversation_with_account(
++            PURPLE_CONV_TYPE_CHAT, recipient, priv->conn->account);
++    }
++
+     if (!priv->conv)
+     {
+         priv->conv = purple_conversation_new (
+diff --git a/src/room-join.c b/src/room-join.c
+new file mode 100644
+index 0000000..848d092
+--- /dev/null
++++ b/src/room-join.c
+@@ -0,0 +1,16 @@
++/*
++ * room-join.c — when a multi-user chat must be joined through the prpl
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "room-join.h"
++
++gboolean
++haze_room_needs_join (gboolean has_conversation, gboolean has_left)
++{
++  return !has_conversation || has_left;
++}
+diff --git a/src/room-join.h b/src/room-join.h
+new file mode 100644
+index 0000000..301d11d
+--- /dev/null
++++ b/src/room-join.h
+@@ -0,0 +1,20 @@
++#ifndef HAZE_ROOM_JOIN_H
++#define HAZE_ROOM_JOIN_H
++/*
++ * room-join.h — when a multi-user chat must be joined through the prpl
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++gboolean haze_room_needs_join (gboolean has_conversation, gboolean has_left);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index ce69a59..4bf907b 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -7,7 +7,7 @@ endif
+ CLEANFILES = haze-testing.log
+ 
+ TESTS = test-message-body test-message-route test-message-token \
+-	test-persistence test-privacy test-room-title
++	test-persistence test-privacy test-room-title test-room-join
+ check_PROGRAMS = $(TESTS)
+ 
+ test_message_body_SOURCES = test-message-body.c
+@@ -16,6 +16,7 @@ test_message_token_SOURCES = test-message-token.c
+ test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+ test_room_title_SOURCES = test-room-title.c
++test_room_join_SOURCES = test-room-join.c
+ 
+ AM_CFLAGS = \
+ 	-I$(top_srcdir) \
+@@ -29,7 +30,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+ LINT_HELPERS = message-body message-route message-token persistence privacy \
+-	room-title
++	room-title room-join
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-room-join.c b/tests/test-room-join.c
+new file mode 100644
+index 0000000..786dc77
+--- /dev/null
++++ b/tests/test-room-join.c
+@@ -0,0 +1,35 @@
++#include <glib.h>
++
++#include "src/room-join.h"
++
++static void
++test_missing_conversation_needs_join (void)
++{
++  g_assert_true (haze_room_needs_join (FALSE, FALSE));
++}
++
++static void
++test_joined_conversation_needs_no_join (void)
++{
++  g_assert_false (haze_room_needs_join (TRUE, FALSE));
++}
++
++static void
++test_left_conversation_needs_join (void)
++{
++  /* after a reconnect the conversation is left and its chat id stale */
++  g_assert_true (haze_room_needs_join (TRUE, TRUE));
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/room-join/missing-conversation",
++      test_missing_conversation_needs_join);
++  g_test_add_func ("/room-join/joined-conversation",
++      test_joined_conversation_needs_no_join);
++  g_test_add_func ("/room-join/left-conversation",
++      test_left_conversation_needs_join);
++  return g_test_run ();
++}
+-- 
+2.56.1
+

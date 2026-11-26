@@ -3,7 +3,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.1
-Release:    3
+Release:    4
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
 # Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
@@ -18,6 +18,9 @@ Patch5:     0006-HazeIMChannel-show-a-placeholder-for-inline-images.patch
 Patch6:     0007-Set-message-token-from-the-prpl-s-message-token-sign.patch
 Patch7:     0008-HazeMUChannel-keep-message-text-out-of-the-ignoring-.patch
 Patch8:     0009-HazeMUChannel-publish-the-chat-title-as-RoomConfig1..patch
+Patch9:     0010-HazeMuChannelManager-resolve-requested-rooms-in-the-.patch
+Patch10:    0011-HazeMUChannel-join-requested-rooms-through-the-prpl.patch
+Patch11:    0012-Route-chat-messages-like-IM-messages.patch
 BuildRequires:  pkgconfig(purple) >= 2.10.12
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)

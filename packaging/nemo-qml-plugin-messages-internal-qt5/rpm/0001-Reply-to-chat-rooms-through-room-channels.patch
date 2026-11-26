@@ -1,0 +1,215 @@
+From 068e2ad6bfa3a326dc81a83d31ec34793813867c Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 26 Nov 2026 13:37:22 +0200
+Subject: [PATCH] Reply to chat rooms through room channels
+
+A conversation whose remote id is logged as a room asks Telepathy for a
+room text channel instead of a contact one, and the handler accepts room
+channels as the installed client file already declares.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/channelmanager.cpp                  |  3 ++-
+ src/conversationchannel.cpp             | 13 ++++++---
+ src/roomtarget.cpp                      | 14 ++++++++++
+ src/roomtarget.h                        | 14 ++++++++++
+ src/src.pro                             |  6 +++--
+ tests/tests.pro                         |  2 +-
+ tests/tst_roomtarget/tst_roomtarget.cpp | 36 +++++++++++++++++++++++++
+ tests/tst_roomtarget/tst_roomtarget.pro | 10 +++++++
+ 8 files changed, 91 insertions(+), 7 deletions(-)
+ create mode 100644 src/roomtarget.cpp
+ create mode 100644 src/roomtarget.h
+ create mode 100644 tests/tst_roomtarget/tst_roomtarget.cpp
+ create mode 100644 tests/tst_roomtarget/tst_roomtarget.pro
+
+diff --git a/src/channelmanager.cpp b/src/channelmanager.cpp
+index 666a642..a727acf 100644
+--- a/src/channelmanager.cpp
++++ b/src/channelmanager.cpp
+@@ -49,7 +49,8 @@ public:
+     QPointer<ChannelManager> manager;
+ 
+     TpClientHandler(ChannelManager *manager)
+-        : AbstractClientHandler(ChannelClassSpec::textChat())
++        : AbstractClientHandler(ChannelClassSpecList() << ChannelClassSpec::textChat()
++                                                       << ChannelClassSpec::textChatroom())
+         , manager(manager)
+     {
+     }
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index f987054..973ffc6 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "conversationchannel.h"
+ #include "channelmanager.h"
++#include "roomtarget.h"
+ 
+ #include <TelepathyQt/ChannelRequest>
+ #include <TelepathyQt/TextChannel>
+@@ -39,6 +40,8 @@
+ #include <TelepathyQt/Contact>
+ #include <TelepathyQt/Account>
+ 
++#include <CommHistory/DatabaseIO>
++
+ ConversationChannel::ConversationChannel(const QString &localUid, const QString &remoteUid, QObject *parent)
+     : QObject(parent)
+     , mPendingRequest(nullptr)
+@@ -110,9 +113,13 @@ void ConversationChannel::accountReadyForChannel(Tp::PendingOperation *op)
+         return;
+     }
+ 
+-    mPendingRequest = mAccount->ensureTextChat(mRemoteUid,
+-            QDateTime::currentDateTime(),
+-            QLatin1String("org.freedesktop.Telepathy.Client.org.sailfishos.Messages"));
++    QList<CommHistory::Group> groups;
++    CommHistory::DatabaseIO::instance()->getGroups(mLocalUid, mRemoteUid, groups);
++    const QDateTime now(QDateTime::currentDateTime());
++    const QString handler(QLatin1String("org.freedesktop.Telepathy.Client.org.sailfishos.Messages"));
++    mPendingRequest = isRoomTarget(groups)
++            ? mAccount->ensureTextChatroom(mRemoteUid, now, handler)
++            : mAccount->ensureTextChat(mRemoteUid, now, handler);
+ 
+     connect(mPendingRequest, &Tp::PendingChannelRequest::channelRequestCreated,
+             this, &ConversationChannel::channelRequestCreated);
+diff --git a/src/roomtarget.cpp b/src/roomtarget.cpp
+new file mode 100644
+index 0000000..22b068e
+--- /dev/null
++++ b/src/roomtarget.cpp
+@@ -0,0 +1,14 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "roomtarget.h"
++
++#include <algorithm>
++
++bool isRoomTarget(const QList<CommHistory::Group> &groups)
++{
++    return std::any_of(groups.cbegin(), groups.cend(), [](const CommHistory::Group &group) {
++        return group.chatType() == CommHistory::Group::ChatTypeRoom;
++    });
++}
+diff --git a/src/roomtarget.h b/src/roomtarget.h
+new file mode 100644
+index 0000000..0552387
+--- /dev/null
++++ b/src/roomtarget.h
+@@ -0,0 +1,14 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef ROOMTARGET_H
++#define ROOMTARGET_H
++
++#include <QList>
++#include <CommHistory/Group>
++
++/* Whether a remote id names a chat room, judged by the groups logged for it. */
++bool isRoomTarget(const QList<CommHistory::Group> &groups);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 02e4ff7..bf950fd 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -21,7 +21,8 @@ SOURCES += plugin.cpp \
+     smscharactercounter.cpp \
+     mmsmessageprogress.cpp \
+     declarativeaccount.cpp \
+-    smssender.cpp
++    smssender.cpp \
++    roomtarget.cpp
+ 
+ HEADERS += accountsmodel.h \
+     conversationchannel.h \
+@@ -29,7 +30,8 @@ HEADERS += accountsmodel.h \
+     smscharactercounter.h \
+     mmsmessageprogress.h \
+     declarativeaccount.h \
+-    smssender.h
++    smssender.h \
++    roomtarget.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+   mmstransferlist.xml
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 32ae21b..f7d5969 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter
++SUBDIRS = tst_smscharactercounter tst_roomtarget
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tst_roomtarget/tst_roomtarget.cpp b/tests/tst_roomtarget/tst_roomtarget.cpp
+new file mode 100644
+index 0000000..37489b2
+--- /dev/null
++++ b/tests/tst_roomtarget/tst_roomtarget.cpp
+@@ -0,0 +1,36 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include <QtTest>
++
++#include <CommHistory/Group>
++
++#include "roomtarget.h"
++
++static CommHistory::Group groupOfType(CommHistory::Group::ChatType chatType)
++{
++    CommHistory::Group group;
++    group.setChatType(chatType);
++    return group;
++}
++
++class tst_RoomTarget : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void roomGroupMakesARoomTarget()
++    {
++        QVERIFY(isRoomTarget({ groupOfType(CommHistory::Group::ChatTypeRoom) }));
++    }
++
++    void contactGroupsMakeNoRoomTarget()
++    {
++        QVERIFY(!isRoomTarget({ groupOfType(CommHistory::Group::ChatTypeP2P) }));
++        QVERIFY(!isRoomTarget({ }));
++    }
++};
++
++QTEST_GUILESS_MAIN(tst_RoomTarget)
++#include "tst_roomtarget.moc"
+diff --git a/tests/tst_roomtarget/tst_roomtarget.pro b/tests/tst_roomtarget/tst_roomtarget.pro
+new file mode 100644
+index 0000000..e40f4cf
+--- /dev/null
++++ b/tests/tst_roomtarget/tst_roomtarget.pro
+@@ -0,0 +1,10 @@
++include(../common.pri)
++TARGET = tst_roomtarget
++
++CONFIG += link_pkgconfig
++PKGCONFIG += commhistory-qt5
++
++SOURCES += tst_roomtarget.cpp
++
++SOURCES += ../../src/roomtarget.cpp
++HEADERS += ../../src/roomtarget.h
+-- 
+2.56.1
+

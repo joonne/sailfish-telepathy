@@ -1,0 +1,175 @@
+From 4d5139061d6be86e664855018ca83d9498ea6dd8 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 26 Nov 2026 15:20:52 +0200
+Subject: [PATCH 12/12] Route chat messages like IM messages
+
+Own chat messages were stored as received from someone else:
+purple_conv_chat_write adds RECV to a prpl's SEND message when the
+writer is not the chat nick, and the routing checked RECV first.
+Check SEND first and route HazeMUChannel messages like HazeIMChannel
+ones: a local echo is dropped instead of becoming a delivery report
+that commhistoryd stored again, and messages from our other devices
+are no longer scrollback.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/message-route.c        | 12 +++++----
+ src/mu-channel.c           | 54 ++++++++++++++------------------------
+ tests/test-message-route.c | 14 ++++++++++
+ 3 files changed, 41 insertions(+), 39 deletions(-)
+
+diff --git a/src/message-route.c b/src/message-route.c
+index 0728a23..db02887 100644
+--- a/src/message-route.c
++++ b/src/message-route.c
+@@ -30,11 +30,8 @@ is_prpl_notice (guint flags)
+ HazeMessageRoute
+ haze_message_route (guint flags)
+ {
+-  if (has_flag (flags, PURPLE_MESSAGE_RECV))
+-    {
+-      return HAZE_MESSAGE_ROUTE_RECEIVED;
+-    }
+-
++  /* SEND first: purple_conv_chat_write adds RECV to a prpl's own message
++   * when the writer is not the chat nick */
+   if (has_flag (flags, PURPLE_MESSAGE_SEND))
+     {
+       return has_flag (flags, PURPLE_MESSAGE_REMOTE_SEND)
+@@ -42,6 +39,11 @@ haze_message_route (guint flags)
+           : HAZE_MESSAGE_ROUTE_LOCAL_ECHO;
+     }
+ 
++  if (has_flag (flags, PURPLE_MESSAGE_RECV))
++    {
++      return HAZE_MESSAGE_ROUTE_RECEIVED;
++    }
++
+   if (has_flag (flags, PURPLE_MESSAGE_ERROR))
+     {
+       return HAZE_MESSAGE_ROUTE_DELIVERY_ERROR;
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index c80355c..b92ce4e 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -31,6 +31,7 @@
+ #include "connection.h"
+ #include "debug.h"
+ #include "conversation-ui.h"
++#include "message-route.h"
+ #include "privacy.h"
+ #include "room-join.h"
+ #include "room-title.h"
+@@ -950,6 +951,7 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+     TpHandleRepoIface *contact_handles =
+         tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
+     TpHandle handle = tp_handle_ensure (contact_handles, who, NULL, NULL);
++    HazeMessageRoute route = haze_message_route (flags);
+ 
+     /* Replaces newline characters with <br>, which then get turned back into
+      * newlines by purple_markup_strip_html (which replaces "\n" with " ")...
+@@ -958,53 +960,37 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+     text_plain = purple_markup_strip_html (line_broken);
+     g_free (line_broken);
+ 
+-    if (flags & PURPLE_MESSAGE_RECV)
++    switch (route)
++    {
++    /* As in HazeIMChannel: own messages from another device are received
++     * from the self handle, not scrollback, which commhistoryd never stores */
++    case HAZE_MESSAGE_ROUTE_RECEIVED:
++    case HAZE_MESSAGE_ROUTE_REMOTE_SENT:
+     {
+         TpMessage *message = _make_message (self, text_plain, flags, mtime);
+ 
+-        tp_cm_message_set_sender (message, handle);
++        tp_cm_message_set_sender (message, haze_message_route_sender (route,
++            tp_base_connection_get_self_handle (conn), handle));
+         tp_message_mixin_take_received ((GObject *) self, message);
++        break;
+     }
+-    else if (flags & PURPLE_MESSAGE_SEND)
+-    {
+-        if (handle == tp_base_connection_get_self_handle (conn))
+-        {
+-            TpMessage *message = _make_message (self, text_plain, flags, mtime);
+-
+-            if (flags & PURPLE_MESSAGE_REMOTE_SEND)
+-            {
+-              tp_cm_message_set_sender (message, handle);
+-              tp_message_set_boolean (message, 0, "scrollback", TRUE);
+-              tp_message_mixin_take_received ((GObject *) self, message);
+-            }
+-            else
+-            {
+-              TpMessage *delivery_report = tp_cm_message_new (conn, 1);
+-
+-              tp_cm_message_set_sender (delivery_report, self->priv->handle);
+-              tp_message_set_uint32 (delivery_report, 0, "message-type",
+-                  TP_CHANNEL_TEXT_MESSAGE_TYPE_DELIVERY_REPORT);
+-              tp_message_set_uint32 (delivery_report, 0, "delivery-status",
+-                  TP_DELIVERY_STATUS_DELIVERED);
+-              tp_cm_message_take_message (delivery_report, 0, "delivery-echo",
+-                  message);
+-
+-              tp_message_mixin_take_received ((GObject *) self, delivery_report);
+-            }
+-        }
+-    }
+-    else if (flags & PURPLE_MESSAGE_ERROR)
+-    {
++    case HAZE_MESSAGE_ROUTE_LOCAL_ECHO:
++        /* Do nothing: the message mixin emitted sent for us. */
++        break;
++    case HAZE_MESSAGE_ROUTE_DELIVERY_ERROR:
+         tp_message_mixin_take_received ((GObject *) self,
+             _make_delivery_report (self, text_plain));
+-    }
+-    else
++        break;
++    case HAZE_MESSAGE_ROUTE_NOTICE:
++    case HAZE_MESSAGE_ROUTE_IGNORED:
++    default:
+     {
+         gchar *summary = haze_message_summary (text_plain, flags);
+ 
+         DEBUG ("channel %u: ignoring %s", self->priv->handle, summary);
+         g_free (summary);
+     }
++    }
+ 
+     g_free (text_plain);
+ }
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+index e005722..c23a648 100644
+--- a/tests/test-message-route.c
++++ b/tests/test-message-route.c
+@@ -124,11 +124,25 @@ test_received_is_not_silent (void)
+   g_assert_false (haze_message_route_is_silent (HAZE_MESSAGE_ROUTE_RECEIVED));
+ }
+ 
++static void
++test_own_chat_message_stays_own (void)
++{
++  /* purple_conv_chat_write adds RECV when the writer is not the chat nick,
++   * even to a message the prpl wrote as SEND */
++  g_assert_cmpint (
++      haze_message_route (
++          (guint) PURPLE_MESSAGE_SEND | (guint) PURPLE_MESSAGE_RECV),
++      ==, HAZE_MESSAGE_ROUTE_LOCAL_ECHO);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+   g_test_init (&argc, &argv, NULL);
+ 
++  g_test_add_func ("/message-route/own-chat-message",
++      test_own_chat_message_stays_own);
++
+   g_test_add_func ("/message-route/remote-sent",
+       test_remote_sent_is_routed_as_own_message);
+ 
+-- 
+2.56.1
+

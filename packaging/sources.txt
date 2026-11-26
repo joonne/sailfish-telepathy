@@ -9,3 +9,5 @@ tdlib-purple 6fcdf193e99c7a60fc66afd3fe8db0f6522e5ecc3076d3e84d2afa35b380e177 ht
 commhistory-daemon bdd03b282f40f5e4a4cb2c415282fbb01d6f0436f134f5ab31c8af1eb822fe80 https://github.com/sailfishos/commhistory-daemon/archive/4c30b373d4ae4799b136787997b6d15e7adc37db.tar.gz
 # libcommhistory-qt5: Sailfish OS upstream, tag 1.13.1 (as installed on 5.2).
 libcommhistory-qt5 9ff0be46dc874959b6abb8e9897d6e795593e0880deb3a8101bf60ba01bee5bd https://github.com/sailfishos/libcommhistory/archive/4d709a112d8247214d3253173b665c7ce4d794cf.tar.gz
+# nemo-qml-plugin-messages-internal-qt5: Sailfish OS upstream, tag 0.1.32 (as installed on 5.2).
+nemo-qml-plugin-messages-internal-qt5 e101122abc8714cddbc61dffd1379aa5f7aa3b0b22ba81cf6181627db78b29eb https://github.com/sailfishos/nemo-qml-plugin-messages/archive/a6eca1b23ec4a0b3d38bb4f53abc0131c5308390.tar.gz
