@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ruben De Smet <ruben.de.smet@rubdos.be>
+Date: Sun, 26 Jun 2022 10:41:44 +0200
+Subject: [PATCH] Add Triple::isMeeGo()
+
+---
+ llvm/include/llvm/TargetParser/Triple.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index 8b6e16c613db..122244ff6dda 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -803,6 +803,9 @@ public:
+   /// Tests whether the target is Android
+   bool isAndroid() const { return getEnvironment() == Triple::Android; }
+ 
++  /// Tests whether the target is Meego/SailfishOS
++  bool isMeeGo() const { return getVendor() == Triple::MeeGo; }
++
+   bool isAndroidVersionLT(unsigned Major) const {
+     assert(isAndroid() && "Not an Android triple!");
+ 

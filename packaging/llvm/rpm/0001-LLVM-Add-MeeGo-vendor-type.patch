@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ruben De Smet <ruben.de.smet@rubdos.be>
+Date: Sun, 26 Jun 2022 10:48:13 +0200
+Subject: [PATCH] LLVM: Add MeeGo vendor type
+
+---
+ llvm/include/llvm/TargetParser/Triple.h    |  3 ++-
+ llvm/lib/TargetParser/Triple.cpp           | 12 ++++++++++++
+ llvm/unittests/TargetParser/TripleTest.cpp |  6 ++++++
+ 3 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index 7d67966d1725..8b6e16c613db 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -194,7 +194,8 @@ public:
+     SUSE,
+     OpenEmbedded,
+     Intel,
+-    LastVendorType = Intel
++    MeeGo,
++    LastVendorType = MeeGo
+   };
+   enum OSType {
+     UnknownOS,
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index e9e6f130f757..21c3b2bff118 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -263,6 +263,7 @@ StringRef Triple::getVendorTypeName(VendorType Kind) {
+   case ImaginationTechnologies: return "img";
+   case Intel:
+     return "intel";
++  case MeeGo: return "meego";
+   case Mesa: return "mesa";
+   case MipsTechnologies: return "mti";
+   case NVIDIA: return "nvidia";
+@@ -664,6 +665,7 @@ static Triple::VendorType parseVendor(StringRef VendorName) {
+       .Case("suse", Triple::SUSE)
+       .Case("oe", Triple::OpenEmbedded)
+       .Case("intel", Triple::Intel)
++      .Case("meego", Triple::MeeGo)
+       .Default(Triple::UnknownVendor);
+ }
+ 
+@@ -1028,6 +1030,9 @@ Triple::Triple(const Twine &Str)
+         OS = parseOS(Components[2]);
+         if (Components.size() > 3) {
+           Environment = parseEnvironment(Components[3]);
++          // MeeGo uses "gnueabi" to mean "gnueabihf"
++          if (Vendor == Triple::MeeGo && Environment == Triple::GNUEABI)
++            Environment = Triple::GNUEABIHF;
+           ObjectFormat = parseFormat(Components[3]);
+         }
+       }
+@@ -1079,6 +1084,10 @@ Triple::Triple(const Twine &ArchStr, const Twine &VendorStr, const Twine &OSStr,
+       ObjectFormat(parseFormat(EnvironmentStr.str())) {
+   if (ObjectFormat == Triple::UnknownObjectFormat)
+     ObjectFormat = getDefaultFormat(*this);
++
++  // MeeGo uses "gnueabi" to mean "gnueabihf"
++  if (Vendor == Triple::MeeGo && Environment == Triple::GNUEABI)
++    Environment = Triple::GNUEABIHF;
+ }
+ 
+ static VersionTuple parseVersionFromName(StringRef Name);
+@@ -1396,6 +1405,9 @@ StringRef Triple::getEnvironmentVersionString() const {
+     return "";
+ 
+   StringRef EnvironmentTypeName = getEnvironmentTypeName(getEnvironment());
++  // MeeGo uses "gnueabi" to mean "gnueabihf"
++  if (Vendor == Triple::MeeGo && getEnvironment() == Triple::GNUEABIHF)
++    EnvironmentTypeName = "gnueabi";
+   EnvironmentName.consume_front(EnvironmentTypeName);
+ 
+   if (EnvironmentName.contains("-")) {
+diff --git a/llvm/unittests/TargetParser/TripleTest.cpp b/llvm/unittests/TargetParser/TripleTest.cpp
+index 61b3637bb48e..a1e78462bcd7 100644
+--- a/llvm/unittests/TargetParser/TripleTest.cpp
++++ b/llvm/unittests/TargetParser/TripleTest.cpp
+@@ -781,6 +781,12 @@ TEST(TripleTest, ParsedIDs) {
+   EXPECT_EQ(Triple::Linux, T.getOS());
+   EXPECT_EQ(Triple::GNUEABI, T.getEnvironment());
+ 
++  T = Triple("armv7hl-meego-linux-gnueabi");
++  EXPECT_EQ(Triple::arm, T.getArch());
++  EXPECT_EQ(Triple::MeeGo, T.getVendor());
++  EXPECT_EQ(Triple::Linux, T.getOS());
++  EXPECT_EQ(Triple::GNUEABIHF, T.getEnvironment());
++
+   T = Triple("i586-pc-haiku");
+   EXPECT_EQ(Triple::x86, T.getArch());
+   EXPECT_EQ(Triple::PC, T.getVendor());

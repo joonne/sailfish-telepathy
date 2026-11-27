@@ -85,7 +85,7 @@ Every one of these would need a fork patch. With both Haze and the plugin forked
 ## Open questions
 
 1. **Where the store key lives.** Decided 2026-11-26: no SQLCipher passphrase for now. The store relies on `/home` being LUKS-encrypted (verified on the Xperia 10 III, 5.2.0.22), in a 0700 directory. Any unsandboxed process running as `defaultuser` can read it while the phone is unlocked. Sailfish Secrets (`sailfishsecretsd` is running) remains the upgrade path; SQLCipher can rekey the existing store.
-2. **Rust 1.89 for the target.** Options: use the `sailo-rs` image, `rustup` with the SDK sysroot as a cross linker, or package Rust ourselves. Decide in increment 2.
+2. **Rust 1.89 for the target.** Decided 2026-11-26: build Jolla's own rust 1.95 packaging and install it into the SDK. See [sdk-rust-toolchain.md](sdk-rust-toolchain.md).
 3. **PIN and registration lock.** Implement in Presage (SVR2 and the `registration_lock` attribute) or accept the risk. This is upstream work; decide after Milestone 1.
 
 ## Proof-of-concept plan

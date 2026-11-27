@@ -1,0 +1,362 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Greaves <david.greaves@jolla.com>
+Date: Wed, 20 Jan 2021 09:40:34 +0000
+Subject: [PATCH] Provide ENV controls to bypass some sb2 calls between fork
+ exec
+
+In threaded systems there can be deadlocks caused by calling malloc
+after fork and before exec. Rust manages this but sb2 does not.
+
+The following ENV variables are available:
+
+SB2_RUST_EXECVP_SHIM
+
+This executable is passed to the execvp call. The intended executable
+is passed in the argv[] list. Typically set to "/usr/bin/env --". Used
+wth SB2_RUST_USE_REAL_EXECVP which will not do path processing to exec
+this binary but the binary will then exec the command provided via sb2
+lookups.
+
+SB2_RUST_USE_REAL_EXECVP
+When set will cause the libc execvp() to be called and not the sb2
+gate
+
+SB2_RUST_USE_REAL_FN
+This ensures that no sb2 calls to gates for dup2/chdir etc are made
+between fork and exec
+
+SB2_RUST_NO_SPAWNVP
+When set the rust libc::spawnvp() call (which is gated) is bypassed
+and the fallback fork/exec is used.
+
+Note that some reworking of rust's handling of program/argv[0] was
+needed to support the SHIM functionality
+
+Co-authored-by: Ruben De Smet <ruben.de.smet@rubdos.be>
+Signed-off-by: David Greaves <david.greaves@jolla.com>
+Signed-off-by: Ruben De Smet <ruben.de.smet@rubdos.be>
+---
+ library/std/src/sys/process/unix/common.rs |  42 ++++++-
+ library/std/src/sys/process/unix/unix.rs   | 130 ++++++++++++++++++---
+ 2 files changed, 156 insertions(+), 16 deletions(-)
+
+diff --git a/library/std/src/sys/process/unix/common.rs b/library/std/src/sys/process/unix/common.rs
+index f6bbfed61..9be4557db 100644
+--- a/library/std/src/sys/process/unix/common.rs
++++ b/library/std/src/sys/process/unix/common.rs
+@@ -1,7 +1,7 @@
+ #[cfg(all(test, not(target_os = "emscripten")))]
+ mod tests;
+ 
+-use libc::{EXIT_FAILURE, EXIT_SUCCESS, c_int, gid_t, pid_t, uid_t};
++use libc::{EXIT_FAILURE, EXIT_SUCCESS, c_int, c_char, gid_t, pid_t, uid_t};
+ 
+ pub use self::cstring_array::CStringArray;
+ use self::cstring_array::CStringIter;
+@@ -84,9 +84,16 @@ cfg_select! {
+ ////////////////////////////////////////////////////////////////////////////////
+ 
+ pub struct Command {
+-    program: CString,
++    pub(crate) program: CString,
+     args: CStringArray,
+     env: CommandEnv,
++    pub(crate) execvp: Option<ExecvpFn>,
++    pub(crate) dup2: Option<Dup2Fn>,
++    pub(crate) close: Option<CloseFn>,
++    pub(crate) chdir: Option<ChdirFn>,
++    pub(crate) setuid: Option<SetuidFn>,
++    pub(crate) setgid: Option<SetgidFn>,
++    pub(crate) setgroups: Option<SetgroupsFn>,
+ 
+     program_kind: ProgramKind,
+     cwd: Option<CString>,
+@@ -157,6 +164,14 @@ impl ProgramKind {
+     }
+ }
+ 
++pub(crate) type ExecvpFn = fn(*const c_char, *const *const c_char) -> c_int;
++pub(crate) type Dup2Fn = fn(c_int, c_int) -> c_int;
++pub(crate) type CloseFn = fn(c_int) -> c_int;
++pub(crate) type ChdirFn = fn(*const c_char) -> c_int;
++pub(crate) type SetuidFn = fn(uid_t) -> c_int;
++pub(crate) type SetgidFn = fn(gid_t) -> c_int;
++pub(crate) type SetgroupsFn = fn(libc::size_t, *const gid_t) -> c_int;
++
+ impl Command {
+     pub fn new(program: &OsStr) -> Command {
+         let mut saw_nul = false;
+@@ -169,6 +184,13 @@ impl Command {
+             args,
+             env: Default::default(),
+             program_kind,
++            execvp: None,
++            dup2: None,
++            close: None,
++            chdir: None,
++            setuid: None,
++            setgid: None,
++            setgroups: None,
+             cwd: None,
+             chroot: None,
+             uid: None,
+@@ -186,6 +208,22 @@ impl Command {
+         }
+     }
+ 
++    // This allows process_unix::{spawn, exec} to push program to the
++    // start of /usr/bin/env's arg list
++    pub fn insert_program(&mut self, arg: String) {
++        let arg = OsString::from(arg);
++        let arg = os2c(&arg, &mut self.saw_nul);
++
++        let mut args = CStringArray::with_capacity(self.args.iter().len() + 1);
++        args.push(arg.to_owned());
++        for arg in self.args.iter() { 
++            args.push(arg.into());
++        }
++
++        self.program = arg;
++        self.args = args;
++    }
++
+     pub fn set_arg_0(&mut self, arg: &OsStr) {
+         // Set a new arg0
+         let arg = os2c(arg, &mut self.saw_nul);
+diff --git a/library/std/src/sys/process/unix/unix.rs b/library/std/src/sys/process/unix/unix.rs
+index 82ff94fb1..91a91ebed 100644
+--- a/library/std/src/sys/process/unix/unix.rs
++++ b/library/std/src/sys/process/unix/unix.rs
+@@ -1,7 +1,7 @@
+ #[cfg(target_os = "vxworks")]
+ use libc::RTP_ID as pid_t;
+ #[cfg(not(target_os = "vxworks"))]
+-use libc::{c_int, pid_t};
++use libc::{c_char, c_int, dlsym, pid_t};
+ #[cfg(not(any(
+     target_os = "vxworks",
+     target_os = "l4re",
+@@ -17,7 +17,7 @@ use crate::process::StdioPipes;
+ use crate::sys::cvt;
+ #[cfg(target_os = "linux")]
+ use crate::sys::pal::linux::pidfd::PidFd;
+-use crate::{fmt, mem, sys};
++use crate::{env, fmt, mem, sys};
+ 
+ cfg_select! {
+     target_os = "nto" => {
+@@ -47,6 +47,8 @@ cfg_select! {
+     _ => {}
+ }
+ 
++use crate::intrinsics::transmute;
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // Command
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -80,6 +82,59 @@ impl Command {
+         #[cfg(not(target_os = "linux"))]
+         let (input, output) = sys::pipe::pipe()?;
+ 
++        // If there is a RUST_EXEC_SHIM (could be "/usr/bin/env --")
++        // then we're probably going to directly execvp it via dlsym
++        // to avoid issues with threads and malloc post-fork and
++        // pre-exec. That will then re-execvp but this time sb2 will
++        // do magic. See also RUST_EXECVP_REAL
++
++        // We do this here and pass so do_exec() so any malloc's are
++        // pre-fork()
++
++        // At this point self.program is the real program. argv[0] is
++        // now a clone() of program.
++
++        let libc_h =
++            unsafe { libc::dlopen("libc.so.6\0".as_ptr() as *const c_char, libc::RTLD_LAZY) };
++
++        if let Ok(var) = env::var("SB2_RUST_EXECVP_SHIM") {
++            // handle "/usr/bin/env <arg> <arg>"
++            let words: Vec<&str> = var.as_str().split(" ").collect();
++            for w in words.iter().rev() {
++                self.insert_program(w.to_string());
++            }
++            // At this point self.program is the SHIM. argv[0] is
++            // the SHIM and argv[>0] is the real program.
++        };
++        if env::var("SB2_RUST_USE_REAL_EXECVP").is_ok() {
++            unsafe {
++                let real_execvp_p =
++                    dlsym(libc_h, "execvp\0".as_ptr() as *const c_char) as *const ();
++                self.execvp = Some(transmute::<*const (), ExecvpFn>(real_execvp_p));
++            }
++        };
++        if env::var("SB2_RUST_USE_REAL_FN").is_ok() {
++            unsafe {
++                let real_dup2_p = dlsym(libc_h, "dup2\0".as_ptr() as *const c_char) as *const ();
++                self.dup2 = Some(transmute::<*const (), Dup2Fn>(real_dup2_p));
++                let real_close_p = dlsym(libc_h, "close\0".as_ptr() as *const c_char) as *const ();
++                self.close = Some(transmute::<*const (), CloseFn>(real_close_p));
++                let real_chdir_p = dlsym(libc_h, "chdir\0".as_ptr() as *const c_char) as *const ();
++                self.chdir = Some(transmute::<*const (), ChdirFn>(real_chdir_p));
++                let real_setuid_p =
++                    dlsym(libc_h, "setuid\0".as_ptr() as *const c_char) as *const ();
++                self.setuid = Some(transmute::<*const (), SetuidFn>(real_setuid_p));
++                let real_setgid_p =
++                    dlsym(libc_h, "setgid\0".as_ptr() as *const c_char) as *const ();
++                self.setgid = Some(transmute::<*const (), SetgidFn>(real_setgid_p));
++                let real_setgroups_p =
++                    dlsym(libc_h, "setgroups\0".as_ptr() as *const c_char) as *const ();
++                self.setgroups = Some(transmute::<*const (), SetgroupsFn>(real_setgroups_p));
++            }
++        };
++        // We close before calling but that's OK as this is just a lookup handle
++        unsafe { cvt(libc::dlclose(libc_h))? };
++
+         // Whatever happens after the fork is almost for sure going to touch or
+         // look at the environment in one way or another (PATH in `execvp` or
+         // accessing the `environ` pointer ourselves). Make sure no other thread
+@@ -96,7 +151,7 @@ impl Command {
+         if pid == 0 {
+             crate::panic::always_abort();
+             mem::forget(env_lock); // avoid non-async-signal-safe unlocking
+-            drop(input);
++            self.unwrap_drop(input);
+             #[cfg(target_os = "linux")]
+             if self.get_create_pidfd() {
+                 self.send_pidfd(&output);
+@@ -243,7 +298,47 @@ impl Command {
+             Err(e) => e,
+         }
+     }
+-
++    fn unwrap_drop(&mut self, fh: impl crate::os::unix::io::AsRawFd) {
++        // drop() simply calls libc::close(fh.fd)
++        match self.close {
++            Some(real_close) => {
++                (real_close)(fh.as_raw_fd());
++            }
++            None => {
++                drop(fh);
++            }
++        }
++    }
++    fn unwrap_dup2(&mut self, src: c_int, dst: c_int) -> c_int {
++        match self.dup2 {
++            Some(real_dup2) => (real_dup2)(src, dst),
++            None => unsafe { libc::dup2(src, dst) },
++        }
++    }
++    fn unwrap_chdir(&self, dir: *const c_char) -> c_int {
++        match self.chdir {
++            Some(real_chdir) => (real_chdir)(dir),
++            None => unsafe { libc::chdir(dir) },
++        }
++    }
++    fn unwrap_setuid(&self, uid: uid_t) -> c_int {
++        match self.setuid {
++            Some(real_setuid) => (real_setuid)(uid),
++            None => unsafe { libc::setuid(uid) },
++        }
++    }
++    fn unwrap_setgid(&self, gid: gid_t) -> c_int {
++        match self.setgid {
++            Some(real_setgid) => (real_setgid)(gid),
++            None => unsafe { libc::setgid(gid) },
++        }
++    }
++    fn unwrap_setgroups(&self, ngroups: libc::size_t, gid: *const gid_t) -> c_int {
++        match self.setgroups {
++            Some(real_setgroups) => (real_setgroups)(ngroups, gid),
++            None => unsafe { libc::setgroups(ngroups, gid) },
++        }
++    }
+     // And at this point we've reached a special time in the life of the
+     // child. The child must now be considered hamstrung and unable to
+     // do anything other than syscalls really. Consider the following
+@@ -283,13 +378,13 @@ impl Command {
+         use crate::sys::{self, cvt_r};
+ 
+         if let Some(fd) = stdio.stdin.fd() {
+-            cvt_r(|| libc::dup2(fd, libc::STDIN_FILENO))?;
++            cvt_r(|| self.unwrap_dup2(fd, libc::STDIN_FILENO))?;
+         }
+         if let Some(fd) = stdio.stdout.fd() {
+-            cvt_r(|| libc::dup2(fd, libc::STDOUT_FILENO))?;
++            cvt_r(|| self.unwrap_dup2(fd, libc::STDOUT_FILENO))?;
+         }
+         if let Some(fd) = stdio.stderr.fd() {
+-            cvt_r(|| libc::dup2(fd, libc::STDERR_FILENO))?;
++            cvt_r(|| self.unwrap_dup2(fd, libc::STDERR_FILENO))?;
+         }
+ 
+         #[cfg(not(target_os = "l4re"))]
+@@ -297,10 +392,10 @@ impl Command {
+             if let Some(_g) = self.get_groups() {
+                 //FIXME: Redox kernel does not support setgroups yet
+                 #[cfg(not(target_os = "redox"))]
+-                cvt(libc::setgroups(_g.len().try_into().unwrap(), _g.as_ptr()))?;
++                cvt(self.unwrap_setgroups(_g.len().try_into().unwrap(), _g.as_ptr()))?;
+             }
+             if let Some(u) = self.get_gid() {
+-                cvt(libc::setgid(u as gid_t))?;
++                cvt(self.unwrap_setgid(u as gid_t))?;
+             }
+             if let Some(u) = self.get_uid() {
+                 // When dropping privileges from root, the `setgroups` call
+@@ -312,7 +407,7 @@ impl Command {
+                 //FIXME: Redox kernel does not support setgroups yet
+                 #[cfg(not(target_os = "redox"))]
+                 if self.get_groups().is_none() {
+-                    let res = cvt(libc::setgroups(0, crate::ptr::null()));
++                    let res = cvt(self.unwrap_setgroups(0, crate::ptr::null()));
+                     if let Err(e) = res {
+                         // Here we ignore the case of not having CAP_SETGID.
+                         // An alternative would be to require CAP_SETGID (in
+@@ -322,7 +417,7 @@ impl Command {
+                         }
+                     }
+                 }
+-                cvt(libc::setuid(u as uid_t))?;
++                cvt(self.unwrap_setuid(u as uid_t))?;
+             }
+         }
+         if let Some(chroot) = self.get_chroot() {
+@@ -335,7 +430,7 @@ impl Command {
+             ));
+         }
+         if let Some(cwd) = self.get_cwd() {
+-            cvt(libc::chdir(cwd.as_ptr()))?;
++            cvt(self.unwrap_chdir(cwd.as_ptr()))?;
+         }
+ 
+         if let Some(pgroup) = self.get_pgroup() {
+@@ -404,8 +499,12 @@ impl Command {
+             _reset = Some(Reset(*sys::env::environ()));
+             *sys::env::environ() = envp.as_ptr();
+         }
+-
+-        libc::execvp(self.get_program_cstr().as_ptr(), self.get_argv().as_ptr());
++        match self.execvp {
++            Some(real_execvp) => {
++                (real_execvp)(self.get_program_cstr().as_ptr(), self.get_argv().as_ptr())
++            }
++            None => libc::execvp(self.get_program_cstr().as_ptr(), self.get_argv().as_ptr()),
++        };
+         Err(io::Error::last_os_error())
+     }
+ 
+@@ -457,12 +556,15 @@ impl Command {
+         use crate::mem::MaybeUninit;
+         use crate::sys::{self, cvt_nz, on_broken_pipe_used};
+ 
++        let skip_spawnvp: bool = env::var("SB2_RUST_NO_SPAWNVP").is_ok();
++
+         if self.get_gid().is_some()
+             || self.get_uid().is_some()
+             || (self.env_saw_path() && !self.program_is_path())
+             || !self.get_closures().is_empty()
+             || self.get_groups().is_some()
+             || self.get_chroot().is_some()
++            || skip_spawnvp
+         {
+             return Ok(None);
+         }

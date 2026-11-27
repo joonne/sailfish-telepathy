@@ -5,7 +5,10 @@
 # into packaging/<package>/upstream/ so %prep patches apply to clean sources.
 # RPMs go to packaging/RPMS/, which later builds also use for BuildRequires.
 #
-# Usage: packaging/build.sh <package> [sfdk-target]
+# CHROOT=1 builds in a plain chroot of the target snapshot instead of sb2
+# (see chroot-rpmbuild.sh).
+#
+# Usage: [CHROOT=1] packaging/build.sh <package> [sfdk-target]
 
 set -eu
 
@@ -19,12 +22,17 @@ dir="$here/$package"
 
 "$here/fetch-sources.sh"
 
-url=$(awk -v p="$package" '$1 == p { print $3 }' "$here/sources.txt")
+# A package's first entry is its main source; any others are extra %{SOURCEn}.
+url=$(awk -v p="$package" '$1 == p { print $3; exit }' "$here/sources.txt")
 [ -n "$url" ] || { printf 'error: %s has no entry in sources.txt\n' "$package" >&2; exit 1; }
 
 rm -rf "$dir/upstream"
 mkdir "$dir/upstream"
-tar -xf "$dir/rpm/${url##*/}" -C "$dir/upstream" --strip-components=1
+# Binary RPM sources are unpacked by the spec itself.
+case "$url" in
+    *.rpm) ;;
+    *) tar -xf "$dir/rpm/${url##*/}" -C "$dir/upstream" --strip-components=1 ;;
+esac
 
 # Local, untracked rpm macros: one "name value" per line.
 set --
@@ -36,6 +44,9 @@ fi
 
 mkdir -p "$here/RPMS"
 cd "$dir"
+if [ "${CHROOT:-0}" = 1 ]; then
+    exec sfdk engine exec "$here/chroot-rpmbuild.sh" "$package" "$target" "$@"
+fi
 sfdk -c target="$target" -c no-vcs-apply \
     -c output-dir="$here/RPMS" -c search-output-dir \
     build --prepare -- "$@"

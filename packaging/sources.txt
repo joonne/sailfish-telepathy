@@ -11,3 +11,19 @@ commhistory-daemon bdd03b282f40f5e4a4cb2c415282fbb01d6f0436f134f5ab31c8af1eb822f
 libcommhistory-qt5 9ff0be46dc874959b6abb8e9897d6e795593e0880deb3a8101bf60ba01bee5bd https://github.com/sailfishos/libcommhistory/archive/4d709a112d8247214d3253173b665c7ce4d794cf.tar.gz
 # nemo-qml-plugin-messages-internal-qt5: Sailfish OS upstream, tag 0.1.32 (as installed on 5.2).
 nemo-qml-plugin-messages-internal-qt5 e101122abc8714cddbc61dffd1379aa5f7aa3b0b22ba81cf6181627db78b29eb https://github.com/sailfishos/nemo-qml-plugin-messages/archive/a6eca1b23ec4a0b3d38bb4f53abc0131c5308390.tar.gz
+# llvm: upstream release llvmorg-20.1.8 (Sailfish OS packaging tag 20.1.8+git1);
+# signature checked 2026-11-26: Tom Stellard (A2C794A986419D8A, signing subkey 474E22316ABF4785A88C6E8EA2C794A986419D8A).
+llvm 6898f963c8e938981e6c4a302e83ec5beb4630147c7311183cf61069af16333d https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/llvm-project-20.1.8.src.tar.xz
+# rust: upstream 1.95.0 source and its i686 bootstrap compiler (Sailfish OS packaging tag 1.95.0+git1);
+# signatures checked 2026-11-26: Rust release key 85AB96E6FA1BE5FE.
+rust 62b67230754da642a264ca0cb9fc08820c54e2ed7b3baba0289876d4cdb48c08 https://static.rust-lang.org/dist/rustc-1.95.0-src.tar.xz
+rust 49954c2ea9d36fea90169b350734b0eb4f53237f62274a73c68f315dcceb8fcd https://static.rust-lang.org/dist/rust-1.95.0-i686-unknown-linux-gnu.tar.xz
+# cross-aarch64-glibc: Jolla's aarch64 binary RPMs (5.1.0.11, matching the
+# tooling), repackaged as the cross sysroot that Jolla does not publish.
+cross-aarch64-glibc ded152f9675ce1f7e556e262bae0fa1b1e1929c7a1abe31f4874110806bb7e6e https://releases.jolla.com/releases/5.1.0.11/jolla/aarch64/oss/aarch64/glibc-2.41+git5-1.11.2.jolla.aarch64.rpm
+cross-aarch64-glibc 0ce4d13d3b9e7238d5ac0ba191b61c9f7099b77a36973fd026c9a78692b70cfe https://releases.jolla.com/releases/5.1.0.11/jolla/aarch64/oss/aarch64/glibc-devel-2.41+git5-1.11.2.jolla.aarch64.rpm
+cross-aarch64-glibc ec0c5adea44c0ebe831a5a7152a296db859d8966192f5c315e0583f016524642 https://releases.jolla.com/releases/5.1.0.11/jolla/aarch64/oss/aarch64/glibc-headers-2.41+git5-1.11.2.jolla.aarch64.rpm
+cross-aarch64-glibc 7d68dcb47b9a8a9eb60dc905fa6d65c080dd1653a82ca5ee8e0feac2679a35c9 https://releases.jolla.com/releases/5.1.0.11/jolla/aarch64/oss/aarch64/linux-glibc-devel-4.4.302-1.8.1.jolla.aarch64.rpm
+# rust-cross: sailfishos/rust-cross 1.0+git3, repackages the std RPMs from rust
+# for the aarch64 target.
+rust-cross 741c8f7ea75830c622cac7e65d533d4fe38e169e6bb25fe37e3c8c23352f0f29 https://github.com/sailfishos/rust-cross/archive/ffcbd47ef4bd4951ecbcc558d5ac7ca4366cfb92.tar.gz

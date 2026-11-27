@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ruben De Smet <ruben.de.smet@rubdos.be>
+Date: Sun, 26 Jun 2022 10:57:51 +0200
+Subject: [PATCH] Clang: SailfishOS toolchain
+
+Signed-off-by: Ruben De Smet <ruben.de.smet@rubdos.be>
+---
+ clang/include/clang/Driver/Distro.h   | 5 +++++
+ clang/lib/Driver/Distro.cpp           | 3 +++
+ clang/lib/Driver/ToolChains/Gnu.cpp   | 4 +++-
+ clang/lib/Driver/ToolChains/Linux.cpp | 7 +++++--
+ 4 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/clang/include/clang/Driver/Distro.h b/clang/include/clang/Driver/Distro.h
+index c544a8c00219..b6cfcde44399 100644
+--- a/clang/include/clang/Driver/Distro.h
++++ b/clang/include/clang/Driver/Distro.h
+@@ -48,6 +48,7 @@ public:
+     Fedora,
+     Gentoo,
+     OpenSUSE,
++    Sailfish,
+     UbuntuHardy,
+     UbuntuIntrepid,
+     UbuntuJaunty,
+@@ -133,6 +134,10 @@ public:
+     return DistroVal >= DebianLenny && DistroVal <= DebianDuke;
+   }
+ 
++  bool IsSailfish() const {
++    return DistroVal == Sailfish;
++  }
++
+   bool IsUbuntu() const {
+     return DistroVal >= UbuntuHardy && DistroVal <= UbuntuPlucky;
+   }
+diff --git a/clang/lib/Driver/Distro.cpp b/clang/lib/Driver/Distro.cpp
+index 71ba71fa1837..00235f5879dd 100644
+--- a/clang/lib/Driver/Distro.cpp
++++ b/clang/lib/Driver/Distro.cpp
+@@ -211,6 +211,9 @@ static Distro::DistroType DetectDistro(llvm::vfs::FileSystem &VFS) {
+   if (VFS.exists("/etc/gentoo-release"))
+     return Distro::Gentoo;
+ 
++  if (VFS.exists("/etc/sailfish-release"))
++    return Distro::Sailfish;
++
+   return Distro::UnknownDistro;
+ }
+ 
+diff --git a/clang/lib/Driver/ToolChains/Gnu.cpp b/clang/lib/Driver/ToolChains/Gnu.cpp
+index f56eeda3cb5f..245b8e95480f 100644
+--- a/clang/lib/Driver/ToolChains/Gnu.cpp
++++ b/clang/lib/Driver/ToolChains/Gnu.cpp
+@@ -2417,7 +2417,7 @@ void Generic_GCC::GCCInstallationDetector::AddDefaultGCCPrefixes(
+   // lists should shrink over time. Please don't add more elements to *Triples.
+   static const char *const AArch64LibDirs[] = {"/lib64", "/lib"};
+   static const char *const AArch64Triples[] = {
+-      "aarch64-none-linux-gnu", "aarch64-redhat-linux", "aarch64-suse-linux"};
++      "aarch64-none-linux-gnu", "aarch64-redhat-linux", "aarch64-suse-linux", "aarch64-meego-linux-gnu"};
+   static const char *const AArch64beLibDirs[] = {"/lib"};
+   static const char *const AArch64beTriples[] = {"aarch64_be-none-linux-gnu"};
+ 
+@@ -2425,6 +2425,7 @@ void Generic_GCC::GCCInstallationDetector::AddDefaultGCCPrefixes(
+   static const char *const ARMTriples[] = {"arm-linux-gnueabi"};
+   static const char *const ARMHFTriples[] = {"arm-linux-gnueabihf",
+                                              "armv7hl-redhat-linux-gnueabi",
++                                             "armv7hl-meego-linux-gnueabi",
+                                              "armv6hl-suse-linux-gnueabi",
+                                              "armv7hl-suse-linux-gnueabi"};
+   static const char *const ARMebLibDirs[] = {"/lib"};
+@@ -2454,6 +2455,7 @@ void Generic_GCC::GCCInstallationDetector::AddDefaultGCCPrefixes(
+       "i586-linux-gnu",      "i686-linux-gnu",        "i686-pc-linux-gnu",
+       "i386-redhat-linux6E", "i686-redhat-linux",     "i386-redhat-linux",
+       "i586-suse-linux",     "i686-montavista-linux",
++      "i486-meego-linux"
+   };
+ 
+   static const char *const LoongArch64LibDirs[] = {"/lib64", "/lib"};
+diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains/Linux.cpp
+index 0767fe6c5879..af6341a451bc 100644
+--- a/clang/lib/Driver/ToolChains/Linux.cpp
++++ b/clang/lib/Driver/ToolChains/Linux.cpp
+@@ -229,7 +229,7 @@ Linux::Linux(const Driver &D, const llvm::Triple &Triple, const ArgList &Args)
+   }
+ 
+   if (Distro.IsOpenSUSE() || Distro.IsUbuntu() || Distro.IsAlpineLinux() ||
+-      Triple.isAndroid()) {
++      Triple.isAndroid() || Distro.IsSailfish()) {
+     ExtraOpts.push_back("-z");
+     ExtraOpts.push_back("relro");
+   }
+@@ -298,7 +298,7 @@ Linux::Linux(const Driver &D, const llvm::Triple &Triple, const ArgList &Args)
+   // Hexagon linker/loader does not support .gnu.hash
+   if (!IsMips && !IsHexagon) {
+     if (Distro.IsOpenSUSE() || Distro == Distro::UbuntuLucid ||
+-        Distro == Distro::UbuntuJaunty || Distro == Distro::UbuntuKarmic ||
++        Distro == Distro::UbuntuJaunty || Distro == Distro::UbuntuKarmic || Distro.IsSailfish() ||
+         (IsAndroid && Triple.isAndroidVersionLT(23)))
+       ExtraOpts.push_back("--hash-style=both");
+     else
+@@ -309,6 +309,9 @@ Linux::Linux(const Driver &D, const llvm::Triple &Triple, const ArgList &Args)
+   ExtraOpts.push_back("--build-id");
+ #endif
+ 
++  if (Distro.IsSailfish())
++    ExtraOpts.push_back("--enable-new-dtags");
++
+   // The selection of paths to try here is designed to match the patterns which
+   // the GCC driver itself uses, as this is part of the GCC-compatible driver.
+   // This was determined by running GCC in a fake filesystem, creating all

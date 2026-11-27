@@ -1,4 +1,5 @@
 /packaging/*/rpm/*.tar.*
+/packaging/*/rpm/*.rpm
 /packaging/RPMS/
 /packaging/*/RPMS/
 /packaging/*/.sfdk/
