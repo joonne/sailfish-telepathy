@@ -1,13 +1,14 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    2
+Release:    3
 License:    GPLv2+
 BuildArch:  noarch
 Source0:    %{name}-%{version}.tar.gz
 Requires:   jolla-settings-accounts
 Requires:   nemo-qml-plugin-dbus-qt5
 Requires:   sailfish-components-webview-qt5
+Requires:   signal-register
 Requires(post): /usr/libexec/manage-groups
 Requires(postun): /usr/libexec/manage-groups
 
