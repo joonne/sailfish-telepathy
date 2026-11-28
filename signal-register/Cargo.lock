@@ -3416,6 +3416,7 @@ dependencies = [
 name = "signal-register"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures-util",
  "presage",
  "presage-store-sqlite",

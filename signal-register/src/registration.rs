@@ -37,7 +37,10 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     CodeRejected,
-    RateLimited,
+    /// Signal's wait before the next attempt, in seconds, when it gave one.
+    RateLimited {
+        retry_after: Option<u64>,
+    },
     RegistrationLocked,
     CodeRefused,
     Unreachable,
@@ -45,10 +48,19 @@ pub enum Failure {
 }
 
 impl Failure {
-    fn detail(self) -> &'static str {
+    fn detail(self) -> String {
+        match self {
+            Failure::RateLimited {
+                retry_after: Some(seconds),
+            } => format!("Too many attempts. Try again in about {}.", wait(seconds)),
+            failure => failure.fixed_detail().into(),
+        }
+    }
+
+    fn fixed_detail(self) -> &'static str {
         match self {
             Failure::CodeRejected => "Signal did not accept the code",
-            Failure::RateLimited => "Too many attempts. Try again later.",
+            Failure::RateLimited { .. } => "Too many attempts. Try again later.",
             Failure::RegistrationLocked => {
                 "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone, then try again."
             }
@@ -56,6 +68,15 @@ impl Failure {
             Failure::Unreachable => "Could not reach Signal. Check the connection and try again.",
             Failure::Other => "Registration failed",
         }
+    }
+}
+
+/// A wait in whole minutes, or in hours once minutes get hard to read.
+fn wait(seconds: u64) -> String {
+    match seconds.div_ceil(60) {
+        0 | 1 => "a minute".into(),
+        minutes if minutes <= 90 => format!("{minutes} minutes"),
+        minutes => format!("{} hours", minutes.div_ceil(60)),
     }
 }
 
@@ -73,7 +94,7 @@ pub enum Backend {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    StateChanged(&'static str, &'static str),
+    StateChanged(&'static str, String),
     Backend(Backend),
 }
 
@@ -106,22 +127,24 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
         (_, Event::Start(phone)) => register(phone, None),
         (State::Connecting { phone }, Event::CaptchaRequired) => (
             State::Captcha { phone },
-            vec![Effect::StateChanged("captcha", "")],
+            vec![Effect::StateChanged("captcha", String::new())],
         ),
         (State::Captcha { phone }, Event::Submit(captcha)) => register(phone, Some(captcha)),
-        (State::Connecting { .. }, Event::CodeSent) => {
-            (State::Code, vec![Effect::StateChanged("code", "")])
-        }
+        (State::Connecting { .. }, Event::CodeSent) => (
+            State::Code,
+            vec![Effect::StateChanged("code", String::new())],
+        ),
         (State::Code, Event::Submit(code)) => (
             State::Confirming,
             vec![
-                Effect::StateChanged("connecting", ""),
+                Effect::StateChanged("connecting", String::new()),
                 Effect::Backend(Backend::Confirm { code }),
             ],
         ),
-        (State::Confirming, Event::Registered) => {
-            (State::Done, vec![Effect::StateChanged("done", "")])
-        }
+        (State::Confirming, Event::Registered) => (
+            State::Done,
+            vec![Effect::StateChanged("done", String::new())],
+        ),
         (state, Event::Failed(failure)) if state.is_waiting() => (
             State::Failed,
             vec![Effect::StateChanged("failed", failure.detail())],
@@ -130,7 +153,7 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
             State::Failed,
             vec![
                 Effect::Backend(Backend::Abort),
-                Effect::StateChanged("failed", "Registration cancelled"),
+                Effect::StateChanged("failed", "Registration cancelled".into()),
             ],
         ),
         (state, _) => (state, vec![]),
@@ -143,7 +166,7 @@ fn register(phone: String, captcha: Option<String>) -> (State, Vec<Effect>) {
             phone: phone.clone(),
         },
         vec![
-            Effect::StateChanged("connecting", ""),
+            Effect::StateChanged("connecting", String::new()),
             Effect::Backend(Backend::Register { phone, captcha }),
         ],
     )

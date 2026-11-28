@@ -36,7 +36,10 @@ fn unexpected_errors_fail_generically() {
 fn rate_limit_asks_to_try_later() {
     let error = PresageError::ServiceError(ServiceError::RateLimitExceeded { retry_after: None });
 
-    assert_eq!(event_for(&error), Event::Failed(Failure::RateLimited));
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::RateLimited { retry_after: None })
+    );
 }
 
 #[test]
@@ -96,6 +99,44 @@ fn connection_problems_say_signal_was_unreachable() {
         assert_eq!(
             event_for(&PresageError::ServiceError(error)),
             Event::Failed(Failure::Unreachable)
+        );
+    }
+}
+
+#[test]
+fn rate_limit_keeps_signals_wait() {
+    let error = PresageError::ServiceError(ServiceError::RateLimitExceeded {
+        retry_after: Some(chrono::Duration::seconds(2400)),
+    });
+
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::RateLimited {
+            retry_after: Some(2400)
+        })
+    );
+}
+
+#[test]
+fn session_rate_limit_waits_for_signal() {
+    let limited = |retry_after: Option<i64>, next_sms: Option<i32>| {
+        PresageError::ServiceError(ServiceError::VerificationSessionRateLimited {
+            session: RegistrationSessionMetadataResponse {
+                next_sms,
+                ..session(&[])
+            },
+            retry_after: retry_after.map(chrono::Duration::seconds),
+        })
+    };
+
+    for (error, retry_after) in [
+        (limited(Some(120), Some(600)), Some(120)),
+        (limited(None, Some(600)), Some(600)),
+        (limited(None, None), None),
+    ] {
+        assert_eq!(
+            event_for(&error),
+            Event::Failed(Failure::RateLimited { retry_after })
         );
     }
 }

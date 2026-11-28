@@ -13,7 +13,7 @@ fn start_registers_the_phone_without_a_captcha() {
     assert_eq!(
         effects,
         vec![
-            Effect::StateChanged("connecting", ""),
+            Effect::StateChanged("connecting", String::new()),
             Effect::Backend(Backend::Register {
                 phone: "+358401234567".into(),
                 captcha: None
@@ -32,7 +32,10 @@ fn captcha_required_asks_the_user_for_a_captcha() {
         step(State::Connecting { phone: phone() }, Event::CaptchaRequired).unwrap();
 
     assert_eq!(state, State::Captcha { phone: phone() });
-    assert_eq!(effects, vec![Effect::StateChanged("captcha", "")]);
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged("captcha", String::new())]
+    );
 }
 
 #[test]
@@ -47,7 +50,7 @@ fn submitted_captcha_registers_the_phone_with_it() {
     assert_eq!(
         effects,
         vec![
-            Effect::StateChanged("connecting", ""),
+            Effect::StateChanged("connecting", String::new()),
             Effect::Backend(Backend::Register {
                 phone: phone(),
                 captcha: Some("signal-hcaptcha.token".into())
@@ -61,7 +64,7 @@ fn code_sent_asks_the_user_for_the_code() {
     let (state, effects) = step(State::Connecting { phone: phone() }, Event::CodeSent).unwrap();
 
     assert_eq!(state, State::Code);
-    assert_eq!(effects, vec![Effect::StateChanged("code", "")]);
+    assert_eq!(effects, vec![Effect::StateChanged("code", String::new())]);
 }
 
 #[test]
@@ -72,7 +75,7 @@ fn submitted_code_is_confirmed() {
     assert_eq!(
         effects,
         vec![
-            Effect::StateChanged("connecting", ""),
+            Effect::StateChanged("connecting", String::new()),
             Effect::Backend(Backend::Confirm {
                 code: "123456".into()
             }),
@@ -85,7 +88,7 @@ fn registered_finishes_the_registration() {
     let (state, effects) = step(State::Confirming, Event::Registered).unwrap();
 
     assert_eq!(state, State::Done);
-    assert_eq!(effects, vec![Effect::StateChanged("done", "")]);
+    assert_eq!(effects, vec![Effect::StateChanged("done", String::new())]);
 }
 
 #[test]
@@ -103,7 +106,7 @@ fn backend_failure_fails_the_registration_from_any_waiting_state() {
             effects,
             vec![Effect::StateChanged(
                 "failed",
-                "Signal did not accept the code"
+                "Signal did not accept the code".into()
             )]
         );
     }
@@ -118,7 +121,7 @@ fn cancel_stops_the_backend_and_fails_the_registration() {
         effects,
         vec![
             Effect::Backend(Backend::Abort),
-            Effect::StateChanged("failed", "Registration cancelled"),
+            Effect::StateChanged("failed", "Registration cancelled".into()),
         ]
     );
 }
@@ -153,4 +156,49 @@ fn start_is_rejected_after_registration_succeeded() {
         step(State::Done, Event::Start(phone())),
         Err(Rejected::AlreadyRegistered)
     );
+}
+
+#[test]
+fn rate_limit_tells_how_long_to_wait() {
+    let failure = Failure::RateLimited {
+        retry_after: Some(40 * 60),
+    };
+
+    let (_, effects) = step(State::Captcha { phone: phone() }, Event::Failed(failure)).unwrap();
+
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "Too many attempts. Try again in about 40 minutes.".into()
+        )]
+    );
+}
+
+#[test]
+fn rate_limit_wait_reads_naturally() {
+    for (seconds, wait) in [
+        (30, "a minute"),
+        (60, "a minute"),
+        (61, "2 minutes"),
+        (90 * 60, "90 minutes"),
+        (90 * 60 + 1, "2 hours"),
+        (3 * 3600, "3 hours"),
+        (24 * 3600, "24 hours"),
+    ] {
+        let failure = Failure::RateLimited {
+            retry_after: Some(seconds),
+        };
+
+        let (_, effects) = step(State::Code, Event::Failed(failure)).unwrap();
+
+        assert_eq!(
+            effects,
+            vec![Effect::StateChanged(
+                "failed",
+                format!("Too many attempts. Try again in about {wait}.")
+            )],
+            "{seconds} s"
+        );
+    }
 }

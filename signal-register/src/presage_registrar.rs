@@ -166,6 +166,11 @@ pub fn prepare_store(root: &Path, phone: &str) -> std::io::Result<PathBuf> {
     Ok(directory.join("store.db3"))
 }
 
+/// A wait Signal gave, in whole seconds; a negative one is no wait to report.
+fn seconds(wait: i64) -> Option<u64> {
+    u64::try_from(wait).ok()
+}
+
 /// The registration event a Presage error stands for.
 pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
     match error {
@@ -174,9 +179,20 @@ pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
             Event::CaptchaRequired
         }
         presage::Error::UnverifiedRegistrationSession => Event::Failed(Failure::CodeRejected),
-        presage::Error::ServiceError(ServiceError::RateLimitExceeded { .. }) => {
-            Event::Failed(Failure::RateLimited)
+        presage::Error::ServiceError(ServiceError::RateLimitExceeded { retry_after }) => {
+            Event::Failed(Failure::RateLimited {
+                retry_after: retry_after.and_then(|wait| seconds(wait.num_seconds())),
+            })
         }
+        // The session's own countdown stands in when Signal sends no Retry-After.
+        presage::Error::ServiceError(ServiceError::VerificationSessionRateLimited {
+            session,
+            retry_after,
+        }) => Event::Failed(Failure::RateLimited {
+            retry_after: retry_after
+                .and_then(|wait| seconds(wait.num_seconds()))
+                .or_else(|| session.next_sms.and_then(|wait| seconds(wait.into()))),
+        }),
         presage::Error::ServiceError(ServiceError::Locked(_)) => {
             Event::Failed(Failure::RegistrationLocked)
         }
