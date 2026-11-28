@@ -46,9 +46,36 @@ Then let sfdk install the remaining build requirements, for example by starting 
 - **rpm expands macros in spec comments:** write `%%build`, not `%build`.
 - **Re-running only `%build`** (`--noprep`): move `upstream/bootstrap.toml` aside first, or configure refuses to run.
 
-## Install (planned, to verify)
+## Install
 
-1. Clone the tooling and the target, so the stock ones stay intact (`sfdk tools clone`).
-2. Into the tooling clone: `llvm-libs`, `rust`, `cargo`, `rust-std-static-i686-unknown-linux-gnu` and `rust-std-static-aarch64-unknown-linux-gnu` (i486), replacing rust 1.75.
-3. Into the target clone: the stub `rust` and `cargo` (step 5) and the rust-cross std packages (step 6).
-4. Check: `rustc --version` inside the target reports 1.95.0, then build `signal-register`.
+Into a cloned tooling and a second copy of the 5.2.0.22 target, so the stock ones stay intact. sfdk can only clone a target onto its own tooling, so the target is reinstalled from a tarball of its base root filesystem, pointed at the cloned tooling.
+
+```sh
+R=$PWD/packaging/RPMS
+yes | sfdk tools tooling clone SailfishOS-5.1.0.11 SailfishOS-5.1.0.11-rust
+sfdk tools tooling exec SailfishOS-5.1.0.11-rust zypper --non-interactive rm clang clang-libs
+# tooling exec is a chroot: copy the RPMs into the tooling first.
+sfdk engine exec sh -c "sudo mkdir -p /srv/mer/toolings/SailfishOS-5.1.0.11-rust/tmp/rust && sudo cp \
+    $R/llvm-libs-20.1.8-1.i486.rpm $R/rust-1.95.0+git1-1.i486.rpm $R/cargo-1.95.0+git1-1.i486.rpm \
+    $R/rust-std-static-i686-unknown-linux-gnu-1.95.0+git1-1.i486.rpm /srv/mer/toolings/SailfishOS-5.1.0.11-rust/tmp/rust/"
+sfdk tools tooling exec SailfishOS-5.1.0.11-rust sh -c \
+    'zypper --non-interactive in --allow-vendor-change --allow-unsigned-rpm /tmp/rust/*.rpm && rm -rf /tmp/rust'
+
+sfdk engine exec sh -c 'sudo tar -C /srv/mer/targets/SailfishOS-5.2.0.22-aarch64 --numeric-owner \
+    -cjf ~/SailfishOS/images/SailfishOS-5.2.0.22-aarch64-rust.tar.bz2 .'
+yes | sfdk tools target install-custom SailfishOS-5.2.0.22-aarch64-rust \
+    ~/SailfishOS/images/SailfishOS-5.2.0.22-aarch64-rust.tar.bz2 \
+    --tooling SailfishOS-5.1.0.11-rust --no-snapshot
+# target exec runs under sb2, which sees /home but maps /tmp to the engine's.
+sfdk tools target exec SailfishOS-5.2.0.22-aarch64-rust zypper --non-interactive in \
+    --allow-vendor-change --allow-unsigned-rpm \
+    $R/rust-1.95.0+git1-1.aarch64.rpm $R/cargo-1.95.0+git1-1.aarch64.rpm \
+    $R/rust-std-static-aarch64-unknown-linux-gnu-1.0+git3-1.aarch64.rpm \
+    $R/rust-std-static-i686-unknown-linux-gnu-1.0+git3-1.aarch64.rpm
+```
+
+Build Rust packages with `sfdk -c target=SailfishOS-5.2.0.22-aarch64-rust -c no-snapshot build`. The engine disk is too small for a snapshot of this target as well; grow it with `sfdk engine set vm.storage-size=<MB>` to use snapshots.
+
+- **Answer sfdk's prompts.** Without `yes |`, `tools clone` reads end-of-file and repeats "Please answer yes or no." forever.
+- **The rust-cross packages are versioned `1.0+git3`** (Jolla's design); they carry the 1.95 standard library and provide the unversioned `rust-std-static` the stub `rust` requires.
+- **Cargo needs the target named** (`CARGO_BUILD_TARGET`), or it builds for the i686 compiler host. Host C code (build scripts, the SQLite `sqlx-macros` links) needs `HOST_CC=host-gcc`, and rpm's `CFLAGS` must be moved into `CFLAGS_aarch64_unknown_linux_gnu`: cc-rs adds the generic `CFLAGS` to host compiles too. See `signal-register/rpm/signal-register.spec`.
