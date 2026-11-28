@@ -38,4 +38,24 @@ TestCase {
     function test_captchaToken_ignores_other_urls(data) {
         compare(Registration.captchaToken(data.url), null)
     }
+
+    // Gecko cannot open signalcaptcha:// and shows its error page for it.
+    function test_captchaFromErrorPage_takes_token_from_failed_address() {
+        compare(Registration.captchaFromErrorPage(
+                    "about:neterror?e=unknownProtocolFound&u=signalcaptcha%3A%2F%2Fsignal-hcaptcha.x1.registration.P1_Ab&c=UTF-8&d=x"),
+                "signal-hcaptcha.x1.registration.P1_Ab")
+    }
+
+    function test_captchaFromErrorPage_ignores_other_pages_data() {
+        return [
+            { tag: "other failure", uri: "about:neterror?e=dnsNotFound&u=https%3A%2F%2Fsignalcaptchas.org%2F&c=UTF-8" },
+            { tag: "no address", uri: "about:neterror?e=unknownProtocolFound&c=UTF-8" },
+            { tag: "not an error page", uri: "https://signalcaptchas.org/?u=signalcaptcha%3A%2F%2Fx" },
+            { tag: "bad escape", uri: "about:neterror?e=unknownProtocolFound&u=signalcaptcha%3A%2F%2F%E0%A4%A" }
+        ]
+    }
+
+    function test_captchaFromErrorPage_ignores_other_pages(data) {
+        compare(Registration.captchaFromErrorPage(data.uri), null)
+    }
 }

@@ -12,3 +12,16 @@ function captchaToken(url) {
     var match = /^signalcaptcha:\/\/(.+)$/.exec(url)
     return match ? match[1] : null
 }
+
+// Returns the captcha token from the error page Gecko shows for the
+// signalcaptcha:// redirect it cannot open, or null for any other page.
+function captchaFromErrorPage(documentUri) {
+    var match = /^about:neterror\?(?:.*&)?u=([^&]*)/.exec(documentUri)
+    if (!match)
+        return null
+    try {
+        return captchaToken(decodeURIComponent(match[1]))
+    } catch (error) {
+        return null
+    }
+}
