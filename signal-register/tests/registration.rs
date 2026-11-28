@@ -1,24 +1,20 @@
 use signal_register::registration::{Backend, Effect, Event, Failure, Rejected, State, step};
 
+// Each registration call opens a Signal session, and Signal refuses a second
+// one this soon: so the captcha comes first and the phone registers once.
 #[test]
-fn start_registers_the_phone_without_a_captcha() {
+fn start_asks_for_a_captcha_before_contacting_signal() {
     let (state, effects) = step(State::Idle, Event::Start("+358401234567".into())).unwrap();
 
     assert_eq!(
         state,
-        State::Connecting {
+        State::Captcha {
             phone: "+358401234567".into()
         }
     );
     assert_eq!(
         effects,
-        vec![
-            Effect::StateChanged("connecting", String::new()),
-            Effect::Backend(Backend::Register {
-                phone: "+358401234567".into(),
-                captcha: None
-            }),
-        ]
+        vec![Effect::StateChanged("captcha", String::new())]
     );
 }
 

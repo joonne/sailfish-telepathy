@@ -1,7 +1,7 @@
 Name:       signal-register
 Summary:    D-Bus service that registers Sailfish OS as the primary Signal device
 Version:    0.1.0
-Release:    2
+Release:    3
 License:    AGPL-3.0-or-later
 Source0:    %{name}-%{version}.tar.gz
 # vendor/ and vendor-config.toml come from ./vendor.sh, run before sfdk build.

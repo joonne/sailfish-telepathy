@@ -124,12 +124,17 @@ fn accept(state: &State, event: &Event) -> Result<(), Rejected> {
 
 fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
     match (state, event) {
-        (_, Event::Start(phone)) => register(phone, None),
+        // Each register opens a Signal session, and Signal refuses a second one
+        // this soon: the captcha comes first so the phone registers once.
+        (_, Event::Start(phone)) => (
+            State::Captcha { phone },
+            vec![Effect::StateChanged("captcha", String::new())],
+        ),
         (State::Connecting { phone }, Event::CaptchaRequired) => (
             State::Captcha { phone },
             vec![Effect::StateChanged("captcha", String::new())],
         ),
-        (State::Captcha { phone }, Event::Submit(captcha)) => register(phone, Some(captcha)),
+        (State::Captcha { phone }, Event::Submit(captcha)) => register(phone, captcha),
         (State::Connecting { .. }, Event::CodeSent) => (
             State::Code,
             vec![Effect::StateChanged("code", String::new())],
@@ -160,14 +165,17 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
     }
 }
 
-fn register(phone: String, captcha: Option<String>) -> (State, Vec<Effect>) {
+fn register(phone: String, captcha: String) -> (State, Vec<Effect>) {
     (
         State::Connecting {
             phone: phone.clone(),
         },
         vec![
             Effect::StateChanged("connecting", String::new()),
-            Effect::Backend(Backend::Register { phone, captcha }),
+            Effect::Backend(Backend::Register {
+                phone,
+                captcha: Some(captcha),
+            }),
         ],
     )
 }

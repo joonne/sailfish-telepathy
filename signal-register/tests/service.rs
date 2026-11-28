@@ -36,7 +36,7 @@ async fn next_state(states: &mut zbus::proxy::SignalStream<'_>) -> (String, Stri
 }
 
 #[tokio::test]
-async fn start_reports_connecting_then_captcha() {
+async fn start_asks_for_a_captcha() {
     let bus = TestBus::start();
     let _service = service::serve(bus.connect().await, WantsCaptcha)
         .await
@@ -52,10 +52,6 @@ async fn start_reports_connecting_then_captcha() {
         .await
         .expect("Start accepted");
 
-    assert_eq!(
-        next_state(&mut states).await,
-        ("connecting".into(), "".into())
-    );
     assert_eq!(next_state(&mut states).await, ("captcha".into(), "".into()));
 }
 
@@ -111,10 +107,7 @@ async fn caller_leaving_the_bus_cancels_the_registration() {
         .call("Start", &("+358401234567",))
         .await
         .expect("Start accepted");
-    assert_eq!(
-        next_state(&mut states).await,
-        ("connecting".into(), "".into())
-    );
+    assert_eq!(next_state(&mut states).await, ("captcha".into(), "".into()));
 
     caller.close().await.expect("caller leaves");
 
@@ -124,7 +117,7 @@ async fn caller_leaving_the_bus_cancels_the_registration() {
     );
 }
 
-/// Asks for a captcha first, then a code, and records what it was given.
+/// Sends a code once given a captcha, and records what it was given.
 #[derive(Clone, Default)]
 struct Scripted {
     given: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -166,7 +159,6 @@ async fn full_registration_passes_captcha_and_code_to_signal() {
         .await
         .expect("Start");
     seen.push(next_state(&mut states).await.0);
-    seen.push(next_state(&mut states).await.0);
     let () = proxy
         .call("Submit", &("captcha-token",))
         .await
@@ -179,14 +171,7 @@ async fn full_registration_passes_captcha_and_code_to_signal() {
 
     assert_eq!(
         seen,
-        [
-            "connecting",
-            "captcha",
-            "connecting",
-            "code",
-            "connecting",
-            "done"
-        ]
+        ["captcha", "connecting", "code", "connecting", "done"]
     );
     assert_eq!(
         *registrar.given.lock().unwrap(),
