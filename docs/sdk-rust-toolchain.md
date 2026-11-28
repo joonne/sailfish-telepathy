@@ -16,7 +16,7 @@ All sources are pinned in `packaging/sources.txt` (upstream tarballs, signatures
 | 1. LLVM 20.1.8 | `packaging/build.sh llvm SailfishOS-5.1.0.11-i486` | `llvm`, `llvm-libs`, `llvm-devel` (i486) | rust 1.95 needs `llvm-devel >= 20.1.7`; the SDK has 15. ~7 h. |
 | 2. Cross sysroot | `packaging/build.sh cross-aarch64-glibc SailfishOS-5.1.0.11-i486` | `cross-aarch64-glibc` (i486) | Jolla does not publish `cross-aarch64-glibc*`/`-kernel-headers`; this unpacks Jolla's aarch64 glibc and kernel-header RPMs into `/opt/cross/aarch64-meego-linux-gnu/sys-root`. |
 | 3. Prepare the i486 snapshot | see below | | |
-| 4. Rust 1.95 | `CHROOT=1 packaging/build.sh rust SailfishOS-5.1.0.11-i486` with `rust_xbuildjobs -j 1` in `packaging/rust/defines.local` | `rust`, `cargo`, `rust-std-static-{i686,aarch64}-unknown-linux-gnu` (i486), … | Several hours. |
+| 4. Rust 1.95 | `CHROOT=1 packaging/build.sh rust SailfishOS-5.1.0.11-i486` | `rust`, `cargo`, `rust-std-static-{i686,aarch64}-unknown-linux-gnu` (i486), … | About 6 hours on the engine. |
 | 5. Target stubs | `packaging/build.sh rust SailfishOS-5.2.0.22-aarch64` | stub `rust`, `cargo` (aarch64) | The spec's non-x86 half. |
 | 6. rust-cross | `packaging/build.sh rust-cross SailfishOS-5.1.0.11-i486` | `rust-std-static-*` as aarch64 RPMs | Repackages the std RPMs from step 4. |
 
@@ -39,10 +39,12 @@ Then let sfdk install the remaining build requirements, for example by starting 
 
 - **Clang 15 blocks LLVM 20.** An earlier build left clang 15 in the snapshot; it needs `libLLVM-15.so`, so zypper refuses to replace `llvm-libs`. Our LLVM also has a different vendor, so it needs `--allow-vendor-change`.
 - **The upstream bootstrap rustc deadlocks under scratchbox2.** It uses jemalloc; libsb2 calls back into `malloc` while jemalloc initialises. Hence `CHROOT=1`: `packaging/chroot-rpmbuild.sh` runs rpmbuild in a plain chroot of the target snapshot inside the engine.
-- **The engine has a 32-bit kernel:** about 3.5 GB RAM and ~3 GB address space per process, whatever the VM is given. Compiling cargo with parallel jobs runs LLVM out of memory, hence `rust_xbuildjobs -j 1`. There is also no swap; a 4 GB `/swapfile` (`sudo swapon /swapfile` after each engine restart) is a safety margin.
+- **The engine has a 32-bit kernel:** about 3.5 GB RAM and ~3 GB address space per process, whatever the VM is given. Compiling cargo with parallel jobs runs LLVM out of memory, so the spec's `%build` retries with one job (`-j 1` throughout would take far longer). There is also no swap; a 4 GB `/swapfile` (`sudo swapon /swapfile` after each engine restart) is a safety margin.
 - **Chroot mounts are shared.** `/home` is a shared mount in the engine; unmounting a bind of it without `--make-rslave` also unmounts the engine's own `/home/joonne` (restart the engine to recover).
 - **Don't edit `build.sh` while it runs;** sh reads scripts incrementally.
-- **Re-running only `%build`** (`--noprep`): move `upstream/bootstrap.toml` aside first, or configure refuses to run. Changing what x.py builds rebuilds the standard library and so the whole compiler.
+- **Hard links fail on the engine's `/home`** (a VirtualBox shared folder). Each x.py run then copies the unchanged compiler with a new modification time, and bootstrap throws away the standard library built with it, and so everything after it. The spec moves the standard library's `.stamp` files forward before each x.py run (`keep_std_stamps`).
+- **rpm expands macros in spec comments:** write `%%build`, not `%build`.
+- **Re-running only `%build`** (`--noprep`): move `upstream/bootstrap.toml` aside first, or configure refuses to run.
 
 ## Install (planned, to verify)
 

@@ -17,11 +17,15 @@
 %global rust_version 1.95.0
 %global extra_version git1
 
+# Each x.py run copies the up-to-date compiler where hard links fail (as on
+# the SDK's shared folder), which makes bootstrap throw away the standard
+# library built with it, and everything built after it. The sources do not
+# change between runs, so keep the standard library's stamps newer.
+%define keep_std_stamps [ ! -d build ] || find build -path '*-std/.stamp' -exec touch -d tomorrow '{}' +
+
 %ifarch %ix86
-# The SDK engine's 32-bit kernel leaves ~3 GB per process; building cargo
-# with parallel jobs runs LLVM out of memory there, so build it with
-# --define 'rust_xbuildjobs -j 1'. (Building the compiler in parallel first
-# does not help: the full build then rebuilds it.)
+# The SDK engine's 32-bit kernel leaves ~3 GB per process: building cargo in
+# parallel can run LLVM out of memory there, so the build retries with one job.
 %define xbuildjobs %{?rust_xbuildjobs}
 %else
 %ifarch %{arm}
@@ -368,19 +372,26 @@ PATH=/opt/cross/bin/:$PATH
 %endif
   --set build.verbose=2
 
-%{python} ./x.py %{xbuildjobs} build
+%{keep_std_stamps}
+%{python} ./x.py %{xbuildjobs} build || {
+  %{keep_std_stamps}
+  %{python} ./x.py -j 1 build
+}
 
 
 %install
 export RUSTFLAGS="%{rustflags}"
-CFLAGS=
-CXXFLAGS=
-FFLAGS=
+# Match the environment %%build had (rpm exports these there), or x.py install
+# rebuilds everything: cc-based build scripts rerun when CFLAGS and the like
+# change, even from empty to unset.
+export CFLAGS= CXXFLAGS= FFLAGS=
+export LD_AS_NEEDED=1
 
 # arm cc needs to find ld so ensure PATH points to /opt/cross/bin too
 PATH=/opt/cross/bin/:$PATH
 
-DESTDIR=%{buildroot} %{python} ./x.py install
+%{keep_std_stamps}
+DESTDIR=%{buildroot} %{python} ./x.py %{xbuildjobs} install
 
 # Make sure the shared libraries are in the proper libdir
 %if "%{_libdir}" != "%{common_libdir}"
