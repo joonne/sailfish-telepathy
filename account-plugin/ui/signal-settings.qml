@@ -9,11 +9,6 @@ AccountSettingsAgent {
     function _save(blocking) {
         account.enabled = mainSettings.accountEnabled
         account.displayName = mainSettings.accountDisplayName
-        // The display name is our Signal profile name; telepathy-signal
-        // ignores it while it is the account's number.
-        account.setConfigurationValue(root.accountProvider.serviceNames[0],
-                                      "telepathy/param-profile-name",
-                                      mainSettings.accountDisplayName)
         if (blocking)
             account.blockingSync()
         else
