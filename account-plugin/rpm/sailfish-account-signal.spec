@@ -1,7 +1,7 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    6
+Release:    8
 License:    GPLv2+
 BuildArch:  noarch
 Source0:    %{name}-%{version}.tar.gz
@@ -28,7 +28,7 @@ the account-signal group, which running processes do not pick up.
 %install
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/providers providers/signal.provider
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/services services/signal.service
-install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/signal*.qml ui/Signal*.qml ui/SignalRegistration.js
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/signal*.qml ui/Signal*.qml ui/Signal*.js
 
 %post
 /usr/libexec/manage-groups add account-signal || :
@@ -48,3 +48,5 @@ fi
 %{_datadir}/accounts/ui/SignalCodeDialog.qml
 %{_datadir}/accounts/ui/SignalRegister.qml
 %{_datadir}/accounts/ui/SignalRegistration.js
+%{_datadir}/accounts/ui/SignalGroups.js
+%{_datadir}/accounts/ui/SignalGroups.qml
