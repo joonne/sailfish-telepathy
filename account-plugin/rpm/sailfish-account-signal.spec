@@ -1,7 +1,7 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    4
+Release:    5
 License:    GPLv2+
 BuildArch:  noarch
 Source0:    %{name}-%{version}.tar.gz
