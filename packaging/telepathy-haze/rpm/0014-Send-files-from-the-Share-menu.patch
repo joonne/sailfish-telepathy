@@ -1,0 +1,1161 @@
+From d8353f6fd6cb215066e68ddfa4082ce85b982060 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 30 Nov 2026 23:25:01 +0200
+Subject: [PATCH] Send files from the Share menu
+
+A share service on its own bus name takes the files the share page hands
+over as descriptors, sends images as photos with the caption and other
+files as documents through the prpl, and announces the message with the
+history event the page made, as Messages does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ configure.ac               |   2 +-
+ src/Makefile.am            |   6 +-
+ src/im-channel-factory.c   |  14 ++
+ src/im-channel-factory.h   |   7 +
+ src/im-channel.c           |   6 +
+ src/im-channel.h           |   3 +
+ src/main.c                 |   3 +
+ src/mu-channel-manager.c   |  14 ++
+ src/mu-channel-manager.h   |   7 +
+ src/mu-channel.c           |   6 +
+ src/mu-channel.h           |   3 +
+ src/share-request.c        | 172 +++++++++++++++
+ src/share-request.h        |  49 +++++
+ src/share-service.c        | 426 +++++++++++++++++++++++++++++++++++++
+ src/share-service.h        |  23 ++
+ tests/Makefile.am          |   5 +-
+ tests/test-share-request.c | 172 +++++++++++++++
+ 17 files changed, 914 insertions(+), 4 deletions(-)
+ create mode 100644 src/share-request.c
+ create mode 100644 src/share-request.h
+ create mode 100644 src/share-service.c
+ create mode 100644 src/share-service.h
+ create mode 100644 tests/test-share-request.c
+
+diff --git a/configure.ac b/configure.ac
+index 507f571..6c17a92 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -75,7 +75,7 @@ AC_SUBST(ENABLE_LEAKY_REQUEST_STUBS)
+ 
+ PKG_CHECK_MODULES(PURPLE,[purple >= 2.10.12])
+ PKG_CHECK_MODULES(TP_GLIB,[telepathy-glib >= 0.15.1])
+-PKG_CHECK_MODULES(GLIB,[glib-2.0 >= 2.22, gobject-2.0, gio-2.0])
++PKG_CHECK_MODULES(GLIB,[glib-2.0 >= 2.22, gobject-2.0, gio-2.0, gio-unix-2.0])
+ PKG_CHECK_MODULES(DBUS_GLIB,[dbus-glib-1 >= 0.73])
+ 
+ dnl MIN_REQUIRED must stay to 2.30 because of GValueArray
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 46f33b3..622d94f 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -57,6 +57,8 @@ telepathy_haze_SOURCES = main.c \
+                          protocol.h \
+                          received-media.c \
+                          received-media.h \
++                         share-service.c \
++                         share-service.h \
+                          request.c \
+                          request.h \
+                          $(haze_media_sources)
+@@ -79,7 +81,9 @@ libhaze_pure_la_SOURCES = media-note.c \
+                           room-title.c \
+                           room-title.h \
+                           room-join.c \
+-                          room-join.h
++                          room-join.h \
++                          share-request.c \
++                          share-request.h
+ 
+ telepathy_haze_LDADD = $(top_builddir)/extensions/libhaze-extensions.la \
+                        libhaze-pure.la
+diff --git a/src/im-channel-factory.c b/src/im-channel-factory.c
+index 2eebf2a..6e1699d 100644
+--- a/src/im-channel-factory.c
++++ b/src/im-channel-factory.c
+@@ -352,6 +352,20 @@ get_im_channel (HazeImChannelFactory *self,
+     return chan;
+ }
+ 
++HazeIMChannel *
++haze_im_channel_factory_ensure (HazeImChannelFactory *self, const gchar *who)
++{
++    TpBaseConnection *conn = (TpBaseConnection *) self->priv->conn;
++    TpHandleRepoIface *contact_repo =
++        tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
++    TpHandle handle = tp_handle_ensure (contact_repo, who, NULL, NULL);
++
++    if (handle == 0)
++        return NULL;
++    return get_im_channel (self, handle,
++        tp_base_connection_get_self_handle (conn), NULL, NULL);
++}
++
+ static void
+ close_all (HazeImChannelFactory *self)
+ {
+diff --git a/src/im-channel-factory.h b/src/im-channel-factory.h
+index 1d7c002..be526e2 100644
+--- a/src/im-channel-factory.h
++++ b/src/im-channel-factory.h
+@@ -25,6 +25,8 @@
+ 
+ #include <libpurple/conversation.h>
+ 
++#include "im-channel.h"
++
+ G_BEGIN_DECLS
+ 
+ #define HAZE_TYPE_IM_CHANNEL_FACTORY \
+@@ -59,6 +61,11 @@ GType haze_im_channel_factory_get_type (void) G_GNUC_CONST;
+ 
+ void haze_im_create_conversation (PurpleConversation *conv);
+ 
++/* The channel with the contact, opened (and announced) if need be. NULL
++ * for a name that is no contact. */
++HazeIMChannel *haze_im_channel_factory_ensure (HazeImChannelFactory *self,
++    const gchar *who);
++
+ G_END_DECLS
+ 
+ #endif /* __HAZE_IM_CHANNEL_FACTORY_H__ */
+diff --git a/src/im-channel.c b/src/im-channel.c
+index d7265c7..145e8cc 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -746,6 +746,12 @@ haze_im_channel_start (HazeIMChannel *self)
+     }
+ }
+ 
++PurpleConversation *
++haze_im_channel_get_conversation (HazeIMChannel *self)
++{
++    return self->priv->conv;
++}
++
+ static TpMessage *
+ _make_message (HazeIMChannel *self,
+                HazeMessageRoute route,
+diff --git a/src/im-channel.h b/src/im-channel.h
+index a0d005b..3c51341 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -69,6 +69,9 @@ GType haze_im_channel_get_type (void);
+ 
+ void haze_im_channel_start (HazeIMChannel *self);
+ 
++/* The libpurple conversation the channel sends through. */
++PurpleConversation *haze_im_channel_get_conversation (HazeIMChannel *self);
++
+ void haze_im_channel_receive (HazeIMChannel *self, const char *token,
+     const char *xhtml_message,
+     PurpleMessageFlags flags, time_t mtime);
+diff --git a/src/main.c b/src/main.c
+index 3cf2f07..d1b31d5 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -57,6 +57,7 @@
+ #include "notify.h"
+ #include "persistence.h"
+ #include "request.h"
++#include "share-service.h"
+ 
+ #ifdef ENABLE_MEDIA
+ #include "media-backend.h"
+@@ -232,6 +233,8 @@ init_libpurple (void)
+ 
+     set_libpurple_preferences ();
+ 
++    haze_share_service_start ();
++
+ #ifdef ENABLE_MEDIA
+     purple_media_manager_set_backend_type (purple_media_manager_get (),
+         HAZE_TYPE_MEDIA_BACKEND);
+diff --git a/src/mu-channel-manager.c b/src/mu-channel-manager.c
+index 203de97..1a48721 100644
+--- a/src/mu-channel-manager.c
++++ b/src/mu-channel-manager.c
+@@ -334,6 +334,20 @@ haze_mu_channel_manager_class_init (HazeMuChannelManagerClass *klass)
+         (PurpleCallback) conversation_updated_cb, NULL);
+ }
+ 
++HazeMUChannel *
++haze_mu_channel_manager_ensure (HazeMuChannelManager *self, const gchar *room)
++{
++    TpBaseConnection *conn = (TpBaseConnection *) self->priv->conn;
++    TpHandleRepoIface *contact_repo =
++        tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
++    TpHandle handle = tp_handle_ensure (contact_repo, room, NULL, NULL);
++
++    if (handle == 0)
++        return NULL;
++    return get_mu_channel (self, handle,
++        tp_base_connection_get_self_handle (conn), NULL, NULL);
++}
++
+ static void
+ close_all (HazeMuChannelManager *self)
+ {
+diff --git a/src/mu-channel-manager.h b/src/mu-channel-manager.h
+index e0b3ddf..c30cab3 100644
+--- a/src/mu-channel-manager.h
++++ b/src/mu-channel-manager.h
+@@ -26,6 +26,8 @@
+ 
+ #include <libpurple/conversation.h>
+ 
++#include "mu-channel.h"
++
+ G_BEGIN_DECLS
+ 
+ #define HAZE_TYPE_MU_CHANNEL_MANAGER \
+@@ -60,6 +62,11 @@ GType haze_mu_channel_manager_get_type (void) G_GNUC_CONST;
+ 
+ void haze_mu_create_conversation (PurpleConversation *conv);
+ 
++/* The channel for the room, opened (joining it through the prpl) and
++ * announced if need be. NULL for a name that is no room. */
++HazeMUChannel *haze_mu_channel_manager_ensure (HazeMuChannelManager *self,
++    const gchar *room);
++
+ G_END_DECLS
+ 
+ #endif /* __HAZE_MU_CHANNEL_MANAGER_H__ */
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index b92ce4e..4519aa6 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -886,6 +886,12 @@ haze_mu_channel_start (HazeMUChannel *self)
+     }
+ }
+ 
++PurpleConversation *
++haze_mu_channel_get_conversation (HazeMUChannel *self)
++{
++    return self->priv->conv;
++}
++
+ static TpMessage *
+ _make_message (HazeMUChannel *self, char *text_plain, PurpleMessageFlags flags,
+     time_t mtime)
+diff --git a/src/mu-channel.h b/src/mu-channel.h
+index a801c5f..464472f 100644
+--- a/src/mu-channel.h
++++ b/src/mu-channel.h
+@@ -71,6 +71,9 @@ GType haze_mu_channel_get_type (void);
+ 
+ void haze_mu_channel_start (HazeMUChannel *self);
+ 
++/* The libpurple conversation the channel sends through. */
++PurpleConversation *haze_mu_channel_get_conversation (HazeMUChannel *self);
++
+ void haze_mu_channel_title_changed (HazeMUChannel *self);
+ 
+ void haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+diff --git a/src/share-request.c b/src/share-request.c
+new file mode 100644
+index 0000000..7580db7
+--- /dev/null
++++ b/src/share-request.c
+@@ -0,0 +1,172 @@
++/*
++ * share-request.c — what a share from the phone's Share menu asks to send
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "share-request.h"
++
++#include <string.h>
++
++#include "media-note.h"
++
++static void
++share_file_free (gpointer data)
++{
++  HazeShareFile *file = data;
++
++  g_free (file->name);
++  g_free (file->type);
++  g_free (file);
++}
++
++/* The last part of the name, never empty, "." or "..". */
++static gchar *
++plain_name (const gchar *name)
++{
++  gchar *base = g_path_get_basename (name != NULL ? name : "");
++
++  if (base[0] == '\0' || strcmp (base, ".") == 0 || strcmp (base, "..") == 0
++      || strcmp (base, G_DIR_SEPARATOR_S) == 0)
++    {
++      g_free (base);
++      return g_strdup ("file");
++    }
++  return base;
++}
++
++static HazeShareFile *
++share_file_from (GVariant *resource)
++{
++  GVariant *map = g_variant_get_variant (resource);
++  HazeShareFile *file = NULL;
++  gint32 handle = 0;
++  const gchar *name = NULL;
++  const gchar *type = NULL;
++
++  if (g_variant_is_of_type (map, G_VARIANT_TYPE_VARDICT)
++      && g_variant_lookup (map, "fileDescriptor", "h", &handle))
++    {
++      g_variant_lookup (map, "name", "&s", &name);
++      g_variant_lookup (map, "type", "&s", &type);
++      file = g_new0 (HazeShareFile, 1);
++      file->handle = handle;
++      file->name = plain_name (name);
++      file->type = g_strdup (type != NULL ? type : "application/octet-stream");
++    }
++  g_variant_unref (map);
++  return file;
++}
++
++GPtrArray *
++haze_share_files (GVariant *configuration)
++{
++  GPtrArray *files = g_ptr_array_new_with_free_func (share_file_free);
++  GVariant *resources = g_variant_lookup_value (configuration, "resources", G_VARIANT_TYPE ("av"));
++  GVariantIter iter;
++  GVariant *resource;
++
++  if (resources == NULL)
++    {
++      return files;
++    }
++  g_variant_iter_init (&iter, resources);
++  while ((resource = g_variant_iter_next_value (&iter)) != NULL)
++    {
++      HazeShareFile *file = share_file_from (resource);
++
++      if (file != NULL)
++        {
++          g_ptr_array_add (files, file);
++        }
++      g_variant_unref (resource);
++    }
++  g_variant_unref (resources);
++  return files;
++}
++
++gboolean
++haze_share_is_photo (const gchar *type, gsize size)
++{
++  return (g_strcmp0 (type, "image/jpeg") == 0 || g_strcmp0 (type, "image/png") == 0)
++      && size <= HAZE_SHARE_LARGEST_PHOTO;
++}
++
++/* The caption as libpurple markup: escaped, with its line breaks kept. */
++static gchar *
++caption_markup (const gchar *caption)
++{
++  gchar *escaped = g_markup_escape_text (caption, -1);
++  gchar **lines = g_strsplit (escaped, "\n", -1);
++  gchar *markup = g_strjoinv ("<br>", lines);
++
++  g_strfreev (lines);
++  g_free (escaped);
++  return markup;
++}
++
++gchar *
++haze_share_markup (const gchar *caption, const guint *image_ids, guint count)
++{
++  gchar *text = caption != NULL ? caption_markup (caption) : g_strdup ("");
++  GString *markup;
++
++  if (count == 0)
++    {
++      if (text[0] == '\0')
++        {
++          g_free (text);
++          return NULL;
++        }
++      return text;
++    }
++  markup = g_string_new (NULL);
++  for (guint i = 0; i < count; i++)
++    {
++      g_string_append_printf (markup, "<img id=\"%u\">", image_ids[i]);
++      if (i == 0)
++        {
++          g_string_append (markup, text);
++        }
++    }
++  g_free (text);
++  return g_string_free (markup, FALSE);
++}
++
++static const gchar *
++kind_label (HazeMediaKind kind)
++{
++  switch (kind)
++    {
++    case HAZE_MEDIA_IMAGE:
++      return "[image]";
++    case HAZE_MEDIA_VIDEO:
++      return "[video]";
++    case HAZE_MEDIA_AUDIO:
++      return "[audio]";
++    case HAZE_MEDIA_FILE:
++    default:
++      return "[file]";
++    }
++}
++
++gchar *
++haze_share_text (const gchar *caption, const GPtrArray *files)
++{
++  GString *text = g_string_new (caption != NULL ? caption : "");
++
++  for (guint i = 0; i < files->len; i++)
++    {
++      const HazeShareFile *file = g_ptr_array_index (files, i);
++
++      if (text->len > 0)
++        {
++          g_string_append_c (text, '\n');
++        }
++      g_string_append_printf (text, "%s %s", kind_label (haze_media_kind (file->type)), file->name);
++    }
++  return g_string_free (text, FALSE);
++}
+diff --git a/src/share-request.h b/src/share-request.h
+new file mode 100644
+index 0000000..d01ad5c
+--- /dev/null
++++ b/src/share-request.h
+@@ -0,0 +1,49 @@
++#ifndef HAZE_SHARE_REQUEST_H
++#define HAZE_SHARE_REQUEST_H
++/*
++ * share-request.h — what a share from the phone's Share menu asks to send
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++/* A shared file: its descriptor, as an index into the D-Bus message's file
++ * descriptors, and its name and content type. */
++typedef struct {
++  gint32 handle;
++  gchar *name;
++  gchar *type;
++} HazeShareFile;
++
++/* The files in a share configuration (a{sv}) whose "resources" hold maps
++ * with "fileDescriptor", "name" and "type", as Sailfish.Share's
++ * replaceFileResourcesWithFileDescriptors makes them. Resources without a
++ * descriptor are left out; names are reduced to a plain file name. A
++ * GPtrArray of HazeShareFile, freed with it. */
++GPtrArray *haze_share_files (GVariant *configuration);
++
++/* The largest photo Telegram takes, in bytes. */
++#define HAZE_SHARE_LARGEST_PHOTO ((gsize) 10 * 1000 * 1000)
++
++/* Whether a file of this type and size goes to Telegram as a photo. */
++gboolean haze_share_is_photo (const gchar *type, gsize size);
++
++/* The message that sends the stored images as photos (tdlib-purple sends
++ * each <img id> as one, with the text after it as its caption), the caption
++ * on the first; with no images, the caption alone. NULL when there is
++ * nothing to send. */
++gchar *haze_share_markup (const gchar *caption, const guint *image_ids, guint count);
++
++/* The text that tells of the share in the conversation history: the
++ * caption, then a line for each file, such as "[image] view.jpg". */
++gchar *haze_share_text (const gchar *caption, const GPtrArray *files);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/share-service.c b/src/share-service.c
+new file mode 100644
+index 0000000..1b2e0d7
+--- /dev/null
++++ b/src/share-service.c
+@@ -0,0 +1,426 @@
++/*
++ * share-service.c — send files from the phone's Share menu
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ *
++ * The share page (sailfish-share) hands the files over as descriptors.
++ * tdlib-purple uploads from paths, so each file is copied into a private
++ * folder first: images go out as photos through purple_imgstore, other
++ * files as documents through libpurple's file sending. The page has already
++ * put the message in the conversation history, as Messages does; MessageSent
++ * names that event, so that commhistoryd stores no second one.
++ */
++
++#include "config.h"
++
++#include "share-service.h"
++
++#include <string.h>
++#include <unistd.h>
++
++#include <gio/gio.h>
++#include <gio/gunixfdlist.h>
++#include <gio/gunixinputstream.h>
++#include <glib/gstdio.h>
++
++#include <libpurple/account.h>
++#include <libpurple/blist.h>
++#include <libpurple/conversation.h>
++#include <libpurple/ft.h>
++#include <libpurple/imgstore.h>
++#include <libpurple/server.h>
++
++#include <telepathy-glib/telepathy-glib.h>
++#include <telepathy-glib/svc-channel.h>
++
++#include "connection.h"
++#include "debug.h"
++#include "im-channel-factory.h"
++#include "media-note.h"
++#include "mu-channel-manager.h"
++#include "share-request.h"
++
++#define SHARE_NAME "io.github.sailfish_telepathy.Haze"
++#define SHARE_PATH "/io/github/sailfish_telepathy/Haze"
++#define SHARE_INTERFACE "io.github.sailfish_telepathy.Haze.Share"
++
++/* Telegram's own limit for a file. */
++#define LARGEST_SHARE ((goffset) 2000 * 1000 * 1000)
++
++static const gchar share_xml[] =
++  "<node>"
++  "  <interface name='" SHARE_INTERFACE "'>"
++  "    <method name='ShareFiles'>"
++  "      <arg type='s' name='account' direction='in'/>"
++  "      <arg type='s' name='chat' direction='in'/>"
++  "      <arg type='a{sv}' name='configuration' direction='in'/>"
++  "      <arg type='s' name='caption' direction='in'/>"
++  "      <arg type='i' name='eventId' direction='in'/>"
++  "      <arg type='b' name='sent' direction='out'/>"
++  "    </method>"
++  "  </interface>"
++  "</node>";
++
++/* Where shared files wait for their upload. */
++static gchar *
++share_folder (void)
++{
++  return g_build_filename (g_get_user_cache_dir (), "telepathy-haze", "share", NULL);
++}
++
++static gboolean
++in_share_folder (const gchar *path)
++{
++  gchar *folder = share_folder ();
++  gchar *parent = g_path_get_dirname (path);
++  gchar *grandparent = g_path_get_dirname (parent);
++  gboolean inside = g_strcmp0 (grandparent, folder) == 0;
++
++  g_free (grandparent);
++  g_free (parent);
++  g_free (folder);
++  return inside;
++}
++
++/* Removes a shared file and the folder made for it. */
++static void
++remove_shared (const gchar *path)
++{
++  gchar *parent = g_path_get_dirname (path);
++
++  g_unlink (path);
++  g_rmdir (parent);
++  g_free (parent);
++}
++
++static void
++remove_tree (const gchar *path)
++{
++  GDir *dir = g_dir_open (path, 0, NULL);
++  const gchar *name;
++
++  if (dir != NULL)
++    {
++      while ((name = g_dir_read_name (dir)) != NULL)
++        {
++          gchar *child = g_build_filename (path, name, NULL);
++
++          remove_tree (child);
++          g_free (child);
++        }
++      g_dir_close (dir);
++    }
++  g_remove (path);
++}
++
++/* Copies the descriptor's file into a folder of its own, under its plain
++ * name: tdlib-purple names the document after it. */
++static gchar *
++copy_shared (gint fd, const gchar *name, goffset *size)
++{
++  gchar *folder = share_folder ();
++  gchar *template = g_build_filename (folder, "XXXXXX", NULL);
++  gchar *path = NULL;
++  GInputStream *input = NULL;
++  GFile *file = NULL;
++  GFileOutputStream *output = NULL;
++  gssize copied;
++
++  if (g_mkdir_with_parents (folder, 0700) != 0 || g_mkdtemp_full (template, 0700) == NULL)
++    goto out;
++  path = g_build_filename (template, name, NULL);
++  input = g_unix_input_stream_new (fd, FALSE);
++  file = g_file_new_for_path (path);
++  output = g_file_create (file, G_FILE_CREATE_PRIVATE, NULL, NULL);
++  if (output == NULL)
++    {
++      g_rmdir (template);
++      g_free (path);
++      path = NULL;
++      goto out;
++    }
++  copied = g_output_stream_splice (G_OUTPUT_STREAM (output), input,
++      G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET, NULL, NULL);
++  if (copied < 0 || copied > LARGEST_SHARE)
++    {
++      remove_shared (path);
++      g_free (path);
++      path = NULL;
++      goto out;
++    }
++  *size = copied;
++
++out:
++  if (output != NULL)
++    g_object_unref (output);
++  if (file != NULL)
++    g_object_unref (file);
++  if (input != NULL)
++    g_object_unref (input);
++  g_free (template);
++  g_free (folder);
++  return path;
++}
++
++/* Stores an image for an <img id>; tdlib-purple uploads it from its own
++ * copy, so the shared file goes at once. 0 when it could not. */
++static guint
++store_image (const gchar *path)
++{
++  gchar *contents = NULL;
++  gsize length = 0;
++  gint id = 0;
++
++  if (g_file_get_contents (path, &contents, &length, NULL))
++    {
++      /* purple_imgstore takes the data */
++      id = purple_imgstore_add_with_id (contents, length, NULL);
++    }
++  remove_shared (path);
++  return id > 0 ? (guint) id : 0;
++}
++
++static void
++release_images (const guint *ids, guint count)
++{
++  for (guint i = 0; i < count; i++)
++    {
++      purple_imgstore_unref_by_id ((int) ids[i]);
++    }
++}
++
++/* What the share is sent through: the account's IM conversation with the
++ * peer, or its chat conversation for the room, with the Telepathy channel
++ * that shows it. */
++typedef struct {
++  PurpleConnection *gc;
++  PurpleConversation *conv;
++  GObject *channel;
++} ShareTarget;
++
++static PurpleAccount *
++find_account (const gchar *name)
++{
++  for (GList *l = purple_accounts_get_all (); l != NULL; l = l->next)
++    {
++      PurpleAccount *account = l->data;
++
++      if (g_strcmp0 (purple_account_get_username (account), name) == 0
++          && purple_account_is_connected (account)
++          && ACCOUNT_GET_HAZE_CONNECTION (account) != NULL)
++        {
++          return account;
++        }
++    }
++  return NULL;
++}
++
++static gboolean
++find_target (const gchar *account_name, const gchar *chat, ShareTarget *target)
++{
++  PurpleAccount *account = find_account (account_name);
++  HazeConnection *conn;
++
++  if (account == NULL)
++    return FALSE;
++  conn = ACCOUNT_GET_HAZE_CONNECTION (account);
++  target->gc = purple_account_get_connection (account);
++  /* The prpl lists its group chats in the buddy list, as rooms are joined */
++  if (purple_blist_find_chat (account, chat) != NULL)
++    {
++      HazeMUChannel *room = haze_mu_channel_manager_ensure (conn->muc_manager, chat);
++
++      target->channel = (GObject *) room;
++      target->conv = room != NULL ? haze_mu_channel_get_conversation (room) : NULL;
++    }
++  else
++    {
++      HazeIMChannel *im = haze_im_channel_factory_ensure (conn->im_factory, chat);
++
++      target->channel = (GObject *) im;
++      target->conv = im != NULL ? haze_im_channel_get_conversation (im) : NULL;
++    }
++  return target->conv != NULL;
++}
++
++static void
++send_markup (const ShareTarget *target, const gchar *markup)
++{
++  if (purple_conversation_get_type (target->conv) == PURPLE_CONV_TYPE_CHAT)
++    purple_conv_chat_send (PURPLE_CONV_CHAT (target->conv), markup);
++  else
++    purple_conv_im_send (PURPLE_CONV_IM (target->conv), markup);
++}
++
++static void
++send_document (const ShareTarget *target, const gchar *path)
++{
++  if (purple_conversation_get_type (target->conv) == PURPLE_CONV_TYPE_CHAT)
++    serv_chat_send_file (target->gc, purple_conv_chat_get_id (PURPLE_CONV_CHAT (target->conv)), path);
++  else
++    serv_send_file (target->gc, purple_conversation_get_name (target->conv), path);
++}
++
++/* Tells the history of the share, as MessageSent does for a message sent
++ * through the channel. */
++static void
++announce_sent (GObject *channel, const gchar *text, gint32 event_id)
++{
++  GPtrArray *parts = g_ptr_array_new_with_free_func ((GDestroyNotify) g_hash_table_unref);
++  GHashTable *header = tp_asv_new (
++      "message-type", G_TYPE_UINT, TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL,
++      "message-sent", G_TYPE_INT64, (gint64) time (NULL),
++      NULL);
++  GHashTable *body = tp_asv_new (
++      "content-type", G_TYPE_STRING, "text/plain",
++      "content", G_TYPE_STRING, text,
++      NULL);
++
++  if (event_id >= 0)
++    tp_asv_set_int32 (header, "x-commhistory-event-id", event_id);
++  g_ptr_array_add (parts, header);
++  g_ptr_array_add (parts, body);
++  tp_svc_channel_interface_messages_emit_message_sent (channel, parts, 0, "");
++  g_ptr_array_unref (parts);
++}
++
++static gboolean
++share_files (const gchar *account_name, const gchar *chat, GVariant *configuration,
++    const gchar *caption, gint32 event_id, GUnixFDList *fds)
++{
++  ShareTarget target = { NULL, NULL, NULL };
++  GPtrArray *files = haze_share_files (configuration);
++  GPtrArray *sent = g_ptr_array_new ();
++  GPtrArray *documents = g_ptr_array_new_with_free_func (g_free);
++  GArray *images = g_array_new (FALSE, FALSE, sizeof (guint));
++  gchar *markup;
++  gchar *text;
++  gboolean shared = FALSE;
++
++  if (fds == NULL || files->len == 0 || !find_target (account_name, chat, &target))
++    goto out;
++
++  for (guint i = 0; i < files->len; i++)
++    {
++      const HazeShareFile *file = g_ptr_array_index (files, i);
++      gint fd = g_unix_fd_list_get (fds, file->handle, NULL);
++      goffset size = 0;
++      gchar *path;
++
++      if (fd < 0)
++        continue;
++      path = copy_shared (fd, file->name, &size);
++      close (fd);
++      if (path == NULL)
++        continue;
++      if (haze_share_is_photo (file->type, (gsize) size))
++        {
++          guint id = store_image (path);
++
++          g_free (path);
++          if (id == 0)
++            continue;
++          g_array_append_val (images, id);
++        }
++      else
++        {
++          g_ptr_array_add (documents, path);
++        }
++      g_ptr_array_add (sent, (gpointer) file);
++    }
++  if (sent->len == 0)
++    goto out;
++
++  /* Photos carry the caption; with none, it goes ahead of the documents. */
++  markup = haze_share_markup (caption, (const guint *) images->data, images->len);
++  if (markup != NULL)
++    send_markup (&target, markup);
++  g_free (markup);
++  release_images ((const guint *) images->data, images->len);
++  for (guint i = 0; i < documents->len; i++)
++    send_document (&target, g_ptr_array_index (documents, i));
++
++  text = haze_share_text (caption, sent);
++  announce_sent (target.channel, text, event_id);
++  g_free (text);
++  shared = TRUE;
++
++out:
++  g_array_unref (images);
++  g_ptr_array_unref (documents);
++  g_ptr_array_unref (sent);
++  g_ptr_array_unref (files);
++  return shared;
++}
++
++static void
++method_call (GDBusConnection *connection, const gchar *sender, const gchar *path,
++    const gchar *interface, const gchar *method, GVariant *parameters,
++    GDBusMethodInvocation *invocation, gpointer data)
++{
++  const gchar *account;
++  const gchar *chat;
++  GVariant *configuration;
++  const gchar *caption;
++  gint32 event_id;
++  gboolean sent;
++  GUnixFDList *fds = g_dbus_message_get_unix_fd_list (
++      g_dbus_method_invocation_get_message (invocation));
++
++  (void) connection;
++  (void) sender;
++  (void) path;
++  (void) interface;
++  (void) method;
++  (void) data;
++  g_variant_get (parameters, "(&s&s@a{sv}&si)", &account, &chat, &configuration, &caption,
++      &event_id);
++  sent = share_files (account, chat, configuration, caption, event_id, fds);
++  g_variant_unref (configuration);
++  DEBUG ("share %s", sent ? "sent" : "refused");
++  g_dbus_method_invocation_return_value (invocation, g_variant_new ("(b)", sent));
++}
++
++static const GDBusInterfaceVTable share_vtable = { method_call, NULL, NULL, { 0 } };
++
++static void
++bus_acquired (GDBusConnection *connection, const gchar *name, gpointer data)
++{
++  GDBusNodeInfo *info = g_dbus_node_info_new_for_xml (share_xml, NULL);
++
++  (void) name;
++  (void) data;
++  g_dbus_connection_register_object (connection, SHARE_PATH, info->interfaces[0],
++      &share_vtable, NULL, NULL, NULL);
++  g_dbus_node_info_unref (info);
++}
++
++/* Documents leave their copies once uploaded or given up. */
++static void
++transfer_over (PurpleXfer *xfer, gpointer data)
++{
++  const gchar *path = purple_xfer_get_local_filename (xfer);
++
++  (void) data;
++  if (purple_xfer_get_type (xfer) == PURPLE_XFER_SEND && path != NULL && in_share_folder (path))
++    remove_shared (path);
++}
++
++void
++haze_share_service_start (void)
++{
++  static int handle;
++  gchar *folder = share_folder ();
++
++  remove_tree (folder);
++  g_free (folder);
++  purple_signal_connect (purple_xfers_get_handle (), "file-send-complete", &handle,
++      PURPLE_CALLBACK (transfer_over), NULL);
++  purple_signal_connect (purple_xfers_get_handle (), "file-send-cancel", &handle,
++      PURPLE_CALLBACK (transfer_over), NULL);
++  g_bus_own_name (G_BUS_TYPE_SESSION, SHARE_NAME, G_BUS_NAME_OWNER_FLAGS_NONE,
++      bus_acquired, NULL, NULL, NULL, NULL);
++}
+diff --git a/src/share-service.h b/src/share-service.h
+new file mode 100644
+index 0000000..ac84f55
+--- /dev/null
++++ b/src/share-service.h
+@@ -0,0 +1,23 @@
++#ifndef HAZE_SHARE_SERVICE_H
++#define HAZE_SHARE_SERVICE_H
++/*
++ * share-service.h — send files from the phone's Share menu
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++/* Offers io.github.sailfish_telepathy.Haze.Share.ShareFiles on the session
++ * bus, under the name io.github.sailfish_telepathy.Haze, and clears files
++ * left over from earlier shares. Call once libpurple is up. */
++void haze_share_service_start (void);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index f3f574c..dfd98a0 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -7,7 +7,7 @@ endif
+ CLEANFILES = haze-testing.log
+ 
+ TESTS = test-media-note test-message-body test-message-route test-message-token \
+-	test-persistence test-privacy test-room-title test-room-join
++	test-persistence test-privacy test-room-title test-room-join test-share-request
+ check_PROGRAMS = $(TESTS)
+ 
+ test_media_note_SOURCES = test-media-note.c
+@@ -18,6 +18,7 @@ test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+ test_room_title_SOURCES = test-room-title.c
+ test_room_join_SOURCES = test-room-join.c
++test_share_request_SOURCES = test-share-request.c
+ 
+ AM_CFLAGS = \
+ 	-I$(top_srcdir) \
+@@ -31,7 +32,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+ LINT_HELPERS = media-note message-body message-route message-token persistence privacy \
+-	room-title room-join
++	room-title room-join share-request
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-share-request.c b/tests/test-share-request.c
+new file mode 100644
+index 0000000..2e22ef3
+--- /dev/null
++++ b/tests/test-share-request.c
+@@ -0,0 +1,172 @@
++#include <glib.h>
++
++#include "src/share-request.h"
++
++/* A resource as Sailfish.Share's replaceFileResourcesWithFileDescriptors
++ * makes it: the file's descriptor (an index into the message's fds), name
++ * and type. */
++static GVariant *
++resource (gint32 handle, const gchar *name, const gchar *type)
++{
++  GVariantBuilder map;
++
++  g_variant_builder_init (&map, G_VARIANT_TYPE_VARDICT);
++  if (handle >= 0)
++    {
++      g_variant_builder_add (&map, "{sv}", "fileDescriptor", g_variant_new_handle (handle));
++    }
++  g_variant_builder_add (&map, "{sv}", "name", g_variant_new_string (name));
++  g_variant_builder_add (&map, "{sv}", "size", g_variant_new_int64 (5));
++  g_variant_builder_add (&map, "{sv}", "type", g_variant_new_string (type));
++  return g_variant_builder_end (&map);
++}
++
++static GVariant *
++configuration (GVariant *first, GVariant *second)
++{
++  GVariantBuilder resources;
++  GVariantBuilder map;
++
++  g_variant_builder_init (&resources, G_VARIANT_TYPE ("av"));
++  g_variant_builder_add (&resources, "v", first);
++  if (second != NULL)
++    {
++      g_variant_builder_add (&resources, "v", second);
++    }
++  g_variant_builder_init (&map, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&map, "{sv}", "mimeType", g_variant_new_string ("image/jpeg"));
++  g_variant_builder_add (&map, "{sv}", "resources", g_variant_builder_end (&resources));
++  return g_variant_ref_sink (g_variant_builder_end (&map));
++}
++
++static void
++test_files_come_from_the_resources (void)
++{
++  GVariant *shared = configuration (resource (0, "view.jpg", "image/jpeg"),
++      resource (1, "notes.pdf", "application/pdf"));
++  GPtrArray *files = haze_share_files (shared);
++  const HazeShareFile *first;
++  const HazeShareFile *second;
++
++  g_assert_cmpuint (files->len, ==, 2);
++  first = g_ptr_array_index (files, 0);
++  second = g_ptr_array_index (files, 1);
++  g_assert_cmpint (first->handle, ==, 0);
++  g_assert_cmpstr (first->name, ==, "view.jpg");
++  g_assert_cmpstr (first->type, ==, "image/jpeg");
++  g_assert_cmpint (second->handle, ==, 1);
++  g_assert_cmpstr (second->name, ==, "notes.pdf");
++  g_ptr_array_unref (files);
++  g_variant_unref (shared);
++}
++
++static void
++test_resources_without_a_descriptor_are_left_out (void)
++{
++  GVariant *shared = configuration (resource (-1, "view.jpg", "image/jpeg"), NULL);
++  GPtrArray *files = haze_share_files (shared);
++
++  g_assert_cmpuint (files->len, ==, 0);
++  g_ptr_array_unref (files);
++  g_variant_unref (shared);
++}
++
++/* A name never leads out of the folder the file is written to. */
++static void
++test_names_are_plain_file_names (void)
++{
++  GVariant *shared = configuration (resource (0, "../../.bashrc", "text/plain"),
++      resource (1, "", "image/png"));
++  GPtrArray *files = haze_share_files (shared);
++
++  g_assert_cmpstr (((HazeShareFile *) g_ptr_array_index (files, 0))->name, ==, ".bashrc");
++  g_assert_cmpstr (((HazeShareFile *) g_ptr_array_index (files, 1))->name, ==, "file");
++  g_ptr_array_unref (files);
++  g_variant_unref (shared);
++}
++
++/* Telegram photos are JPEG or PNG; anything else keeps its form as a
++ * document (a GIF its animation, for one). */
++static void
++test_jpeg_and_png_go_as_photos (void)
++{
++  g_assert_true (haze_share_is_photo ("image/jpeg", 1000));
++  g_assert_true (haze_share_is_photo ("image/png", 1000));
++  g_assert_false (haze_share_is_photo ("image/gif", 1000));
++  g_assert_false (haze_share_is_photo ("image/webp", 1000));
++  g_assert_false (haze_share_is_photo ("application/pdf", 1000));
++  g_assert_false (haze_share_is_photo (NULL, 1000));
++}
++
++/* Telegram takes photos up to 10 MB; a larger one goes whole, as a
++ * document. */
++static void
++test_large_images_go_as_documents (void)
++{
++  g_assert_true (haze_share_is_photo ("image/jpeg", HAZE_SHARE_LARGEST_PHOTO));
++  g_assert_false (haze_share_is_photo ("image/jpeg", HAZE_SHARE_LARGEST_PHOTO + 1));
++}
++
++/* tdlib-purple sends each <img> as a photo, with the text after it as its
++ * caption. */
++static void
++test_the_caption_follows_the_first_photo (void)
++{
++  const guint ids[] = { 3, 4 };
++  gchar *markup = haze_share_markup ("Look & see\nthis", ids, 2);
++
++  g_assert_cmpstr (markup, ==, "<img id=\"3\">Look &amp; see<br>this<img id=\"4\">");
++  g_free (markup);
++}
++
++static void
++test_a_caption_alone_is_a_text_message (void)
++{
++  gchar *markup = haze_share_markup ("Notes <3", NULL, 0);
++
++  g_assert_cmpstr (markup, ==, "Notes &lt;3");
++  g_free (markup);
++}
++
++static void
++test_nothing_to_say_is_no_message (void)
++{
++  g_assert_null (haze_share_markup ("", NULL, 0));
++  g_assert_null (haze_share_markup (NULL, NULL, 0));
++}
++
++/* What Messages shows for the share, as for Signal. */
++static void
++test_the_history_tells_the_caption_and_each_file (void)
++{
++  GVariant *shared = configuration (resource (0, "view.jpg", "image/jpeg"),
++      resource (1, "notes.pdf", "application/pdf"));
++  GPtrArray *files = haze_share_files (shared);
++  gchar *with_caption = haze_share_text ("Katso", files);
++  gchar *without = haze_share_text ("", files);
++
++  g_assert_cmpstr (with_caption, ==, "Katso\n[image] view.jpg\n[file] notes.pdf");
++  g_assert_cmpstr (without, ==, "[image] view.jpg\n[file] notes.pdf");
++  g_free (with_caption);
++  g_free (without);
++  g_ptr_array_unref (files);
++  g_variant_unref (shared);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/share-request/files", test_files_come_from_the_resources);
++  g_test_add_func ("/share-request/no-descriptor", test_resources_without_a_descriptor_are_left_out);
++  g_test_add_func ("/share-request/names", test_names_are_plain_file_names);
++  g_test_add_func ("/share-request/photos", test_jpeg_and_png_go_as_photos);
++  g_test_add_func ("/share-request/large-photos", test_large_images_go_as_documents);
++  g_test_add_func ("/share-request/caption", test_the_caption_follows_the_first_photo);
++  g_test_add_func ("/share-request/caption-alone", test_a_caption_alone_is_a_text_message);
++  g_test_add_func ("/share-request/nothing", test_nothing_to_say_is_no_message);
++  g_test_add_func ("/share-request/text", test_the_history_tells_the_caption_and_each_file);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+
