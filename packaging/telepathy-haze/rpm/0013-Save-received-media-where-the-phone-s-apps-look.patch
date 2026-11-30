@@ -1,0 +1,865 @@
+From d1f95b6abcb672879cf33af718db46c6011890fb Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 30 Nov 2026 14:16:38 +0200
+Subject: [PATCH] Save received media where the phone's apps look
+
+Messages shows Telepathy IM messages as text only, so photos from
+purple_imgstore are saved to Pictures/Telegram and downloaded files are
+copied by content type into Videos, Music or Documents under Telegram,
+each replaced in the message by a line telling where it went. WebP
+images are stickers and stay a placeholder.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am           |   6 +-
+ src/im-channel.c          |   6 +-
+ src/media-note.c          | 135 ++++++++++++++++++++++++++++++++++
+ src/media-note.h          |  44 +++++++++++
+ src/message-body.c        | 151 +++++++++++++++++++++++++++++++++++---
+ src/message-body.h        |  15 ++++
+ src/received-media.c      | 106 ++++++++++++++++++++++++++
+ src/received-media.h      |  22 ++++++
+ tests/Makefile.am         |   5 +-
+ tests/test-media-note.c   |  84 +++++++++++++++++++++
+ tests/test-message-body.c | 104 ++++++++++++++++++++++++++
+ 11 files changed, 663 insertions(+), 15 deletions(-)
+ create mode 100644 src/media-note.c
+ create mode 100644 src/media-note.h
+ create mode 100644 src/received-media.c
+ create mode 100644 src/received-media.h
+ create mode 100644 tests/test-media-note.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 382b696..46f33b3 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -55,6 +55,8 @@ telepathy_haze_SOURCES = main.c \
+                          notify.h \
+                          protocol.c \
+                          protocol.h \
++                         received-media.c \
++                         received-media.h \
+                          request.c \
+                          request.h \
+                          $(haze_media_sources)
+@@ -62,7 +64,9 @@ telepathy_haze_SOURCES = main.c \
+ # Pure helpers without GObject or Telepathy dependencies, shared with the
+ # unit tests in tests/.
+ noinst_LTLIBRARIES = libhaze-pure.la
+-libhaze_pure_la_SOURCES = message-body.c \
++libhaze_pure_la_SOURCES = media-note.c \
++                          media-note.h \
++                          message-body.c \
+                           message-body.h \
+                           message-route.c \
+                           message-route.h \
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 4fb0245..d7265c7 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -30,6 +30,7 @@
+ #include "debug.h"
+ #include "conversation-ui.h"
+ #include "message-body.h"
++#include "received-media.h"
+ #include "message-route.h"
+ #include "privacy.h"
+ 
+@@ -830,8 +831,9 @@ haze_im_channel_receive (HazeIMChannel *self,
+       self->priv->handle);
+ 
+   /* purple_markup_strip_html drops <img>, which would leave a photo or
+-   * sticker as an empty message. */
+-  with_placeholders = haze_markup_replace_images (xhtml_message);
++   * sticker as an empty message. Media is saved where the phone's apps look,
++   * with a line in its place, since Messages shows IM text only. */
++  with_placeholders = haze_markup_save_media (xhtml_message, &haze_received_media);
+   /* Replaces newline characters with <br>, which then get turned back into
+    * newlines by purple_markup_strip_html (which replaces "\n" with " ")...
+    */
+diff --git a/src/media-note.c b/src/media-note.c
+new file mode 100644
+index 0000000..6100041
+--- /dev/null
++++ b/src/media-note.c
+@@ -0,0 +1,135 @@
++/*
++ * media-note.c — where received media goes, and the line that tells it
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "media-note.h"
++
++#include <string.h>
++
++static const struct {
++  const gchar *prefix;
++  HazeMediaKind kind;
++} kinds[] = {
++  { "image/", HAZE_MEDIA_IMAGE },
++  { "video/", HAZE_MEDIA_VIDEO },
++  { "audio/", HAZE_MEDIA_AUDIO },
++};
++
++HazeMediaKind
++haze_media_kind (const gchar *content_type)
++{
++  gsize i;
++
++  if (content_type == NULL)
++    {
++      return HAZE_MEDIA_FILE;
++    }
++  for (i = 0; i < G_N_ELEMENTS (kinds); i++)
++    {
++      if (strncmp (content_type, kinds[i].prefix, strlen (kinds[i].prefix)) == 0)
++        {
++          return kinds[i].kind;
++        }
++    }
++  return HAZE_MEDIA_FILE;
++}
++
++const gchar *
++haze_media_folder (HazeMediaKind kind)
++{
++  switch (kind)
++    {
++    case HAZE_MEDIA_IMAGE:
++      return "Pictures/Telegram";
++    case HAZE_MEDIA_VIDEO:
++      return "Videos/Telegram";
++    case HAZE_MEDIA_AUDIO:
++      return "Music/Telegram";
++    case HAZE_MEDIA_FILE:
++    default:
++      return "Documents/Telegram";
++    }
++}
++
++static const gchar *
++placeholder (HazeMediaKind kind)
++{
++  switch (kind)
++    {
++    case HAZE_MEDIA_IMAGE:
++      return "[image]";
++    case HAZE_MEDIA_VIDEO:
++      return "[video]";
++    case HAZE_MEDIA_AUDIO:
++      return "[audio]";
++    case HAZE_MEDIA_FILE:
++    default:
++      return "[file]";
++    }
++}
++
++gchar *
++haze_media_note (HazeMediaKind kind, gboolean saved)
++{
++  if (saved)
++    {
++      return g_strdup_printf ("%s saved in %s", placeholder (kind), haze_media_folder (kind));
++    }
++  return g_strdup_printf ("%s could not be saved", placeholder (kind));
++}
++
++static gboolean
++starts_with (const guchar *data, gsize size, const gchar *magic, gsize length)
++{
++  return size >= length && memcmp (data, magic, length) == 0;
++}
++
++const gchar *
++haze_media_image_type (const guchar *data, gsize size)
++{
++  if (starts_with (data, size, "\xff\xd8\xff", 3))
++    {
++      return "image/jpeg";
++    }
++  if (starts_with (data, size, "\x89PNG\r\n\x1a\n", 8))
++    {
++      return "image/png";
++    }
++  if (starts_with (data, size, "GIF8", 4))
++    {
++      return "image/gif";
++    }
++  if (starts_with (data, size, "RIFF", 4) && size >= 12 && memcmp (data + 8, "WEBP", 4) == 0)
++    {
++      return "image/webp";
++    }
++  return NULL;
++}
++
++gchar *
++haze_media_unused_path (const gchar *folder, const gchar *name,
++    gboolean (*exists) (const gchar *path, gpointer data), gpointer data)
++{
++  const gchar *dot = strrchr (name, '.');
++  gchar *stem = dot != NULL && dot != name ? g_strndup (name, dot - name) : g_strdup (name);
++  const gchar *extension = dot != NULL && dot != name ? dot : "";
++  gchar *path = g_build_filename (folder, name, NULL);
++  guint n;
++
++  for (n = 1; exists (path, data); n++)
++    {
++      gchar *candidate = g_strdup_printf ("%s-%u%s", stem, n, extension);
++
++      g_free (path);
++      path = g_build_filename (folder, candidate, NULL);
++      g_free (candidate);
++    }
++
++  g_free (stem);
++  return path;
++}
+diff --git a/src/media-note.h b/src/media-note.h
+new file mode 100644
+index 0000000..52965da
+--- /dev/null
++++ b/src/media-note.h
+@@ -0,0 +1,44 @@
++#ifndef HAZE_MEDIA_NOTE_H
++#define HAZE_MEDIA_NOTE_H
++/*
++ * media-note.h — where received media goes, and the line that tells it
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++typedef enum {
++  HAZE_MEDIA_IMAGE,
++  HAZE_MEDIA_VIDEO,
++  HAZE_MEDIA_AUDIO,
++  HAZE_MEDIA_FILE,
++} HazeMediaKind;
++
++/* The kind of a content type; anything unknown is a file. */
++HazeMediaKind haze_media_kind (const gchar *content_type);
++
++/* Where the phone's own apps show this kind, under the home folder. */
++const gchar *haze_media_folder (HazeMediaKind kind);
++
++/* The message's line for the media: where it was saved, or that it was
++ * not. */
++gchar *haze_media_note (HazeMediaKind kind, gboolean saved);
++
++/* The type of an image from its first bytes: purple_imgstore keeps no
++ * type. NULL when it is none it knows. */
++const gchar *haze_media_image_type (const guchar *data, gsize size);
++
++/* The path in the folder for the name that no file has yet: "a.jpg", then
++ * "a-1.jpg", "a-2.jpg" and so on. */
++gchar *haze_media_unused_path (const gchar *folder, const gchar *name,
++    gboolean (*exists) (const gchar *path, gpointer data), gpointer data);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/message-body.c b/src/message-body.c
+index 69f2554..b576f28 100644
+--- a/src/message-body.c
++++ b/src/message-body.c
+@@ -16,30 +16,157 @@
+  * tdlib-purple's own "[photo]" and "[sticker]" in quoted replies. */
+ static const gchar image_placeholder[] = "[image]";
+ 
++static gboolean
++is_space (gchar c)
++{
++  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
++}
++
++/* Where the attribute value starting at value ends, before end. */
+ static const gchar *
+-find_image_tag (const gchar *markup)
++value_end (const gchar *value, const gchar *end, gchar quote)
+ {
+-  const gchar *tag;
++  const gchar *stop = value;
+ 
+-  for (tag = strchr (markup, '<'); tag != NULL; tag = strchr (tag + 1, '<'))
++  while (stop < end && (quote != '\0' ? *stop != quote : !is_space (*stop)))
+     {
+-      if (g_ascii_strncasecmp (tag, "<img", 4) == 0)
++      stop++;
++    }
++  return stop;
++}
++
++/* The value of the tag's attribute, quoted or not; NULL when it has none. */
++static gchar *
++attribute (const gchar *tag, const gchar *end, const gchar *name)
++{
++  gsize length = strlen (name);
++  const gchar *at;
++
++  for (at = tag; at + length + 1 < end; at++)
++    {
++      const gchar *value;
++      gchar quote = '\0';
++
++      if (!is_space (at[0]) || g_ascii_strncasecmp (at + 1, name, length) != 0
++          || at[1 + length] != '=')
+         {
+-          return tag;
++          continue;
+         }
++      value = at + 2 + length;
++      if (*value == '"' || *value == '\'')
++        {
++          quote = *value;
++          value++;
++        }
++      return g_strndup (value, value_end (value, end, quote) - value);
+     }
+ 
+   return NULL;
+ }
+ 
++static const gchar file_scheme[] = "file://";
++
++/* The local path of a file:// URL, or NULL. */
++static const gchar *
++file_path (const gchar *url)
++{
++  if (url == NULL || strncmp (url, file_scheme, strlen (file_scheme)) != 0)
++    {
++      return NULL;
++    }
++  return url + strlen (file_scheme);
++}
++
++static gchar *
++image_note (const gchar *tag, const gchar *end, const HazeMediaSink *sink)
++{
++  gchar *id = attribute (tag, end, "id");
++  gchar *src = attribute (tag, end, "src");
++  gchar *note = NULL;
++
++  if (sink != NULL && id != NULL)
++    {
++      note = sink->image ((guint) g_ascii_strtoull (id, NULL, 10), sink->data);
++    }
++  else if (sink != NULL && file_path (src) != NULL)
++    {
++      note = sink->file (file_path (src), sink->data);
++    }
++
++  g_free (id);
++  g_free (src);
++  return note != NULL ? note : g_strdup (image_placeholder);
++}
++
++/* The </a> that closes a link to a file, or NULL for any other tag. */
++static const gchar *
++file_link_close (const gchar *tag, const gchar *end, gchar **href)
++{
++  const gchar *close;
++
++  *href = NULL;
++  if (g_ascii_strncasecmp (tag, "<a", 2) != 0 || !is_space (tag[2]))
++    {
++      return NULL;
++    }
++  *href = attribute (tag, end, "href");
++  if (file_path (*href) == NULL)
++    {
++      return NULL;
++    }
++  close = strstr (end, "</a>");
++  return close != NULL ? close : strstr (end, "</A>");
++}
++
++/* Appends what stands for the tag, and returns where the markup goes on. */
++static const gchar *
++append_tag (GString *body, const gchar *tag, const gchar *end, const HazeMediaSink *sink)
++{
++  gchar *href;
++  const gchar *close;
++
++  if (g_ascii_strncasecmp (tag, "<img", 4) == 0)
++    {
++      gchar *note = image_note (tag, end, sink);
++
++      g_string_append (body, note);
++      g_free (note);
++      return end + 1;
++    }
++
++  close = file_link_close (tag, end, &href);
++  if (close == NULL)
++    {
++      g_free (href);
++      g_string_append_len (body, tag, end + 1 - tag);
++      return end + 1;
++    }
++
++  {
++    gchar *note = sink != NULL ? sink->file (file_path (href), sink->data) : NULL;
++
++    if (note != NULL)
++      {
++        g_string_append (body, note);
++      }
++    else
++      {
++        g_string_append_len (body, end + 1, close - (end + 1));
++      }
++    g_free (note);
++  }
++  g_free (href);
++  return close + strlen ("</a>");
++}
++
+ gchar *
+-haze_markup_replace_images (const gchar *xhtml)
++haze_markup_save_media (const gchar *xhtml, const HazeMediaSink *sink)
+ {
+   GString *body = g_string_new (NULL);
+   const gchar *rest = xhtml != NULL ? xhtml : "";
+   const gchar *tag;
+ 
+-  while ((tag = find_image_tag (rest)) != NULL)
++  while ((tag = strchr (rest, '<')) != NULL)
+     {
+       const gchar *end = strchr (tag, '>');
+ 
+@@ -47,12 +174,16 @@ haze_markup_replace_images (const gchar *xhtml)
+         {
+           break;
+         }
+-
+       g_string_append_len (body, rest, tag - rest);
+-      g_string_append (body, image_placeholder);
+-      rest = end + 1;
++      rest = append_tag (body, tag, end, sink);
+     }
+ 
+   g_string_append (body, rest);
+   return g_string_free (body, FALSE);
+ }
++
++gchar *
++haze_markup_replace_images (const gchar *xhtml)
++{
++  return haze_markup_save_media (xhtml, NULL);
++}
+diff --git a/src/message-body.h b/src/message-body.h
+index 3c2ce79..c1cd4ef 100644
+--- a/src/message-body.h
++++ b/src/message-body.h
+@@ -15,6 +15,21 @@ G_BEGIN_DECLS
+ 
+ gchar *haze_markup_replace_images (const gchar *xhtml);
+ 
++/* Saves received media where the phone's apps look. Each function returns
++ * the line that stands for the media, or NULL when it was not saved. */
++typedef struct {
++  /* An image in purple_imgstore, from <img id=N>. */
++  gchar *(*image) (guint id, gpointer data);
++  /* A downloaded file, from <img src="file://"> or <a href="file://">. */
++  gchar *(*file) (const gchar *path, gpointer data);
++  gpointer data;
++} HazeMediaSink;
++
++/* Replaces the media in the markup with the sink's lines. Media the sink
++ * did not save, or all media without a sink, stays as "[image]" or the
++ * link's text. */
++gchar *haze_markup_save_media (const gchar *xhtml, const HazeMediaSink *sink);
++
+ G_END_DECLS
+ 
+ #endif
+diff --git a/src/received-media.c b/src/received-media.c
+new file mode 100644
+index 0000000..b5e705d
+--- /dev/null
++++ b/src/received-media.c
+@@ -0,0 +1,106 @@
++/*
++ * received-media.c — save received media where the phone's apps look
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "received-media.h"
++
++#include <gio/gio.h>
++#include <glib/gstdio.h>
++#include <libpurple/imgstore.h>
++
++#include "media-note.h"
++
++static gboolean
++path_exists (const gchar *path, gpointer data)
++{
++  (void) data;
++  return g_file_test (path, G_FILE_TEST_EXISTS);
++}
++
++/* The folder for the kind, made if missing. Never logged: file names can
++ * say what a message is about. */
++static gchar *
++folder_for (HazeMediaKind kind)
++{
++  gchar *folder = g_build_filename (g_get_home_dir (), haze_media_folder (kind), NULL);
++
++  if (g_mkdir_with_parents (folder, 0755) != 0)
++    {
++      g_free (folder);
++      return NULL;
++    }
++  return folder;
++}
++
++static gchar *
++save_image (guint id, gpointer data)
++{
++  PurpleStoredImage *image = purple_imgstore_find_by_id ((int) id);
++  const gchar *type;
++  const gchar *extension;
++  gchar *folder;
++  gchar *name;
++  gchar *path;
++  gboolean saved;
++
++  (void) data;
++  if (image == NULL)
++    return NULL;
++  type = haze_media_image_type (purple_imgstore_get_data (image),
++      purple_imgstore_get_size (image));
++  /* Telegram stickers are WebP: kept out of the photo album. */
++  if (g_strcmp0 (type, "image/webp") == 0)
++    return g_strdup ("[sticker]");
++  if (type == NULL || (folder = folder_for (HAZE_MEDIA_IMAGE)) == NULL)
++    return NULL;
++
++  extension = g_str_equal (type, "image/png") ? "png"
++      : g_str_equal (type, "image/gif") ? "gif" : "jpg";
++  name = g_strdup_printf ("telegram-%" G_GINT64_FORMAT "-%u.%s",
++      g_get_real_time () / G_USEC_PER_SEC, id, extension);
++  path = haze_media_unused_path (folder, name, path_exists, NULL);
++  saved = g_file_set_contents (path, purple_imgstore_get_data (image),
++      (gssize) purple_imgstore_get_size (image), NULL);
++
++  g_free (path);
++  g_free (name);
++  g_free (folder);
++  return haze_media_note (HAZE_MEDIA_IMAGE, saved);
++}
++
++static gchar *
++save_file (const gchar *path, gpointer data)
++{
++  gchar *content_type = g_content_type_guess (path, NULL, 0, NULL);
++  gchar *mime_type = g_content_type_get_mime_type (content_type);
++  HazeMediaKind kind = haze_media_kind (mime_type);
++  gchar *folder = folder_for (kind);
++  gchar *name = g_path_get_basename (path);
++  gboolean saved = FALSE;
++
++  (void) data;
++  if (folder != NULL && g_file_test (path, G_FILE_TEST_IS_REGULAR))
++    {
++      gchar *target_path = haze_media_unused_path (folder, name, path_exists, NULL);
++      GFile *source = g_file_new_for_path (path);
++      GFile *target = g_file_new_for_path (target_path);
++
++      saved = g_file_copy (source, target, G_FILE_COPY_NONE, NULL, NULL, NULL, NULL);
++      g_object_unref (target);
++      g_object_unref (source);
++      g_free (target_path);
++    }
++
++  g_free (name);
++  g_free (folder);
++  g_free (mime_type);
++  g_free (content_type);
++  return haze_media_note (kind, saved);
++}
++
++const HazeMediaSink haze_received_media = { save_image, save_file, NULL };
+diff --git a/src/received-media.h b/src/received-media.h
+new file mode 100644
+index 0000000..83ec184
+--- /dev/null
++++ b/src/received-media.h
+@@ -0,0 +1,22 @@
++#ifndef HAZE_RECEIVED_MEDIA_H
++#define HAZE_RECEIVED_MEDIA_H
++/*
++ * received-media.h — save received media where the phone's apps look
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "message-body.h"
++
++G_BEGIN_DECLS
++
++/* Saves images from purple_imgstore and copies downloaded files into
++ * Pictures, Videos, Music and Documents under Telegram in the home folder. */
++extern const HazeMediaSink haze_received_media;
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 4bf907b..f3f574c 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -6,10 +6,11 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-message-body test-message-route test-message-token \
++TESTS = test-media-note test-message-body test-message-route test-message-token \
+ 	test-persistence test-privacy test-room-title test-room-join
+ check_PROGRAMS = $(TESTS)
+ 
++test_media_note_SOURCES = test-media-note.c
+ test_message_body_SOURCES = test-message-body.c
+ test_message_route_SOURCES = test-message-route.c
+ test_message_token_SOURCES = test-message-token.c
+@@ -29,7 +30,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # clang-tidy over the pure helpers and their tests only; legacy upstream
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+-LINT_HELPERS = message-body message-route message-token persistence privacy \
++LINT_HELPERS = media-note message-body message-route message-token persistence privacy \
+ 	room-title room-join
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+diff --git a/tests/test-media-note.c b/tests/test-media-note.c
+new file mode 100644
+index 0000000..43f4bda
+--- /dev/null
++++ b/tests/test-media-note.c
+@@ -0,0 +1,84 @@
++#include <glib.h>
++
++#include "src/media-note.h"
++
++static void
++test_content_type_tells_the_kind (void)
++{
++  g_assert_true (haze_media_kind ("image/jpeg") == HAZE_MEDIA_IMAGE);
++  g_assert_true (haze_media_kind ("video/mp4") == HAZE_MEDIA_VIDEO);
++  g_assert_true (haze_media_kind ("audio/ogg") == HAZE_MEDIA_AUDIO);
++  g_assert_true (haze_media_kind ("application/pdf") == HAZE_MEDIA_FILE);
++  g_assert_true (haze_media_kind (NULL) == HAZE_MEDIA_FILE);
++}
++
++static void
++test_each_kind_goes_where_the_phones_apps_look (void)
++{
++  g_assert_cmpstr (haze_media_folder (HAZE_MEDIA_IMAGE), ==, "Pictures/Telegram");
++  g_assert_cmpstr (haze_media_folder (HAZE_MEDIA_VIDEO), ==, "Videos/Telegram");
++  g_assert_cmpstr (haze_media_folder (HAZE_MEDIA_AUDIO), ==, "Music/Telegram");
++  g_assert_cmpstr (haze_media_folder (HAZE_MEDIA_FILE), ==, "Documents/Telegram");
++}
++
++static void
++test_notes_tell_where_it_went (void)
++{
++  gchar *saved = haze_media_note (HAZE_MEDIA_IMAGE, TRUE);
++  gchar *unsaved = haze_media_note (HAZE_MEDIA_FILE, FALSE);
++
++  g_assert_cmpstr (saved, ==, "[image] saved in Pictures/Telegram");
++  g_assert_cmpstr (unsaved, ==, "[file] could not be saved");
++  g_free (saved);
++  g_free (unsaved);
++}
++
++static void
++test_stored_images_are_known_by_their_first_bytes (void)
++{
++  static const guchar jpeg[] = { 0xff, 0xd8, 0xff, 0xe0 };
++  static const guchar png[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
++  static const guchar gif[] = { 'G', 'I', 'F', '8', '9', 'a' };
++  static const guchar webp[] = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P' };
++  static const guchar other[] = { 'h', 'i' };
++
++  g_assert_cmpstr (haze_media_image_type (jpeg, sizeof jpeg), ==, "image/jpeg");
++  g_assert_cmpstr (haze_media_image_type (png, sizeof png), ==, "image/png");
++  g_assert_cmpstr (haze_media_image_type (gif, sizeof gif), ==, "image/gif");
++  g_assert_cmpstr (haze_media_image_type (webp, sizeof webp), ==, "image/webp");
++  g_assert_null (haze_media_image_type (other, sizeof other));
++}
++
++static gboolean
++taken (const gchar *path, gpointer data)
++{
++  return g_strv_contains ((const gchar * const *) data, path);
++}
++
++static void
++test_an_existing_file_is_not_overwritten (void)
++{
++  const gchar *existing[] = { "/m/a.jpg", "/m/a-1.jpg", NULL };
++  gchar *next = haze_media_unused_path ("/m", "a.jpg", taken, (gpointer) existing);
++  gchar *free_name = haze_media_unused_path ("/m", "b", taken, (gpointer) existing);
++
++  g_assert_cmpstr (next, ==, "/m/a-2.jpg");
++  g_assert_cmpstr (free_name, ==, "/m/b");
++  g_free (next);
++  g_free (free_name);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/media-note/kind", test_content_type_tells_the_kind);
++  g_test_add_func ("/media-note/folder", test_each_kind_goes_where_the_phones_apps_look);
++  g_test_add_func ("/media-note/note", test_notes_tell_where_it_went);
++
++  g_test_add_func ("/media-note/image-type", test_stored_images_are_known_by_their_first_bytes);
++  g_test_add_func ("/media-note/unused-path", test_an_existing_file_is_not_overwritten);
++
++  return g_test_run ();
++}
+diff --git a/tests/test-message-body.c b/tests/test-message-body.c
+index f250d08..3f01360 100644
+--- a/tests/test-message-body.c
++++ b/tests/test-message-body.c
+@@ -57,6 +57,103 @@ test_null_markup_gives_empty_body (void)
+   g_free (body);
+ }
+ 
++/* A sink that saves nothing but records what it was asked, and answers
++ * with a note naming it. */
++typedef struct {
++  GString *asked;
++  gboolean saves;
++} FakeSink;
++
++static gchar *
++fake_image (guint id, gpointer data)
++{
++  FakeSink *fake = data;
++
++  g_string_append_printf (fake->asked, "image %u;", id);
++  return fake->saves ? g_strdup_printf ("[image %u saved]", id) : NULL;
++}
++
++static gchar *
++fake_file (const gchar *path, gpointer data)
++{
++  FakeSink *fake = data;
++
++  g_string_append_printf (fake->asked, "file %s;", path);
++  return fake->saves ? g_strdup ("[file saved]") : NULL;
++}
++
++static gchar *
++save_media (const gchar *markup, gboolean saves, gchar **asked)
++{
++  FakeSink fake = { g_string_new (NULL), saves };
++  HazeMediaSink sink = { fake_image, fake_file, &fake };
++  gchar *body = haze_markup_save_media (markup, &sink);
++
++  *asked = g_string_free (fake.asked, FALSE);
++  return body;
++}
++
++static void
++test_stored_image_is_saved (void)
++{
++  gchar *asked;
++  gchar *body = save_media ("<img id=\"3\">\nnice view", TRUE, &asked);
++
++  g_assert_cmpstr (body, ==, "[image 3 saved]\nnice view");
++  g_assert_cmpstr (asked, ==, "image 3;");
++  g_free (body);
++  g_free (asked);
++}
++
++static void
++test_image_file_is_saved (void)
++{
++  gchar *asked;
++  gchar *body = save_media ("<img src=\"file:///td/photo.jpg\">", TRUE, &asked);
++
++  g_assert_cmpstr (body, ==, "[file saved]");
++  g_assert_cmpstr (asked, ==, "file /td/photo.jpg;");
++  g_free (body);
++  g_free (asked);
++}
++
++/* tdlib-purple's showGenericFileInline: a link to the downloaded file. */
++static void
++test_linked_file_is_saved_in_place_of_the_link (void)
++{
++  gchar *asked;
++  gchar *body = save_media ("<a href=\"file:///td/doc.pdf\">doc.pdf (12 kB)</a>\nsee", TRUE, &asked);
++
++  g_assert_cmpstr (body, ==, "[file saved]\nsee");
++  g_assert_cmpstr (asked, ==, "file /td/doc.pdf;");
++  g_free (body);
++  g_free (asked);
++}
++
++static void
++test_unsaved_media_keeps_its_placeholder_and_link_text (void)
++{
++  gchar *asked;
++  gchar *body = save_media ("<img id=\"3\"> <a href=\"file:///td/doc.pdf\">doc.pdf</a>",
++      FALSE, &asked);
++
++  g_assert_cmpstr (body, ==, "[image] doc.pdf");
++  g_free (body);
++  g_free (asked);
++}
++
++static void
++test_web_links_are_left_alone (void)
++{
++  gchar *asked;
++  gchar *body = save_media ("<a href=\"https://example.org\">site</a>", TRUE, &asked);
++
++  g_assert_cmpstr (body, ==, "<a href=\"https://example.org\">site</a>");
++  g_assert_cmpstr (asked, ==, "");
++  g_free (body);
++  g_free (asked);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -80,5 +177,12 @@ main (int argc, char **argv)
+   g_test_add_func ("/message-body/null",
+       test_null_markup_gives_empty_body);
+ 
++  g_test_add_func ("/message-body/save-stored-image", test_stored_image_is_saved);
++  g_test_add_func ("/message-body/save-image-file", test_image_file_is_saved);
++  g_test_add_func ("/message-body/save-linked-file",
++      test_linked_file_is_saved_in_place_of_the_link);
++  g_test_add_func ("/message-body/unsaved", test_unsaved_media_keeps_its_placeholder_and_link_text);
++  g_test_add_func ("/message-body/web-link", test_web_links_are_left_alone);
++
+   return g_test_run ();
+ }
+-- 
+2.56.1
+
