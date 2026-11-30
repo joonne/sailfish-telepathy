@@ -98,11 +98,13 @@ Work top-down: start with the user-visible layer, test-first where possible, and
 4. **Contacts** — done: profile names, a contact list contactsd imports and merges by name. **`cdsi`** is parked: Presage's `cdsi` feature cross-builds BoringSSL for aarch64, but bindgen needs a host libclang, and the SDK tooling's clang 15 conflicts with the llvm 20 that Rust 1.95 needs. Pregenerated bindings are the likely way forward.
 5. **Groups (rooms)** — done: receiving, sending, receipts, titles, and invitations on the account page. Accepting an invitation is untested on the device.
 6. **Disappearing messages:**
-   - 6a — done: delete a commhistory event by token (`HistoryEraser`).
-   - 6b: a persistent expiry schedule, which also deletes Presage's copy.
-   - 6c: receiving. The timer starts when the message is read; commhistoryd removes notifications only on read.
-   - 6d: sending in chats with a timer.
-   - 6e: showing timer changes in the conversation.
+   - Done in code, not yet tested on the device:
+     - 6a: deleting a commhistory event by token (`HistoryEraser`).
+     - 6b: a persistent expiry schedule, which also deletes Presage's copy.
+     - 6c: receiving. The timer starts when the message is read; commhistoryd removes notifications only on read.
+     - 6d: sending in chats with a timer. Our own message expires counting from the send.
+     - 6e: timer changes, shown as a silent line in the conversation.
+   - Known gap: a message the user deletes before reading leaves Presage's copy.
 7. PIN and registration lock.
 8. **Media:** see [media.md](media.md), gated on whether Messages shows IM attachments.
 
