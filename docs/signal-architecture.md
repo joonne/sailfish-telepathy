@@ -105,7 +105,9 @@ Work top-down: start with the user-visible layer, test-first where possible, and
      - 6d: sending in chats with a timer. Our own message expires counting from the send.
      - 6e: timer changes, shown as a silent line in the conversation.
    - Known gap: a message the user deletes before reading leaves Presage's copy.
-7. PIN and registration lock.
+7. **PIN and registration lock — deferred (2026-11-30).** The hijack risk it guards against is small for a personal account. The cost is high: SVR2 needs `libsignal-net`, which has the same BoringSSL/libclang build blocker as `cdsi`, and Presage would need the work upstream. Revisit if that build is solved or Signal starts requiring a PIN. Small follow-ups instead:
+   - Document backing up and restoring `~/.local/share/telepathy-signal/<number>/`. Losing it means a new identity, and without SVR nothing can be restored.
+   - Make the account plugin say plainly when a number still has registration lock from another Signal app.
 8. **Media:** see [media.md](media.md), gated on whether Messages shows IM attachments.
 
 ## Sources checked (2026-11-26)

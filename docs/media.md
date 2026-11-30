@@ -2,9 +2,15 @@
 
 **Status:** research, 2026-11-30. Nothing is implemented yet. **[V]** means verified in local source, **[A]** means an assumption to check on the device.
 
-## The gate
+## The gate (P0), checked on the device 2026-11-30
 
-Stock Messages is proprietary QML, and the SDK sysroot doesn't include it. It is unknown whether it shows attachment parts on an IM event (`IMEvent`), and it gives IM chats no attach button **[A]**. Everything below depends on step P0.
+Stock Messages can't show attachments for Telepathy IM accounts **[V on the device]**:
+- `pages/conversation/MessagesView.qml` picks the delegate by **account**: `sourceComponent: isSMS ? smsDelegate : imDelegate`, where `isSMS` is `MessageUtils.isSMS(localUid)`. That checks for `/ring/tel` (`Sailfish/Messages/MessageUtils.qml:133`), so it's true only for the modem's account.
+- Only `SMSMessageDelegate.qml` handles `messageParts`, attachments and MMS progress. `IMMessageDelegate.qml` shows `freeText` in a `LinkedText` and nothing else.
+- Links in `LinkedText` open through `Sailfish/TextLinking/LinkHandler.qml`. Any scheme other than `tel:`, `sms:` and `mailto:` goes to `Qt.openUrlExternally()`, which opens the phone's own app for the file type.
+- `LinkedLabel`'s parser (compiled into `libsailfishsilica`) links `https://` but **not** `file://`. A test message with both, written through libcommhistory into a test conversation and removed afterwards, showed only the web link as a link.
+
+Attachment parts on IM events, which steps P1–S3 below assumed, therefore never appear in Messages. Patching the QML is ruled out.
 
 ## What exists
 
@@ -37,13 +43,12 @@ Stock Messages is proprietary QML, and the SDK sysroot doesn't include it. It is
 
 ## Plan (each step tested on the device)
 
-- **P0, the rendering gate.** Read the installed Messages QML for `messageParts`, `MMSEvent` and the conditions for the attach button. Then add one `IMEvent` with an image part to a test account through libcommhistory, and check that Messages shows and opens it.
-- **P1, the commhistoryd fork.** Keep the attachment parts of IM messages, both received and our own sent ones, in `data/<id>/`, from inline bytes or a staged file path. Set a text fallback. A pure mapper turns Telepathy parts into text plus attachments, written test-first.
-- **S1, Signal metadata.** Keep messages that carry only an attachment, with their content type, size and flags. View-once messages and stickers get a placeholder.
-- **S2, Signal download.** A size limit, a 0600 staging file, then Telepathy parts. Media in disappearing chats expires with its event (milestone 6).
-- **S3, Signal sending.** `SendMessage` accepts attachment parts, uploads them, and reports failures truthfully.
-- **T1–T3, Haze.** Images become parts. Then documents and videos, from tdlib-purple's file links. Then sending: images as Telegram photos, other files as documents. See `telepathy-haze/PLAN.md` steps 9–10.
-- **X1, the share plugin for both accounts.** Pick a conversation, then call `SendMessage` with the attachment on that account's Text channel.
+The open-components route is to keep media where the phone's own apps look, and to tell about it in the message text.
+
+- **M1, receive into the phone's folders.** Received images go to `~/Pictures/Signal` (or `Telegram`), videos to `~/Videos/…`, other files to `~/Documents/…`. Gallery, the video player and Documents show them. The message text says what arrived and where, such as "[image] saved to Gallery: Signal". There is no tappable link, because `file://` isn't linked. Signal: download through Presage. Telegram: from tdlib-purple's `<img>` and `<a href="file://">` (Haze maps them to the text).
+- **M2, expiry.** Media from disappearing chats is deleted with its message (milestone 6 schedule), including from the tracker index. Until then such media is not saved, only noted in the text.
+- **M3, sending through a share plugin.** "Share → Signal / Telegram" from Gallery, Camera and Files: pick a conversation, then hand the file to that account's Text channel. Messages' composer stays text-only.
+- The earlier steps P1 (keep parts in the commhistoryd fork) and S2/S3 parts delivery are dropped: Messages would never show the parts.
 
 ## Risks and open questions
 
