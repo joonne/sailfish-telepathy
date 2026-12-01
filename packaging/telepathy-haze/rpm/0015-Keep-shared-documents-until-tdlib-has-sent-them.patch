@@ -1,0 +1,82 @@
+From 7065223b2e4f6f7a182ce857e790e0ca49927158 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 1 Dec 2026 07:02:59 +0200
+Subject: [PATCH] Keep shared documents until tdlib has sent them
+
+tdlib-purple ends the transfer once the file is uploaded and only then
+sends the message, which tdlib refuses once the file is gone. Uploaded
+copies now stay an hour; cancelled ones still go at once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/share-service.c | 42 +++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/src/share-service.c b/src/share-service.c
+index 1b2e0d7..95d29b7 100644
+--- a/src/share-service.c
++++ b/src/share-service.c
+@@ -398,15 +398,43 @@ bus_acquired (GDBusConnection *connection, const gchar *name, gpointer data)
+   g_dbus_node_info_unref (info);
+ }
+ 
+-/* Documents leave their copies once uploaded or given up. */
+-static void
+-transfer_over (PurpleXfer *xfer, gpointer data)
++/* How long an uploaded document's copy stays: tdlib-purple ends the
++ * transfer once uploaded, and only then sends the message, which tdlib
++ * refuses without the file. */
++#define KEEP_UPLOADED_SECONDS (60 * 60)
++
++static gboolean
++remove_later (gpointer data)
++{
++  remove_shared (data);
++  return FALSE;
++}
++
++static gboolean
++is_shared_upload (PurpleXfer *xfer)
+ {
+   const gchar *path = purple_xfer_get_local_filename (xfer);
+ 
++  return purple_xfer_get_type (xfer) == PURPLE_XFER_SEND && path != NULL && in_share_folder (path);
++}
++
++/* An uploaded document's copy goes after a while, a cancelled one at once;
++ * any left at exit go at the next start. */
++static void
++transfer_complete (PurpleXfer *xfer, gpointer data)
++{
++  (void) data;
++  if (is_shared_upload (xfer))
++    g_timeout_add_seconds_full (G_PRIORITY_LOW, KEEP_UPLOADED_SECONDS, remove_later,
++        g_strdup (purple_xfer_get_local_filename (xfer)), g_free);
++}
++
++static void
++transfer_cancelled (PurpleXfer *xfer, gpointer data)
++{
+   (void) data;
+-  if (purple_xfer_get_type (xfer) == PURPLE_XFER_SEND && path != NULL && in_share_folder (path))
+-    remove_shared (path);
++  if (is_shared_upload (xfer))
++    remove_shared (purple_xfer_get_local_filename (xfer));
+ }
+ 
+ void
+@@ -418,9 +446,9 @@ haze_share_service_start (void)
+   remove_tree (folder);
+   g_free (folder);
+   purple_signal_connect (purple_xfers_get_handle (), "file-send-complete", &handle,
+-      PURPLE_CALLBACK (transfer_over), NULL);
++      PURPLE_CALLBACK (transfer_complete), NULL);
+   purple_signal_connect (purple_xfers_get_handle (), "file-send-cancel", &handle,
+-      PURPLE_CALLBACK (transfer_over), NULL);
++      PURPLE_CALLBACK (transfer_cancelled), NULL);
+   g_bus_own_name (G_BUS_TYPE_SESSION, SHARE_NAME, G_BUS_NAME_OWNER_FLAGS_NONE,
+       bus_acquired, NULL, NULL, NULL, NULL);
+ }
+-- 
+2.56.1
+
