@@ -19,7 +19,7 @@ add_library(signalshareplugin MODULE src/signalshareplugin.cpp)
 target_link_libraries(signalshareplugin PRIVATE signalshare-methods PkgConfig::ACCOUNTS)
 
 install(TARGETS signalshareplugin DESTINATION lib64/nemo-transferengine/plugins/sharing)
-install(FILES qml/SignalShare.qml qml/SignalShare.js
+install(FILES qml/ChatShare.qml qml/ChatShare.js
         DESTINATION share/nemo-transferengine/plugins/sharing)
 
 enable_testing()

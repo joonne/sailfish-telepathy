@@ -14,5 +14,5 @@ struct AccountSummary
     QString displayName;
 };
 
-// A "Signal" share method for each enabled Signal account, for any files.
+// A share method for each enabled Signal or Telegram account, for any files.
 QList<SharingMethodInfo> methodsFor(const QList<AccountSummary> &accounts);
