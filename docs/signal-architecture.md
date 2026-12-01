@@ -108,7 +108,7 @@ Work top-down: start with the user-visible layer, test-first where possible, and
 7. **PIN and registration lock — deferred (2026-11-30).** The hijack risk it guards against is small for a personal account. The cost is high: SVR2 needs `libsignal-net`, which has the same BoringSSL/libclang build blocker as `cdsi`, and Presage would need the work upstream. Revisit if that build is solved or Signal starts requiring a PIN. Small follow-ups instead:
    - Document backing up and restoring `~/.local/share/telepathy-signal/<number>/`. Losing it means a new identity, and without SVR nothing can be restored.
    - Make the account plugin say plainly when a number still has registration lock from another Signal app.
-8. **Media:** see [media.md](media.md), gated on whether Messages shows IM attachments.
+8. **Media:** done; see [media.md](media.md). Messages shows IM messages as text only, so received media is saved where Gallery and Documents look, and sending goes through the Share menu.
 
 ## Sources checked (2026-11-26)
 

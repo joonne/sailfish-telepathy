@@ -1,6 +1,6 @@
 # Media (images, videos, documents) for Telegram and Signal
 
-**Status:** research, 2026-11-30. Nothing is implemented yet. **[V]** means verified in local source, **[A]** means an assumption to check on the device.
+**Status:** receiving and sending work for both services, 2026-12-01 (see [What we built](#what-we-built)). The research below was written before any of it. **[V]** means verified in local source, **[A]** means an assumption to check on the device.
 
 ## The gate (P0), checked on the device 2026-11-30
 
@@ -41,20 +41,46 @@ Attachment parts on IM events, which steps P1–S3 below assumed, therefore neve
 - An attach button in IM chats.
 - Download progress, and save or open actions.
 
-## Plan (each step tested on the device)
+## What we built
 
-The open-components route is to keep media where the phone's own apps look, and to tell about it in the message text.
+Media lives where the phone's own apps look, and the message text tells about it, because Messages shows IM messages as text only (P0).
 
-- **M1, receive into the phone's folders.** Received images go to `~/Pictures/Signal` (or `Telegram`), videos to `~/Videos/…`, other files to `~/Documents/…`. Gallery, the video player and Documents show them. The message text says what arrived and where, such as "[image] saved to Gallery: Signal". There is no tappable link, because `file://` isn't linked. Signal: download through Presage. Telegram: from tdlib-purple's `<img>` and `<a href="file://">` (Haze maps them to the text).
-- **M2, expiry.** Media from disappearing chats is deleted with its message (milestone 6 schedule), including from the tracker index. Until then such media is not saved, only noted in the text.
-- **M3, sending through a share plugin.** "Share → Signal / Telegram" from Gallery, Camera and Files: pick a conversation, then hand the file to that account's Text channel. Messages' composer stays text-only.
-- The earlier steps P1 (keep parts in the commhistoryd fork) and S2/S3 parts delivery are dropped: Messages would never show the parts.
+**Receiving (M1, M2)**
+- Received images go to `~/Pictures/Signal` or `~/Pictures/Telegram`, videos to `~/Videos/…`, audio to `~/Music/…`, and other files to `~/Documents/…`. Gallery, the video player and Documents show them. The message text says what arrived and where, such as "[image] saved in Pictures/Signal".
+- **Signal:** telepathy-signal downloads attachments through Presage, up to 100 MB each. A larger one is noted as "too large to download".
+- **Signal, disappearing chats:** media is never saved, since a saved copy would outlive the message. The note says "… not saved: disappearing message".
+- **Telegram:** Haze saves what tdlib-purple downloads: inline images from purple_imgstore, and files from its `file://` links (Haze patch 0013).
+- **Checked on the device:** Telegram photos land in Gallery. Receiving Signal media is not tried yet.
+
+**Sending (M3), checked on the device for both services**
+- The package `sailfish-share-signal` adds a "Signal" and a "Telegram" entry to the Share menu (Gallery, Camera, Files) for each enabled account. The page `ChatShare.qml` lists the account's conversations from commhistory and takes an optional caption.
+- **Files arrive as descriptors.** `sailfish-share` runs unsandboxed. The page calls `replaceFileResourcesWithFileDescriptors()`, which makes each resource a map of `fileDescriptor`, `name`, `size` and `type`, then passes `toConfiguration()` over D-Bus, as the MMS share does.
+- **Signal:** `io.github.sailfish_telepathy.Signal.Share.ShareFiles(chat, configuration, caption)` on telepathy-signal's bus name, at `/io/github/sailfish_telepathy/Signal/<number digits>`. It sends all files, with the caption, in one Signal message.
+- **Telegram:** `io.github.sailfish_telepathy.Haze.Share.ShareFiles(account, chat, configuration, caption, eventId)`, under its own bus name `io.github.sailfish_telepathy.Haze` (Haze patches 0014 and 0015). Haze copies each file into `~/.cache/telepathy-haze/share/`, because tdlib uploads from a path.
+  - JPEG and PNG images up to 10 MB, Telegram's photo limit, go out as photos through `<img id>` markup. tdlib-purple puts the text after an image on it as its caption.
+  - Other files go out as documents through libpurple's file sending, with no caption. A caption without photos goes first, as its own text message.
+  - Groups are told apart by libpurple's buddy-list chat entries.
+
+**The Messages entry**
+- **commhistoryd misses a send on a channel it doesn't watch yet,** and a share often opens a new channel. The fix is the `x-commhistory-event-id` header, which is what Messages itself uses: the entry exists before the send, and MessageSent names it, so it is stored exactly once.
+- **Telegram:** the page creates the entry with `CommGroupManager.createOutgoingMessageEvent` and marks it sent or failed after the call. Haze can't write commhistory itself.
+- **Signal:** telepathy-signal writes the entry itself through libcommhistory, in the chat's existing conversation, then announces it. The share page lists only existing conversations.
+- The text is the caption, then a line per file, such as "[image] view.jpg". commhistoryd keeps the entry's text, not the announced one.
+
+**Lessons from the device**
+- **The resource shape:** a map holding the descriptor, not a bare descriptor.
+- **tdlib needs the document after the upload.** tdlib-purple ends the transfer once the file is uploaded, and only then sends the message. Haze therefore keeps an uploaded copy for an hour, deletes a cancelled one at once, and clears any leftovers at start-up.
+- **Double taps sent twice:** the page now ignores taps while a share is sending.
+
+**Not done**
+- Telegram videos and audio go as documents. Sending them as playable videos or audio needs a small tdlib-purple patch.
+- No delivery ticks on Telegram shares yet. They are untried for Signal shares.
+- Showing media inline in Messages, or an attach button there, would need the proprietary QML (see P0).
 
 ## Risks and open questions
 
-- **P0 may show that Messages ignores IM parts.** Then we need a fallback: text placeholders plus a separate viewer.
-- **Large files:** D-Bus message size limits. `get_attachment` holds the whole file in memory.
-- **Untested channel use:** whether a share plugin can send on a Text channel that Messages is handling.
-- **Exported copies:** media the user saves elsewhere escapes disappearing-message expiry. Never save media to `~/Pictures` automatically, because the tracker indexes it.
+- **Messages ignores IM parts** (settled by P0): the text notes and the phone's own apps are the fallback.
+- **Large files:** `get_attachment` holds the whole file in memory, hence telepathy-signal's 100 MB limit for both directions. Files cross D-Bus as descriptors, so D-Bus message size is no limit.
+- **Exported copies:** media the user saves elsewhere escapes disappearing-message expiry. That is why Signal never saves media from disappearing chats: `~/Pictures` is indexed by the tracker.
 - **View-once media:** the phone is the only Signal device, so there's nowhere else to view it.
-- **Maintenance:** the commhistoryd fork must be rebuilt for each OS upgrade.
+- **Maintenance:** the Haze patches and the share page's use of `Sailfish.Share` and commhistory QML must be rechecked on each OS upgrade.
