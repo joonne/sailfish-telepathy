@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    4
+Release:    5
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -14,6 +14,7 @@ Source0:    https://github.com/maemo-leste-upstream-forks/tdlib-purple/archive/%
 # Sailfish fork (~/code/projects/tdlib-purple, branch sailfish).
 Patch0:     0001-Emit-a-message-token-signal-around-shown-messages.patch
 Patch1:     0002-Treat-group-administrators-as-members.patch
+Patch2:     0003-Show-messages-deleted-for-everyone-as-a-notice.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35

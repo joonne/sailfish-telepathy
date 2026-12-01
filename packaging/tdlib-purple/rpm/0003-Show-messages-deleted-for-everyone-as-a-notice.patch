@@ -1,0 +1,198 @@
+From f6bbccc46e38e45d0b47c0c612024e833b8d9923 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 1 Dec 2026 19:50:09 +0200
+Subject: [PATCH] Show messages deleted for everyone as a notice
+
+updateDeleteMessages was ignored, so a message deleted in Telegram stayed
+in the conversation. Permanent deletions now add one notice per update
+("A message was deleted", "3 messages were deleted"); messages that only
+drop out of TDLib's cache are skipped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  1 +
+ identifiers.cpp                |  5 +++++
+ identifiers.h                  |  2 ++
+ message-revision.cpp           |  6 ++++++
+ message-revision.h             | 11 +++++++++++
+ td-client.cpp                  | 19 +++++++++++++++++++
+ td-client.h                    |  1 +
+ test/CMakeLists.txt            |  2 ++
+ test/message-revision-test.cpp | 17 +++++++++++++++++
+ 9 files changed, 64 insertions(+)
+ create mode 100644 message-revision.cpp
+ create mode 100644 message-revision.h
+ create mode 100644 test/message-revision-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1da2c00..7a2851a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -69,6 +69,7 @@ add_library(telegram-tdlib SHARED
+     identifiers.cpp
+     secret-chat.cpp
+     message-token.cpp
++    message-revision.cpp
+     message-token-signal.cpp
+ )
+ 
+diff --git a/identifiers.cpp b/identifiers.cpp
+index ad37b8b..25c5e65 100644
+--- a/identifiers.cpp
++++ b/identifiers.cpp
+@@ -107,6 +107,11 @@ ChatId getChatId(const td::td_api::updateChatTitle &update)
+     return ChatId(update.chat_id_);
+ }
+ 
++ChatId getChatId(const td::td_api::updateDeleteMessages &update)
++{
++    return ChatId(update.chat_id_);
++}
++
+ ChatId getChatId(const td::td_api::messageOriginChannel &forwardOrigin)
+ {
+     return ChatId(forwardOrigin.chat_id_);
+diff --git a/identifiers.h b/identifiers.h
+index 454a8b0..d00318d 100644
+--- a/identifiers.h
++++ b/identifiers.h
+@@ -77,6 +77,7 @@ DEFINE_ID_CLASS(ChatId, int64_t)
+     friend ChatId getChatId(const td::td_api::message &message);
+     friend ChatId getChatId(const td::td_api::updateChatAction &update);
+     friend ChatId getChatId(const td::td_api::updateChatLastMessage &update);
++    friend ChatId getChatId(const td::td_api::updateDeleteMessages &update);
+ };
+ 
+ DEFINE_ID_CLASS(BasicGroupId, int64_t)
+@@ -128,6 +129,7 @@ ChatId       getChatId(const td::td_api::messageOriginChannel &forwardOrigin);
+ ChatId       getChatId(const td::td_api::message &message);
+ ChatId       getChatId(const td::td_api::updateChatAction &update);
+ ChatId       getChatId(const td::td_api::updateChatLastMessage &update);
++ChatId       getChatId(const td::td_api::updateDeleteMessages &update);
+ 
+ BasicGroupId getBasicGroupId(const td::td_api::updateBasicGroupFullInfo &update);
+ BasicGroupId getBasicGroupId(const td::td_api::chatTypeBasicGroup &chatType);
+diff --git a/message-revision.cpp b/message-revision.cpp
+new file mode 100644
+index 0000000..0caaa7e
+--- /dev/null
++++ b/message-revision.cpp
+@@ -0,0 +1,6 @@
++#include "message-revision.h"
++
++size_t deletedForEveryone(bool isPermanent, bool fromCache, size_t count)
++{
++    return (isPermanent && !fromCache) ? count : 0;
++}
+diff --git a/message-revision.h b/message-revision.h
+new file mode 100644
+index 0000000..397e9e0
+--- /dev/null
++++ b/message-revision.h
+@@ -0,0 +1,11 @@
++#ifndef _MESSAGE_REVISION_H
++#define _MESSAGE_REVISION_H
++
++#include <stddef.h>
++
++// How many of the messages in an updateDeleteMessages to report as deleted
++// for everyone: the update also fires when messages only drop out of TDLib's
++// cache (fromCache) or become inaccessible (not isPermanent).
++size_t deletedForEveryone(bool isPermanent, bool fromCache, size_t count);
++
++#endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 6d888e5..5d4e8b7 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -7,6 +7,7 @@
+ #include "call.h"
+ #include "secret-chat.h"
+ #include "sticker.h"
++#include "message-revision.h"
+ #include "receiving.h"
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -197,6 +198,10 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+         break;
+     }
+ 
++    case td::td_api::updateDeleteMessages::ID:
++        showDeletedMessages(static_cast<const td::td_api::updateDeleteMessages &>(update));
++        break;
++
+     case td::td_api::updateOption::ID: {
+         const td::td_api::updateOption &option = static_cast<const td::td_api::updateOption &>(update);
+         updateOption(option, m_data);
+@@ -1046,6 +1051,20 @@ void PurpleTdClient::onIncomingMessage(td::td_api::object_ptr<td::td_api::messag
+     handleIncomingMessage(m_data, *chat, std::move(message), PendingMessageQueue::Append);
+ }
+ 
++void PurpleTdClient::showDeletedMessages(const td::td_api::updateDeleteMessages &update)
++{
++    size_t deleted = deletedForEveryone(update.is_permanent_, update.from_cache_,
++                                        update.message_ids_.size());
++    const td::td_api::chat *chat = m_data.getChat(getChatId(update));
++    if ((deleted == 0) || !chat)
++        return;
++
++    // TRANSLATOR: In-chat notification; {} is the number of messages (more than one)
++    std::string notice = formatMessage(P_("A message was deleted", "{} messages were deleted", deleted),
++                                       std::to_string(deleted));
++    showChatNotification(m_data, *chat, notice.c_str());
++}
++
+ void PurpleTdClient::updateChatLastMessage(td::td_api::updateChatLastMessage &lastMessage)
+ {
+     ChatId chatId = getChatId(lastMessage);
+diff --git a/td-client.h b/td-client.h
+index 3444be6..fb10451 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -97,6 +97,7 @@ private:
+ 
+     void       onIncomingMessage(td::td_api::object_ptr<td::td_api::message> message);
+     void       updateChatLastMessage(td::td_api::updateChatLastMessage &lastMessage);
++    void       showDeletedMessages(const td::td_api::updateDeleteMessages &update);
+ 
+     void       updateUserStatus(UserId userId, td::td_api::object_ptr<td::td_api::UserStatus> status);
+     void       updateUser(td::td_api::object_ptr<td::td_api::user> user);
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index dbb8a45..2cecc2f 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -81,6 +81,8 @@ add_custom_target(run-tests ${CMAKE_CURRENT_BINARY_DIR}/tests DEPENDS tests)
+ add_executable(unit-tests EXCLUDE_FROM_ALL
+     message-token-test.cpp
+     ../message-token.cpp
++    message-revision-test.cpp
++    ../message-revision.cpp
+ )
+ set_property(TARGET unit-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(unit-tests PRIVATE ${CMAKE_SOURCE_DIR})
+diff --git a/test/message-revision-test.cpp b/test/message-revision-test.cpp
+new file mode 100644
+index 0000000..0cf5e79
+--- /dev/null
++++ b/test/message-revision-test.cpp
+@@ -0,0 +1,17 @@
++#include "message-revision.h"
++#include <gtest/gtest.h>
++
++TEST(DeletedForEveryone, CountsMessagesDeletedByAUser)
++{
++    EXPECT_EQ(3u, deletedForEveryone(true, false, 3));
++}
++
++TEST(DeletedForEveryone, IgnoresMessagesDroppedFromTheCache)
++{
++    EXPECT_EQ(0u, deletedForEveryone(true, true, 3));
++}
++
++TEST(DeletedForEveryone, IgnoresMessagesThatOnlyBecameInaccessible)
++{
++    EXPECT_EQ(0u, deletedForEveryone(false, false, 3));
++}
+-- 
+2.56.1
+
