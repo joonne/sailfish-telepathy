@@ -37,9 +37,9 @@ TestCase {
         compare(result.groups.length, 0)
     }
 
-    function test_only_invitations_to_our_account_can_be_accepted() {
+    function test_invitations_to_our_account_or_number_can_be_accepted() {
         verify(Groups.canAccept(group("Choir", Groups.Invited)))
-        verify(!Groups.canAccept(group("Neighbours", Groups.InvitedByNumber)))
+        verify(Groups.canAccept(group("Neighbours", Groups.InvitedByNumber)))
         verify(!Groups.canAccept(group("Book club", Groups.Member)))
     }
 

@@ -99,17 +99,6 @@ AccountSettingsAgent {
                                       Groups.displayTitle(modelData, qsTr("Unnamed group")))
                         }
 
-                        Label {
-                            visible: !Groups.canAccept(modelData)
-                            x: Theme.horizontalPageMargin
-                            width: parent.width - 2 * Theme.horizontalPageMargin
-                            wrapMode: Text.Wrap
-                            font.pixelSize: Theme.fontSizeExtraSmall
-                            color: Theme.secondaryColor
-                            text: qsTr("Sent to your phone number, which this device cannot accept. "
-                                       + "Ask to be added again from your Signal chat.")
-                        }
-
                         ButtonLayout {
                             Button {
                                 visible: Groups.canAccept(modelData)
