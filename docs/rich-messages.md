@@ -1,6 +1,6 @@
 # Richer incoming messages: replies, reactions, edits, deletes, history
 
-**Status:** 9a done, the rest planned, 2026-12-01. **[V]** means verified in local source, **[A]** means an assumption to check.
+**Status:** 9a and 9b done, the rest planned, 2026-12-01. **[V]** means verified in local source, **[A]** means an assumption to check.
 
 ## The limit: Messages sends plain text only
 
@@ -26,7 +26,7 @@ The Messages composer has no reply, reaction or edit actions, and its QML is pro
 ## Increments (each tested on the device)
 
 1. **9a, Signal quotes** — done, checked on the device 2026-12-01. A reply shows "> Ada wrote:" and the quoted text on one line, then the reply; our own quoted messages say "You". Quoted media without text shows as "[image]" and the like (`backend/src/quote.rs`).
-2. **9b, Signal edits and deletes.** An edit replaces the text of the event with the original message's token. A delete for everyone erases the event, and Presage's copy. Disappearing-message timers keep counting from the original.
+2. **9b, Signal edits and deletes** — done, checked on the device 2026-12-01. An edit replaces the text of the event with the original message's token (`HistoryWriter::replaceText`); a delete for everyone erases it (`HistoryEraser`). Presage blanks its own copy of a deleted message and stores edits itself. Known glitch: after a delete, the Messages conversation list kept showing the deleted text until the conversation was opened. libcommhistory announces the group update and recomputes the last message, so the cause is unconfirmed; next step is a D-Bus monitor during a delete, and comparing with a delete made in Messages itself.
 3. **9c, Signal reactions.** A silent line naming the reactor, the emoji and the start of the message reacted to.
 4. **9d, Telegram reactions, edits and deletes.** A tdlib-purple patch for the updates, shown through Haze as silent lines. Check first which tdlib updates tdlib-purple 1.8.35 delivers.
 5. **9e, Telegram history import (optional).** Recent history for each chat on first login, stored without notifications and without duplicating what commhistory has. Decide after 9d.
