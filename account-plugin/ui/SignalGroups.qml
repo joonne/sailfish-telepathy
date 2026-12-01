@@ -3,7 +3,7 @@ import Nemo.DBus 2.0
 import "SignalGroups.js" as Groups
 
 // Client for the Signal account's groups, which telepathy-signal offers
-// while the account is connected (telepathy-signal/src/groupsadaptor.h).
+// while the account is connected (src/groupsadaptor.h in github.com/joonne/telepathy-signal).
 DBusInterface {
     id: root
 

@@ -3,6 +3,7 @@
 **Status:** proposed, 2026-11-26. Nothing is built yet.
 **Scope:** Signal text messaging in stock Messages, with Sailfish as the **primary and only** Signal device: it registers with a phone number and has no linked devices.
 **Read first:** [messages-integration.md](messages-integration.md), the protocol-independent contract a connection manager has to meet.
+**Code:** the connection manager lives in its own repository, [joonne/telepathy-signal](https://github.com/joonne/telepathy-signal) (split from this one on 2026-12-01 with its history).
 
 ## Decision
 
