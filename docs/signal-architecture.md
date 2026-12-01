@@ -96,9 +96,9 @@ Work top-down: start with the user-visible layer, test-first where possible, and
 2. **Registration helper,** following `login-helper/`. Store layout: `~/.local/share/telepathy-signal/<account>/store.db3`, directory mode 0700. Includes the Rust toolchain for the target (open question 2): build Presage for aarch64 against the 5.2.0.22 sysroot and register a real number. The user enters the number, captcha and code by hand, and none of them appear in output.
 3. **telepathy-signal:** receive a 1:1 message and show it in Messages, then send a reply. Contract checks as in messages-integration.md; verify in commhistory by IDs and counts only.
 4. **Contacts** — done: profile names, a contact list contactsd imports and merges by name. **`cdsi`** is parked: Presage's `cdsi` feature cross-builds BoringSSL for aarch64, but bindgen needs a host libclang, and the SDK tooling's clang 15 conflicts with the llvm 20 that Rust 1.95 needs. Pregenerated bindings are the likely way forward.
-5. **Groups (rooms)** — done: receiving, sending, receipts, titles, and invitations on the account page. Accepting an invitation is untested on the device.
+5. **Groups (rooms)** — done: receiving, sending, receipts, titles, and invitations on the account page. Accepting an invitation is untested on the device (see [device-checks.md](device-checks.md)).
 6. **Disappearing messages:**
-   - Done in code, not yet tested on the device:
+   - Done in code, not yet tested on the device (see [device-checks.md](device-checks.md)):
      - 6a: deleting a commhistory event by token (`HistoryEraser`).
      - 6b: a persistent expiry schedule, which also deletes Presage's copy.
      - 6c: receiving. The timer starts when the message is read; commhistoryd removes notifications only on read.
@@ -109,6 +109,7 @@ Work top-down: start with the user-visible layer, test-first where possible, and
    - Document backing up and restoring `~/.local/share/telepathy-signal/<number>/`. Losing it means a new identity, and without SVR nothing can be restored.
    - Make the account plugin say plainly when a number still has registration lock from another Signal app.
 8. **Media:** done; see [media.md](media.md). Messages shows IM messages as text only, so received media is saved where Gallery and Documents look, and sending goes through the Share menu.
+9. **Richer incoming messages:** planned; see [rich-messages.md](rich-messages.md). Quotes, edits, deletes and reactions from others, shown in Messages (which can't send them). Signal first, then Telegram.
 
 ## Sources checked (2026-11-26)
 

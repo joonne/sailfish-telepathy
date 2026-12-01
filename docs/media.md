@@ -50,7 +50,7 @@ Media lives where the phone's own apps look, and the message text tells about it
 - **Signal:** telepathy-signal downloads attachments through Presage, up to 100 MB each. A larger one is noted as "too large to download".
 - **Signal, disappearing chats:** media is never saved, since a saved copy would outlive the message. The note says "… not saved: disappearing message".
 - **Telegram:** Haze saves what tdlib-purple downloads: inline images from purple_imgstore, and files from its `file://` links (Haze patch 0013).
-- **Checked on the device:** Telegram photos land in Gallery. Receiving Signal media is not tried yet.
+- **Checked on the device:** Telegram photos land in Gallery. The rest is listed in [device-checks.md](device-checks.md).
 
 **Sending (M3), checked on the device for both services**
 - The package `sailfish-share-signal` adds a "Signal" and a "Telegram" entry to the Share menu (Gallery, Camera, Files) for each enabled account. The page `ChatShare.qml` lists the account's conversations from commhistory and takes an optional caption.
