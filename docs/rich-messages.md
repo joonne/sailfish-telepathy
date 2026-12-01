@@ -1,6 +1,6 @@
 # Richer incoming messages: replies, reactions, edits, deletes, history
 
-**Status:** planned, 2026-12-01. **[V]** means verified in local source, **[A]** means an assumption to check.
+**Status:** 9a done, the rest planned, 2026-12-01. **[V]** means verified in local source, **[A]** means an assumption to check.
 
 ## The limit: Messages sends plain text only
 
@@ -25,7 +25,7 @@ The Messages composer has no reply, reaction or edit actions, and its QML is pro
 
 ## Increments (each tested on the device)
 
-1. **9a, Signal quotes.** Show a quoted reply as Telegram does: the quote header, then the reply. Pure composition in `incoming.rs`.
+1. **9a, Signal quotes** — done, checked on the device 2026-12-01. A reply shows "> Ada wrote:" and the quoted text on one line, then the reply; our own quoted messages say "You". Quoted media without text shows as "[image]" and the like (`backend/src/quote.rs`).
 2. **9b, Signal edits and deletes.** An edit replaces the text of the event with the original message's token. A delete for everyone erases the event, and Presage's copy. Disappearing-message timers keep counting from the original.
 3. **9c, Signal reactions.** A silent line naming the reactor, the emoji and the start of the message reacted to.
 4. **9d, Telegram reactions, edits and deletes.** A tdlib-purple patch for the updates, shown through Haze as silent lines. Check first which tdlib updates tdlib-purple 1.8.35 delivers.
