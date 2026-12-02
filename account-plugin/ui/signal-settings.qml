@@ -1,6 +1,7 @@
 import QtQuick 2.0
 import Sailfish.Silica 1.0
 import Sailfish.Accounts 1.0
+import Nemo.DBus 2.0
 import com.jolla.settings.accounts 1.0
 import "SignalGroups.js" as Groups
 
@@ -116,12 +117,19 @@ AccountSettingsAgent {
                 Repeater {
                     model: groupsColumn.sections.groups
 
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: groupsColumn.width - 2 * Theme.horizontalPageMargin
-                        height: implicitHeight + Theme.paddingSmall
-                        truncationMode: TruncationMode.Fade
-                        text: Groups.displayTitle(modelData, qsTr("Unnamed group"))
+                    BackgroundItem {
+                        id: groupItem
+                        width: groupsColumn.width
+                        onClicked: messages.open(Groups.conversation(root.accountId, modelData))
+
+                        Label {
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * Theme.horizontalPageMargin
+                            anchors.verticalCenter: parent.verticalCenter
+                            truncationMode: TruncationMode.Fade
+                            color: groupItem.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            text: Groups.displayTitle(modelData, qsTr("Unnamed group"))
+                        }
                     }
                 }
 
@@ -140,6 +148,20 @@ AccountSettingsAgent {
 
     SignalGroups {
         id: groups
+    }
+
+    // Opens a conversation in Messages.
+    DBusInterface {
+        id: messages
+        service: "org.sailfishos.Messages"
+        path: "/"
+        iface: "org.sailfishos.Messages"
+
+        function open(conversation) {
+            typedCall("startConversation", [{ "type": "s", "value": conversation[0] },
+                                             { "type": "s", "value": conversation[1] },
+                                             { "type": "b", "value": true }])
+        }
     }
 
     Account {

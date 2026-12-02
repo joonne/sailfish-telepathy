@@ -22,6 +22,7 @@ Several need a friend to send something; marked *(friend)*.
 
 **Groups** (milestone 5)
 - [x] Accepting an invitation sent to our phone number moves the group to the account's groups (checked 2026-12-01).
+- [x] Tapping a group on the account page opens its conversation in Messages, and sending there works, also in a group joined moments ago (checked 2026-12-02).
 - [ ] *(friend)* Accepting an invitation from the account page makes the group's messages arrive.
 - [ ] *(friend)* Declining one removes it from the account page.
 

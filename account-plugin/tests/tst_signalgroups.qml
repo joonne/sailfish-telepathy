@@ -51,4 +51,11 @@ TestCase {
     function test_groups_path_follows_the_number() {
         compare(Groups.path("+358401234567"), "/io/github/sailfish_telepathy/Signal/358401234567")
     }
+
+    // Messages opens a group's conversation from the account's Telepathy
+    // path and the group's id.
+    function test_conversation_names_the_account_and_the_group() {
+        compare(Groups.conversation(21, group("Choir", Groups.Member)),
+                ["/org/freedesktop/Telepathy/Account/signal/signal/signal_21", "Choir-id"])
+    }
 }

@@ -35,6 +35,10 @@ DBusInterface {
 
     onPathChanged: if (path.length > 0) refresh()
 
+    // telepathy-signal restarts with the connection: ask again when it is back.
+    watchServiceStatus: true
+    onStatusChanged: if (status === DBusInterface.Available && path.length > 0) refresh()
+
     // D-Bus signal GroupsChanged(groups)
     function groupsChanged(groups) {
         root.available = true

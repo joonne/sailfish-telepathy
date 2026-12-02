@@ -10,6 +10,12 @@ function path(number) {
     return "/io/github/sailfish_telepathy/Signal/" + number.replace("+", "")
 }
 
+// The localUid and remoteUid with which Messages opens the group's
+// conversation: the account's Telepathy path and the group's id.
+function conversation(accountId, group) {
+    return ["/org/freedesktop/Telepathy/Account/signal/signal/signal_" + accountId, group.id]
+}
+
 function byTitle(a, b) {
     return a.title.toLowerCase().localeCompare(b.title.toLowerCase())
 }
