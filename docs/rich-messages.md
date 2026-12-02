@@ -1,6 +1,6 @@
 # Richer incoming messages: replies, reactions, edits, deletes, history
 
-**Status:** 9a and 9b done, 9c built (device check pending), 9d-1 done, the rest planned, 2026-12-02. **[V]** means verified in local source, **[A]** means an assumption to check.
+**Status:** 9a and 9b done, 9c built (device check pending), 9d-1 and 9d-2 done, the rest planned, 2026-12-02. **[V]** means verified in local source, **[A]** means an assumption to check.
 
 ## The limit: Messages sends plain text only
 
@@ -30,7 +30,7 @@ The Messages composer has no reply, reaction or edit actions, and its QML is pro
 3. **9c, Signal reactions.** A silent line naming the reactor, the emoji and the start of the message reacted to. Built in release 28; device check pending. A removed reaction leaves the line; a disappearing message is not quoted.
 4. **9d, Telegram reactions, edits and deletes.** tdlib-purple patches; Haze already shows tdlib-purple's notices as silent lines, so Haze needs no change. tdlib 1.8.35 sends `updateDeleteMessages` (chat, IDs, `is_permanent`, `from_cache`; not who or what), `updateMessageEdited` after `updateMessageContent`, and `updateMessageUnreadReactions` (reactions to **our** messages, the whole unread list each time). `updateMessageInteractionInfo` has only counts, and `updateMessageReaction` is for bots, so reactions to others' messages are not shown. **[V]** `td_api.tl`
    - **9d-1, deletes** — done, checked on the device 2026-12-02 (deleted in Telegram Desktop). One silent line per update: "A message was deleted" or "3 messages were deleted"; cache evictions are skipped. Patch 0003, tdlib-purple release 5. Open: whether expiring messages in chats with Telegram's auto-delete timer also add the line.
-   - **9d-2, edits.** On `updateMessageEdited`, fetch the message and add "Edited: <new text>".
+   - **9d-2, edits** — done, checked on the device 2026-12-02. On `updateMessageEdited` the message is fetched and a silent "Edited: <new text>" line is added (the caption for media). Patch 0004, tdlib-purple release 6. Polish for later: edit in place, as Signal does. Haze cannot write commhistory; check first whether commhistoryd honours Telepathy's `supersedes` header (the replaced message's token), which Haze could set.
    - **9d-3, reactions to our messages.** "Ada reacted 👍 to “start of the message…”", only the reactions new since the last update.
    - **9d-4, deleting our own message in Messages deletes it for everyone** (Telegram allows it for our own messages at any time). Only a single sent message deleted in Messages, never a whole conversation. commhistory announces a deletion by event ID after the event is gone, so the token must come with it: a libcommhistory patch adding the message token to the announcement, or a token cache. Signal could reuse it (its apps allow about a day).
 5. **9e, Telegram history import (optional).** Recent history for each chat on first login, stored without notifications and without duplicating what commhistory has. Decide after 9d.

@@ -1,0 +1,222 @@
+From a55397a853173e4962e773653ce9b456818ebd88 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 2 Dec 2026 07:52:31 +0200
+Subject: [PATCH] Show edited messages as a notice with the new text
+
+updateMessageEdited was ignored, so an edit never showed. The edited
+message is fetched and its new text, or new caption for media, is shown
+as a notice ("Edited: ...") in its chat.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt             |  1 +
+ message-edit.cpp           | 29 +++++++++++++++++++++++++++
+ message-edit.h             | 10 ++++++++++
+ td-client.cpp              | 27 +++++++++++++++++++++++++
+ td-client.h                |  1 +
+ test/CMakeLists.txt        | 10 ++++++++++
+ test/message-edit-test.cpp | 41 ++++++++++++++++++++++++++++++++++++++
+ 7 files changed, 119 insertions(+)
+ create mode 100644 message-edit.cpp
+ create mode 100644 message-edit.h
+ create mode 100644 test/message-edit-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7a2851a..09aaa70 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -70,6 +70,7 @@ add_library(telegram-tdlib SHARED
+     secret-chat.cpp
+     message-token.cpp
+     message-revision.cpp
++    message-edit.cpp
+     message-token-signal.cpp
+ )
+ 
+diff --git a/message-edit.cpp b/message-edit.cpp
+new file mode 100644
+index 0000000..ef0c8e6
+--- /dev/null
++++ b/message-edit.cpp
+@@ -0,0 +1,29 @@
++#include "message-edit.h"
++
++template <typename Content>
++static const td::td_api::formattedText *captionOf(const td::td_api::MessageContent &content)
++{
++    return static_cast<const Content &>(content).caption_.get();
++}
++
++const td::td_api::formattedText *editedText(const td::td_api::MessageContent &content)
++{
++    switch (content.get_id()) {
++    case td::td_api::messageText::ID:
++        return static_cast<const td::td_api::messageText &>(content).text_.get();
++    case td::td_api::messagePhoto::ID:
++        return captionOf<td::td_api::messagePhoto>(content);
++    case td::td_api::messageVideo::ID:
++        return captionOf<td::td_api::messageVideo>(content);
++    case td::td_api::messageDocument::ID:
++        return captionOf<td::td_api::messageDocument>(content);
++    case td::td_api::messageAudio::ID:
++        return captionOf<td::td_api::messageAudio>(content);
++    case td::td_api::messageAnimation::ID:
++        return captionOf<td::td_api::messageAnimation>(content);
++    case td::td_api::messageVoiceNote::ID:
++        return captionOf<td::td_api::messageVoiceNote>(content);
++    default:
++        return nullptr;
++    }
++}
+diff --git a/message-edit.h b/message-edit.h
+new file mode 100644
+index 0000000..3e810d3
+--- /dev/null
++++ b/message-edit.h
+@@ -0,0 +1,10 @@
++#ifndef _MESSAGE_EDIT_H
++#define _MESSAGE_EDIT_H
++
++#include <td/telegram/td_api.h>
++
++// The text an edit can change: a text message's text, or the caption of
++// media. Null for content without either.
++const td::td_api::formattedText *editedText(const td::td_api::MessageContent &content);
++
++#endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 5d4e8b7..b470284 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -8,6 +8,7 @@
+ #include "secret-chat.h"
+ #include "sticker.h"
+ #include "message-revision.h"
++#include "message-edit.h"
+ #include "receiving.h"
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -202,6 +203,10 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+         showDeletedMessages(static_cast<const td::td_api::updateDeleteMessages &>(update));
+         break;
+ 
++    case td::td_api::updateMessageEdited::ID:
++        showEditedMessage(static_cast<const td::td_api::updateMessageEdited &>(update));
++        break;
++
+     case td::td_api::updateOption::ID: {
+         const td::td_api::updateOption &option = static_cast<const td::td_api::updateOption &>(update);
+         updateOption(option, m_data);
+@@ -1065,6 +1070,28 @@ void PurpleTdClient::showDeletedMessages(const td::td_api::updateDeleteMessages
+     showChatNotification(m_data, *chat, notice.c_str());
+ }
+ 
++// The update names the message only: its new content comes with getMessage.
++void PurpleTdClient::showEditedMessage(const td::td_api::updateMessageEdited &update)
++{
++    auto request = td::td_api::make_object<td::td_api::getMessage>();
++    request->chat_id_    = update.chat_id_;
++    request->message_id_ = update.message_id_;
++    m_transceiver.sendQuery(std::move(request),
++        [this](uint64_t, td::td_api::object_ptr<td::td_api::Object> object) {
++            if (!object || (object->get_id() != td::td_api::message::ID))
++                return;
++            const auto &message = static_cast<const td::td_api::message &>(*object);
++            const td::td_api::chat *chat = m_data.getChat(getChatId(message));
++            const td::td_api::formattedText *text =
++                message.content_ ? editedText(*message.content_) : nullptr;
++            if (!chat || !text)
++                return;
++            // TRANSLATOR: In-chat notification; {} is the edited message's new text
++            std::string notice = formatMessage(_("Edited: {}"), getMessageText(*text));
++            showChatNotification(m_data, *chat, notice.c_str());
++        });
++}
++
+ void PurpleTdClient::updateChatLastMessage(td::td_api::updateChatLastMessage &lastMessage)
+ {
+     ChatId chatId = getChatId(lastMessage);
+diff --git a/td-client.h b/td-client.h
+index fb10451..3b9dfb6 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -98,6 +98,7 @@ private:
+     void       onIncomingMessage(td::td_api::object_ptr<td::td_api::message> message);
+     void       updateChatLastMessage(td::td_api::updateChatLastMessage &lastMessage);
+     void       showDeletedMessages(const td::td_api::updateDeleteMessages &update);
++    void       showEditedMessage(const td::td_api::updateMessageEdited &update);
+ 
+     void       updateUserStatus(UserId userId, td::td_api::object_ptr<td::td_api::UserStatus> status);
+     void       updateUser(td::td_api::object_ptr<td::td_api::user> user);
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 2cecc2f..06ad784 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -96,7 +96,17 @@ set_property(TARGET group-membership-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(group-membership-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(group-membership-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests group-membership-tests)
++# Pure helpers for edited messages, over TDLib API objects.
++add_executable(message-edit-tests EXCLUDE_FROM_ALL
++    message-edit-test.cpp
++    ../message-edit.cpp
++)
++set_property(TARGET message-edit-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(message-edit-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(message-edit-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests message-edit-tests)
+ 
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
+     DEPENDS unit-tests)
+diff --git a/test/message-edit-test.cpp b/test/message-edit-test.cpp
+new file mode 100644
+index 0000000..11ee02d
+--- /dev/null
++++ b/test/message-edit-test.cpp
+@@ -0,0 +1,41 @@
++#include "message-edit.h"
++#include <gtest/gtest.h>
++
++static td::td_api::object_ptr<td::td_api::formattedText> formatted(const char *text)
++{
++    auto result = td::td_api::make_object<td::td_api::formattedText>();
++    result->text_ = text;
++    return result;
++}
++
++TEST(EditedText, IsTheTextOfATextMessage)
++{
++    td::td_api::messageText content;
++    content.text_ = formatted("See you at seven");
++
++    const td::td_api::formattedText *text = editedText(content);
++
++    ASSERT_NE(nullptr, text);
++    EXPECT_EQ("See you at seven", text->text_);
++}
++
++// Editing media changes its caption.
++TEST(EditedText, IsTheCaptionOfMedia)
++{
++    td::td_api::messagePhoto photo;
++    photo.caption_ = formatted("Sunset");
++    td::td_api::messageDocument document;
++    document.caption_ = formatted("Minutes");
++
++    ASSERT_NE(nullptr, editedText(photo));
++    EXPECT_EQ("Sunset", editedText(photo)->text_);
++    ASSERT_NE(nullptr, editedText(document));
++    EXPECT_EQ("Minutes", editedText(document)->text_);
++}
++
++TEST(EditedText, IsNoneForContentWithoutText)
++{
++    td::td_api::messageSticker sticker;
++
++    EXPECT_EQ(nullptr, editedText(sticker));
++}
+-- 
+2.56.1
+
