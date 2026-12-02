@@ -1,0 +1,81 @@
+# Status and parity plan
+
+**Status:** 2026-12-02. Update this page when a feature lands or a device check passes.
+
+## Signal and Telegram side by side
+
+✔ works, checked on the phone · ◐ built, not checked on the phone · ✗ missing · — does not apply
+
+| Feature | Signal | Telegram |
+|---|---|---|
+| Account in Settings | ✔ registers as the main device | ✔ phone, code, 2FA |
+| 1:1 and group text | ✔ | ✔ |
+| Contacts in People | ✔ profile names | ✔ |
+| Contact avatars | ✗ | ◐ tdlib-purple sets buddy icons |
+| Start a chat with someone who has not written | ✗ no contact discovery | ✔ |
+| Group invitations | ✔ accept and decline, also to our number | — added directly |
+| Groups list on the account page, opening in Messages | ✔ | ✗ |
+| New group shows in Messages before its first message | ✔ | ✗ |
+| Delivery and read ticks on sent messages | ✔ | ✗ |
+| Read receipts we send | ✔ when read in Messages | ? libpurple's conversation focus, which Haze lacks |
+| Reading elsewhere clears the phone | — no other devices | ✗ |
+| Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
+| Sending files from the Share menu | ✔ | ✔ videos and audio go as documents |
+| Replies shown with the quote | ✔ | ✔ |
+| Edits | ✔ in place | ✔ as an "Edited: …" line |
+| Delete for everyone | ✔ removed | ✔ as a "message was deleted" line |
+| Reactions | ◐ | ◐ |
+| Disappearing messages | ◐ | ✗ Telegram's auto-delete timer is ignored |
+| Other devices (Desktop) | ✗ the phone is the only device | ✔ |
+| Older history | — impossible as the only device | ✗ only gaps are fetched |
+| Recovery | ✗ no PIN or registration lock; store backup undocumented | ✗ a revoked session stays connecting |
+| Calls | ✗ | ✗ see [calls.md](calls.md) |
+
+Signal is ahead on ticks, in-place edits and deletes, groups and disappearing messages. Telegram is ahead on starting chats, other devices and (probably) avatars.
+
+## Parity increments
+
+Each one is tested first (unit tests, then the phone) and presented before the next. The first check of each settles an assumption before any code.
+
+### Telegram catching up
+
+1. **P1, read receipts when read in Messages.**
+   - Check: when does tdlib-purple send `viewMessages` under Haze? It waits for libpurple's conversation focus (`sendConversationReadReceipts`), which Haze never gives, so receipts may go on arrival or never.
+   - Fix: send them when Messages acknowledges the messages (Telepathy `AcknowledgePendingMessages`), as telepathy-signal does: a Haze patch calling into tdlib-purple, through a plugin action or signal like the message-token one.
+2. **P2, read ticks on sent messages.**
+   - tdlib's `updateChatReadOutbox` gives the last message the peer read. tdlib-purple announces it; Haze sends a delivery report with status Read for our messages up to it, by message token, so Messages shows the checkmark.
+3. **P3, reading elsewhere clears the phone.**
+   - tdlib's `updateChatReadInbox` gives the last message read on another device.
+   - Check first how commhistory events get marked read from outside Messages: Haze cannot write commhistory. Options: a Haze patch using libcommhistory (as telepathy-signal's HistoryWriter), or a signal commhistoryd acts on.
+4. **P4, edits and deletes in place.**
+   - Check: does commhistoryd honour Telepathy's `supersedes` header (the replaced message's token)? If so, Haze sets it for edits.
+   - Deletes need the event removed by token: as P3, Haze writing commhistory, or a commhistoryd patch.
+   - The "Edited: …" and "deleted" lines remain the fallback.
+5. **P5, Telegram's auto-delete timer.** Messages in a chat with Telegram's timer go from the phone when Telegram deletes them. With P4's in-place deletes this needs no "deleted" line; check that the expiry arrives as `updateDeleteMessages`.
+6. **P6, groups before their first message, and a groups list.**
+   - The Telegram account page lists the account's groups (tdlib's chat list, through a small helper D-Bus call, as the Signal page uses telepathy-signal's Groups interface) and opens one in Messages.
+   - Each group gets its room conversation in commhistory first, so that Messages opens it as a group (see the Signal fix: a one-to-one chat with a group's ID is refused).
+
+### Signal catching up
+
+7. **P7, avatars.** Presage fetches profile and group avatars (`retrieve_profile_avatar_by_uuid`, `retrieve_group_avatar`); telepathy-signal offers them through Telepathy's Avatars interface, which contactsd shows in People.
+8. **P8, starting chats: contact discovery.**
+   - Presage's `cdsi` feature needs `libsignal-net` and BoringSSL; bindgen needs a host libclang that conflicts with the SDK tooling. Pregenerated bindings are the likely way through.
+   - Then a chat started from People with a phone number finds the Signal account.
+9. **P9, recovery basics.** Document backing up `~/.local/share/telepathy-signal/<number>/`; the account page says plainly when a number still has registration lock from another Signal app.
+
+### Telegram recovery
+
+10. **P10, re-login after a revoked session.** A Haze patch turns an unanswered login prompt during connect into an authentication failure, so Settings asks to sign in again ([telepathy-architecture.md](telepathy-architecture.md)).
+
+### Larger, after parity
+
+- Signal Desktop linking (Presage `link_secondary`); then sync messages for what is sent or read on Desktop.
+- 9d-4: deleting our own message in Messages deletes it for everyone ([rich-messages.md](rich-messages.md)).
+- Telegram history import (9e).
+- Calls: spike C0, then Telegram (C1) and Signal (C2) ([calls.md](calls.md)).
+- Upstream pull requests from the forks.
+
+## Order
+
+P1–P3 first: small and seen daily. Then P4 and P5 together, P6, P7, P8, P9 and P10. A device check round for the ◐ rows can go alongside.
