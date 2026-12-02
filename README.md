@@ -62,4 +62,4 @@ Add the account in Settings → Accounts → Telegram or Signal.
 
 ## Docs
 
-[docs/](docs/): architecture decisions, the Messages integration contract, media, rich messages, and the device checks still to do.
+[docs/](docs/): architecture decisions, the Messages integration contract, media, rich messages, the calls plan, and the device checks still to do.
