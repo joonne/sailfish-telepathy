@@ -3,7 +3,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.1
-Release:    9
+Release:    10
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
 # Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
@@ -26,6 +26,7 @@ Patch13:    0014-Send-files-from-the-Share-menu.patch
 Patch14:    0015-Keep-shared-documents-until-tdlib-has-sent-them.patch
 Patch15:    0016-Tell-the-protocol-when-the-user-read-a-conversation.patch
 Patch16:    0017-Show-when-the-peer-has-read-the-messages-we-sent.patch
+Patch17:    0018-Pass-on-chats-read-on-another-device.patch
 BuildRequires:  pkgconfig(purple) >= 2.10.12
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)

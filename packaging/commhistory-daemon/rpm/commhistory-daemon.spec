@@ -4,7 +4,7 @@ Name:       commhistory-daemon
 Summary:    Communications event history database daemon
 Version:    0.9.6
 # Above Jolla's 0.9.6-1.17.4.jolla so it replaces the installed build.
-Release:    1.17.4.2
+Release:    1.17.4.3
 License:    LGPLv2
 URL:        https://github.com/sailfishos/commhistory-daemon
 # Sailfish OS upstream, tag 0.9.6.
@@ -12,6 +12,7 @@ Source0:    https://github.com/sailfishos/commhistory-daemon/archive/%{commit}.t
 # Sailfish fork (~/code/projects/commhistory-daemon, branch sailfish).
 Patch0:     0001-Keep-room-messages-in-one-conversation.patch
 Patch1:     0002-Announce-when-the-user-read-an-instant-messaging-con.patch
+Patch2:     0003-Mark-a-chat-read-here-when-it-was-read-on-another-de.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5DBus)
 BuildRequires:  pkgconfig(Qt5Contacts)

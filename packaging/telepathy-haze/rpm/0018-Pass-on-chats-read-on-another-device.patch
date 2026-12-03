@@ -1,0 +1,78 @@
+From 936163f1179b200021cd7a96e4beddc4767c3dfe Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 08:33:02 +0200
+Subject: [PATCH] Pass on chats read on another device
+
+tdlib-purple's "chat-read" signal becomes ReadElsewhere(token) on the
+session bus (io.github.sailfish_telepathy.Haze.Read), which commhistoryd
+turns into read messages and removed notifications.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/read-service.c | 26 ++++++++++++++++++++++++--
+ src/read-service.h |  5 ++++-
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/src/read-service.c b/src/read-service.c
+index 676efe7..f8bc3b7 100644
+--- a/src/read-service.c
++++ b/src/read-service.c
+@@ -125,15 +125,37 @@ message_read (PurpleAccount *account, const char *who, const char *token,
+     haze_im_channel_report_read (channel, token);
+ }
+ 
++static GDBusConnection *bus = NULL;
++
++/* tdlib-purple: the chat was read up to the message with this token, here or
++ * on another device. commhistoryd marks it read in the history. */
++static void
++chat_read (PurpleAccount *account, const char *token, gpointer data)
++{
++  (void) account;
++  (void) data;
++  if (bus == NULL || token == NULL)
++    return;
++  g_dbus_connection_emit_signal (bus, NULL, "/io/github/sailfish_telepathy/Haze",
++      "io.github.sailfish_telepathy.Haze.Read", "ReadElsewhere",
++      g_variant_new ("(s)", token), NULL);
++}
++
+ void
+ haze_read_service_start (GDBusConnection *connection)
+ {
+   static int handle;
+ 
++  bus = g_object_ref (connection);
++
+   /* Protocols without the signal ignore the connection. */
+   for (GList *l = purple_plugins_get_protocols (); l != NULL; l = l->next)
+-    purple_signal_connect (l->data, "message-read", &handle,
+-        PURPLE_CALLBACK (message_read), NULL);
++    {
++      purple_signal_connect (l->data, "message-read", &handle,
++          PURPLE_CALLBACK (message_read), NULL);
++      purple_signal_connect (l->data, "chat-read", &handle,
++          PURPLE_CALLBACK (chat_read), NULL);
++    }
+ 
+   g_dbus_connection_signal_subscribe (connection, NULL, HISTORY_INTERFACE,
+       "ConversationRead", HISTORY_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+diff --git a/src/read-service.h b/src/read-service.h
+index 8073e10..693938c 100644
+--- a/src/read-service.h
++++ b/src/read-service.h
+@@ -19,7 +19,10 @@
+  *   (localUid, remoteUid, token) becomes the protocol plugin's "mark-read"
+  *   signal (tdlib-purple), so that the sender sees the chat read;
+  * - the plugin's "message-read" (account, who, token) for a message we sent
+- *   becomes a Read delivery report, so that Messages shows it read. */
++ *   becomes a Read delivery report, so that Messages shows it read;
++ * - the plugin's "chat-read" (account, token), also for chats read on another
++ *   device, becomes ReadElsewhere(token) on the bus, which commhistoryd
++ *   marks read. */
+ void haze_read_service_start (GDBusConnection *connection);
+ 
+ #endif
+-- 
+2.56.1
+

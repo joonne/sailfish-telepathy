@@ -18,7 +18,7 @@
 | New group shows in Messages before its first message | ✔ | ✗ |
 | Delivery and read ticks on sent messages | ✔ | ◐ read ticks in private chats (P2) |
 | Read receipts we send | ◐ when read in Messages (P1) | ◐ when read in Messages (P1); none on arrival |
-| Reading elsewhere clears the phone | — no other devices | ✗ |
+| Reading elsewhere clears the phone | — no other devices | ◐ (P3) |
 | Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
 | Sending files from the Share menu | ✔ | ✔ videos and audio go as documents |
 | Replies shown with the quote | ✔ | ✔ |
@@ -43,9 +43,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
    - Check: when does tdlib-purple send `viewMessages` under Haze? It waits for libpurple's conversation focus (`sendConversationReadReceipts`), which Haze never gives, so receipts may go on arrival or never.
    - Fix: send them when Messages acknowledges the messages (Telepathy `AcknowledgePendingMessages`), as telepathy-signal does: a Haze patch calling into tdlib-purple, through a plugin action or signal like the message-token one.
 2. **P2, read ticks on sent messages** — built 2026-12-03, device check pending. Haze gives each sent message its own token and tells tdlib-purple right before sending (`outgoing-token`); tdlib-purple follows it to the final message ID and, on `updateChatReadOutbox`, reports `message-read`; Haze sends a Read delivery report and commhistoryd marks the message read (patches 0017 and 0007). Private chats only; tokens are kept in memory, so messages sent before a Haze restart get no tick; Telegram reports no delivery to the phone, so there is no delivered tick.
-3. **P3, reading elsewhere clears the phone.**
-   - tdlib's `updateChatReadInbox` gives the last message read on another device.
-   - Check first how commhistory events get marked read from outside Messages: Haze cannot write commhistory. Options: a Haze patch using libcommhistory (as telepathy-signal's HistoryWriter), or a signal commhistoryd acts on.
+3. **P3, reading elsewhere clears the phone** — built 2026-12-03, device check pending. tdlib-purple reports `updateChatReadInbox` as `chat-read` (patch 0008), Haze announces `ReadElsewhere(token)` on the bus (patch 0018), and commhistoryd marks the received messages up to it read and removes the conversation's notifications (patch 0003). Haze now takes about 30 seconds to come back after a restart; cause not yet found.
 4. **P4, edits and deletes in place.**
    - Check: does commhistoryd honour Telepathy's `supersedes` header (the replaced message's token)? If so, Haze sets it for edits.
    - Deletes need the event removed by token: as P3, Haze writing commhistory, or a commhistoryd patch.

@@ -1,0 +1,205 @@
+From 3775ae8c5b349832ca73fb1b9feb3b717e56d523 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 08:30:34 +0200
+Subject: [PATCH] Mark a chat read here when it was read on another device
+
+telepathy-haze announces ReadElsewhere(token) when the user read a chat
+on another device up to that message. The unread received messages up
+to it are marked read, and the conversation's notifications go once
+nothing in it is left unread.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/notificationmanager.h                     |  6 ++-
+ src/readannouncement.cpp                      | 11 +++++
+ src/readannouncement.h                        |  4 ++
+ src/readannouncer.cpp                         | 47 +++++++++++++++++++
+ src/readannouncer.h                           |  7 ++-
+ .../ut_readannouncement.cpp                   | 15 ++++++
+ 6 files changed, 87 insertions(+), 3 deletions(-)
+
+diff --git a/src/notificationmanager.h b/src/notificationmanager.h
+index e1c5a99..2e281f1 100644
+--- a/src/notificationmanager.h
++++ b/src/notificationmanager.h
+@@ -66,6 +66,10 @@ class NotificationManager : public QObject
+     Q_OBJECT
+ 
+ public:
++    // Removes the notifications of the conversation with this recipient, as
++    // when the user read it, e.g. on another device.
++    void removeConversationNotifications(const CommHistory::Recipient &recipient,
++                                         CommHistory::Group::ChatType chatType);
+     typedef CommHistory::RecipientList RecipientList;
+ 
+     /*!
+@@ -148,8 +152,6 @@ private:
+     void resolveNotification(PersonalNotification *notification);
+     void addNotification(PersonalNotification *notification);
+ 
+-    void removeConversationNotifications(const CommHistory::Recipient &recipient,
+-                                         CommHistory::Group::ChatType chatType);
+ 
+     void syncNotifications();
+     int pendingEventCount();
+diff --git a/src/readannouncement.cpp b/src/readannouncement.cpp
+index 06b9b00..684a02f 100644
+--- a/src/readannouncement.cpp
++++ b/src/readannouncement.cpp
+@@ -33,4 +33,15 @@ QString latestReadToken(const QList<CommHistory::Event> &events)
+     return latest ? latest->messageToken() : QString();
+ }
+ 
++QList<int> readUpTo(const QList<CommHistory::Event> &events, const CommHistory::Event &lastRead)
++{
++    QList<int> ids;
++    for (const CommHistory::Event &event : events) {
++        if (event.direction() == CommHistory::Event::Inbound && !event.isRead()
++            && event.startTime() <= lastRead.startTime())
++            ids << event.id();
++    }
++    return ids;
++}
++
+ } // namespace RTComLogger
+diff --git a/src/readannouncement.h b/src/readannouncement.h
+index 45e716e..80949a6 100644
+--- a/src/readannouncement.h
++++ b/src/readannouncement.h
+@@ -27,6 +27,10 @@ bool announcesRead(const CommHistory::Group &group);
+ // which names the read state to the sender; empty when there is none.
+ QString latestReadToken(const QList<CommHistory::Event> &events);
+ 
++// The IDs of the unread received messages among the conversation's events
++// up to and including the one read on another device.
++QList<int> readUpTo(const QList<CommHistory::Event> &events, const CommHistory::Event &lastRead);
++
+ } // namespace RTComLogger
+ 
+ #endif
+diff --git a/src/readannouncer.cpp b/src/readannouncer.cpp
+index 0d2403f..51e5758 100644
+--- a/src/readannouncer.cpp
++++ b/src/readannouncer.cpp
+@@ -10,6 +10,10 @@
+ 
+ #include "readannouncer.h"
+ #include "readannouncement.h"
++#include "notificationmanager.h"
++
++#include <CommHistory/databaseio.h>
++#include <CommHistory/eventmodel.h>
+ 
+ #include <CommHistory/ConversationModel>
+ #include <CommHistory/updateslistener.h>
+@@ -26,6 +30,49 @@ ReadAnnouncer::ReadAnnouncer(QObject *parent)
+     auto *updates = new CommHistory::UpdatesListener(this);
+     connect(updates, &CommHistory::UpdatesListener::groupsUpdatedFull,
+             this, &ReadAnnouncer::onGroupsUpdatedFull);
++    QDBusConnection::sessionBus().connect(
++        QString(), QStringLiteral("/io/github/sailfish_telepathy/Haze"),
++        QStringLiteral("io.github.sailfish_telepathy.Haze.Read"), QStringLiteral("ReadElsewhere"),
++        this, SLOT(onReadElsewhere(QString)));
++}
++
++void ReadAnnouncer::onReadElsewhere(const QString &token)
++{
++    CommHistory::Event lastRead;
++    if (!CommHistory::DatabaseIO::instance()->getEventByMessageToken(token, lastRead)
++        || !lastRead.isValid() || lastRead.type() != CommHistory::Event::IMEvent)
++        return;
++    CommHistory::ConversationModel model;
++    model.setQueryMode(CommHistory::EventModel::SyncQuery);
++    model.setResolveContacts(CommHistory::EventModel::DoNotResolve);
++    model.setLimit(200);
++    if (!model.getEvents(lastRead.groupId()))
++        return;
++    QList<CommHistory::Event> events;
++    for (int row = 0; row < model.rowCount(); ++row)
++        events << model.event(row);
++    const QList<int> ids = readUpTo(events, lastRead);
++    if (ids.isEmpty())
++        return;
++
++    QList<CommHistory::Event> read;
++    bool unreadLeft = false;
++    for (CommHistory::Event event : events) {
++        if (ids.contains(event.id())) {
++            event.setIsRead(true);
++            read << event;
++        } else if (event.direction() == CommHistory::Event::Inbound && !event.isRead()) {
++            unreadLeft = true;
++        }
++    }
++    CommHistory::EventModel changes;
++    if (!changes.modifyEvents(read))
++        return;
++    CommHistory::Group group;
++    if (!unreadLeft && CommHistory::DatabaseIO::instance()->getGroup(lastRead.groupId(), group)
++        && !group.recipients().isEmpty())
++        NotificationManager::instance()->removeConversationNotifications(
++            group.recipients().value(0), group.chatType());
+ }
+ 
+ void ReadAnnouncer::onGroupsUpdatedFull(const QList<CommHistory::Group> &groups)
+diff --git a/src/readannouncer.h b/src/readannouncer.h
+index 7a14998..3345cfb 100644
+--- a/src/readannouncer.h
++++ b/src/readannouncer.h
+@@ -22,7 +22,9 @@ namespace RTComLogger {
+ // Tells instant messaging connection managers when the user has read a
+ // conversation, so that they can tell the sender: the D-Bus signal
+ // io.github.sailfish_telepathy.History.ConversationRead(localUid, remoteUid,
+-// token of the latest received message) on the session bus.
++// token of the latest received message) on the session bus. Also the other
++// way: a chat read on another device (telepathy-haze's ReadElsewhere) is
++// marked read here.
+ class ReadAnnouncer : public QObject
+ {
+     Q_OBJECT
+@@ -32,6 +34,9 @@ public:
+ 
+ private Q_SLOTS:
+     void onGroupsUpdatedFull(const QList<CommHistory::Group> &groups);
++    // telepathy-haze: the user read the chat on another device up to the
++    // message with this token.
++    void onReadElsewhere(const QString &token);
+ 
+ private:
+     // The token last announced, by conversation.
+diff --git a/tests/ut_readannouncement/ut_readannouncement.cpp b/tests/ut_readannouncement/ut_readannouncement.cpp
+index 471b2a0..8087439 100644
+--- a/tests/ut_readannouncement/ut_readannouncement.cpp
++++ b/tests/ut_readannouncement/ut_readannouncement.cpp
+@@ -15,6 +15,7 @@
+ using namespace CommHistory;
+ using RTComLogger::announcesRead;
+ using RTComLogger::latestReadToken;
++using RTComLogger::readUpTo;
+ 
+ namespace {
+ 
+@@ -74,6 +75,20 @@ private slots:
+         QCOMPARE(latestReadToken(QList<Event>()), QString());
+     }
+ 
++    // Read on another device up to a message: it and the unread received
++    // messages before it are read; later ones and our own stay as they are.
++    void readElsewhereMarksReceivedMessagesUpToIt()
++    {
++        QList<Event> events = QList<Event>()
++            << message(1, Event::Inbound, QStringLiteral("42:1"), 1000)
++            << message(2, Event::Inbound, QStringLiteral("42:2"), 2000)
++            << message(3, Event::Outbound, QStringLiteral("42:3"), 2500)
++            << message(4, Event::Inbound, QStringLiteral("42:4"), 3000);
++        events[0].setIsRead(true);
++
++        QCOMPARE(readUpTo(events, events.at(1)), QList<int>() << 2);
++    }
++
+     // SMS has its own read reports; MMS read reports are handled elsewhere.
+     void phoneNetworkConversationsAreNot()
+     {
+-- 
+2.56.1
+

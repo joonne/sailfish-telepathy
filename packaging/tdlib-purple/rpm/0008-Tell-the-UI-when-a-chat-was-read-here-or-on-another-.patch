@@ -1,0 +1,65 @@
+From 9ba456787dd5f43057d1abf90184f2538f152f68 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 08:33:02 +0200
+Subject: [PATCH] Tell the UI when a chat was read, here or on another device
+
+updateChatReadInbox was ignored, so a chat read on another device stayed
+unread in the UI. The "chat-read" signal gives the message-token of the
+last message read.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ td-client.cpp    | 11 +++++++++++
+ tdlib-purple.cpp |  7 +++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/td-client.cpp b/td-client.cpp
+index 64b6a5e..9c0369b 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -167,6 +167,17 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+         break;
+     }
+ 
++    case td::td_api::updateChatReadInbox::ID: {
++        // Read up to a message, here or on another device: the UI hears it as
++        // "chat-read" with that message's token
++        auto &readInbox = static_cast<const td::td_api::updateChatReadInbox &>(update);
++        std::string token = messageToken(readInbox.chat_id_, readInbox.last_read_inbox_message_id_);
++        if (!token.empty())
++            purple_signal_emit(purple_find_prpl(config::pluginId), "chat-read",
++                               m_data.purpleAccount, token.c_str());
++        break;
++    }
++
+     case td::td_api::updateChatReadOutbox::ID:
+         showReadOutbox(static_cast<const td::td_api::updateChatReadOutbox &>(update));
+         break;
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index f5d5c3c..fa76a52 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -930,6 +930,12 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_connect(plugin, "outgoing-token", plugin, PURPLE_CALLBACK(outgoingTokenCb), NULL);
++    // "chat-read": the chat was read up to the message with this token, here
++    // or on another device
++    //   void (PurpleAccount *account, const char *token)
++    purple_signal_register(plugin, "chat-read", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_register(plugin, "message-read", purple_marshal_VOID__POINTER_POINTER_POINTER, NULL, 3,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING),
+@@ -955,6 +961,7 @@ static gboolean tgprpl_unload (PurplePlugin *plugin)
+     purple_signal_unregister(plugin, "mark-read");
+     purple_signal_unregister(plugin, "outgoing-token");
+     purple_signal_unregister(plugin, "message-read");
++    purple_signal_unregister(plugin, "chat-read");
+     unregisterMessageTokenSignal(plugin);
+     return TRUE;
+ }
+-- 
+2.56.1
+
