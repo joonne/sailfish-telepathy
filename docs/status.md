@@ -14,8 +14,8 @@
 | Contact avatars | ✗ | ◐ tdlib-purple sets buddy icons |
 | Start a chat with someone who has not written | ✗ no contact discovery | ✔ |
 | Group invitations | ✔ accept and decline, also to our number | — added directly |
-| Groups list on the account page, opening in Messages | ✔ | ✗ |
-| New group shows in Messages before its first message | ✔ | ✗ |
+| Groups list on the account page, opening in Messages | ✔ | ✔ (P6) |
+| New group shows in Messages before its first message | ✔ | ✔ when opened from the account page (P6) |
 | Delivery and read ticks on sent messages | ✔ | ◐ read ticks in private chats (P2) |
 | Read receipts we send | ◐ when read in Messages (P1) | ◐ when read in Messages (P1); none on arrival |
 | Reading elsewhere clears the phone | — no other devices | ◐ (P3) |
@@ -46,9 +46,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 3. **P3, reading elsewhere clears the phone** — built 2026-12-03, device check pending. tdlib-purple reports `updateChatReadInbox` as `chat-read` (patch 0008), Haze announces `ReadElsewhere(token)` on the bus (patch 0018), and commhistoryd marks the received messages up to it read and removes the conversation's notifications (patch 0003). (A slow Haze restart seen then came from how it was restarted: a blocking `mc-tool reconnect`.)
 4. **P4, edits and deletes in place** — done, edits and deletes checked on the device 2026-12-03. Group messages now carry tdlib-purple's message token too (which P1 and P3 also need in groups). An edit becomes a silent message superseding the original, which commhistoryd edits in place keeping its time and read state; a delete for everyone becomes `MessageDeleted(token)`, which commhistoryd removes. Our own messages sent from the phone are named by Haze's token, kept for the session: after a Haze restart, edits of earlier ones arrive as a new message (shown as ours). Patches: tdlib-purple 0009–0011, Haze 0019–0020, commhistoryd 0004–0005.
 5. **P5, Telegram's auto-delete timer** — covered by P4, device check pending (Telegram's shortest auto-delete is a day). When a message's auto-delete period ends, tdlib deletes it with `updateDeleteMessages(is_permanent=true, from_cache=false)` (`MessagesManager::ttl_loop` → `delete_dialog_messages` → `send_update_delete_messages`) **[V]** tdlib 1.8.35 source, the same update as a delete for everyone, which P4 removes from the history. Open: whether messages that expire while Haze is not running are reported at the next start **[A]**.
-6. **P6, groups before their first message, and a groups list.**
-   - The Telegram account page lists the account's groups (tdlib's chat list, through a small helper D-Bus call, as the Signal page uses telepathy-signal's Groups interface) and opens one in Messages.
-   - Each group gets its room conversation in commhistory first, so that Messages opens it as a group (see the Signal fix: a one-to-one chat with a group's ID is refused).
+6. **P6, Telegram groups on the account page** — done, checked on the device 2026-12-03. Haze lists the account's group chats (`ListGroups`, patch 0021); tapping one asks commhistoryd for its room conversation (`EnsureRoom`, patch 0006), made as a room channel would make it, then Messages opens it as a group. Conversations are made only on tap, not for every group and channel at connect. Account plugin release 4.
 
 ### Signal catching up
 

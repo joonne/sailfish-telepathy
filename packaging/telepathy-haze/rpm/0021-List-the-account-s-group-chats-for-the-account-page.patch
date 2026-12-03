@@ -1,0 +1,219 @@
+From 2542e84c2b08ac9f9dff3be8a37d07a385923080 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 11:10:01 +0200
+Subject: [PATCH] List the account's group chats for the account page
+
+The Share service gets ListGroups(account) -> a(ss): each group chat in
+the buddy list as the room that names it to Haze and commhistory, with
+its title, sorted by title (pure helper, tested).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/share-request.c        | 46 ++++++++++++++++++++++++++++++++
+ src/share-request.h        | 13 +++++++++
+ src/share-service.c        | 54 +++++++++++++++++++++++++++++++++++++-
+ tests/test-share-request.c | 18 +++++++++++++
+ 4 files changed, 130 insertions(+), 1 deletion(-)
+
+diff --git a/src/share-request.c b/src/share-request.c
+index 7580db7..a85766d 100644
+--- a/src/share-request.c
++++ b/src/share-request.c
+@@ -170,3 +170,49 @@ haze_share_text (const gchar *caption, const GPtrArray *files)
+     }
+   return g_string_free (text, FALSE);
+ }
++
++HazeGroup *
++haze_group_new (const gchar *room, const gchar *title)
++{
++  HazeGroup *group = g_new0 (HazeGroup, 1);
++
++  group->room = g_strdup (room);
++  group->title = g_strdup (title != NULL ? title : "");
++  return group;
++}
++
++void
++haze_group_free (gpointer data)
++{
++  HazeGroup *group = data;
++
++  g_free (group->room);
++  g_free (group->title);
++  g_free (group);
++}
++
++static const gchar *
++group_label (const HazeGroup *group)
++{
++  return group->title[0] != '\0' ? group->title : group->room;
++}
++
++static gint
++compare_groups (gconstpointer a, gconstpointer b)
++{
++  const HazeGroup *first = *(HazeGroup * const *) a;
++  const HazeGroup *second = *(HazeGroup * const *) b;
++  gchar *one = g_utf8_casefold (group_label (first), -1);
++  gchar *other = g_utf8_casefold (group_label (second), -1);
++  gint order = g_utf8_collate (one, other);
++
++  g_free (one);
++  g_free (other);
++  return order;
++}
++
++void
++haze_groups_sort (GPtrArray *groups)
++{
++  g_ptr_array_sort (groups, compare_groups);
++}
+diff --git a/src/share-request.h b/src/share-request.h
+index d01ad5c..3bed385 100644
+--- a/src/share-request.h
++++ b/src/share-request.h
+@@ -46,4 +46,17 @@ gchar *haze_share_text (const gchar *caption, const GPtrArray *files);
+ 
+ G_END_DECLS
+ 
++/* A group chat of the account, as the account page lists it: the room, which
++ * names it to Haze and commhistory, and its title. */
++typedef struct {
++  gchar *room;
++  gchar *title;
++} HazeGroup;
++
++HazeGroup *haze_group_new (const gchar *room, const gchar *title);
++void haze_group_free (gpointer group);
++
++/* By title, ignoring case; an untitled group by its room. */
++void haze_groups_sort (GPtrArray *groups);
++
+ #endif
+diff --git a/src/share-service.c b/src/share-service.c
+index bedb44b..6209db7 100644
+--- a/src/share-service.c
++++ b/src/share-service.c
+@@ -32,6 +32,7 @@
+ #include <libpurple/conversation.h>
+ #include <libpurple/ft.h>
+ #include <libpurple/imgstore.h>
++#include <libpurple/prpl.h>
+ #include <libpurple/server.h>
+ 
+ #include <telepathy-glib/telepathy-glib.h>
+@@ -62,6 +63,10 @@ static const gchar share_xml[] =
+   "      <arg type='i' name='eventId' direction='in'/>"
+   "      <arg type='b' name='sent' direction='out'/>"
+   "    </method>"
++  "    <method name='ListGroups'>"
++  "      <arg type='s' name='account' direction='in'/>"
++  "      <arg type='a(ss)' name='groups' direction='out'/>"
++  "    </method>"
+   "  </interface>"
+   "</node>";
+ 
+@@ -357,6 +362,48 @@ out:
+   return shared;
+ }
+ 
++/* The account's group chats, which the prpl keeps in the buddy list: each
++ * room as Haze and commhistory name it, and its title, sorted by title. */
++static GVariant *
++list_groups (const gchar *account_name)
++{
++  PurpleAccount *account = find_account (account_name);
++  GPtrArray *groups = g_ptr_array_new_with_free_func (haze_group_free);
++  GVariantBuilder builder;
++
++  if (account != NULL)
++    {
++      PurplePlugin *prpl = purple_find_prpl (purple_account_get_protocol_id (account));
++      PurplePluginProtocolInfo *info = prpl != NULL ? PURPLE_PLUGIN_PROTOCOL_INFO (prpl) : NULL;
++
++      for (PurpleBlistNode *node = purple_blist_get_root (); node != NULL;
++           node = purple_blist_node_next (node, FALSE))
++        {
++          PurpleChat *chat = (PurpleChat *) node;
++          gchar *room;
++
++          if (!PURPLE_BLIST_NODE_IS_CHAT (node) || purple_chat_get_account (chat) != account
++              || info == NULL || info->get_chat_name == NULL)
++            continue;
++          room = info->get_chat_name (purple_chat_get_components (chat));
++          if (room != NULL)
++            g_ptr_array_add (groups, haze_group_new (room, purple_chat_get_name (chat)));
++          g_free (room);
++        }
++    }
++  haze_groups_sort (groups);
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE ("a(ss)"));
++  for (guint i = 0; i < groups->len; i++)
++    {
++      const HazeGroup *group = groups->pdata[i];
++
++      g_variant_builder_add (&builder, "(ss)", group->room, group->title);
++    }
++  g_ptr_array_unref (groups);
++  return g_variant_new ("(a(ss))", &builder);
++}
++
+ static void
+ method_call (GDBusConnection *connection, const gchar *sender, const gchar *path,
+     const gchar *interface, const gchar *method, GVariant *parameters,
+@@ -375,8 +422,13 @@ method_call (GDBusConnection *connection, const gchar *sender, const gchar *path
+   (void) sender;
+   (void) path;
+   (void) interface;
+-  (void) method;
+   (void) data;
++  if (g_strcmp0 (method, "ListGroups") == 0)
++    {
++      g_variant_get (parameters, "(&s)", &account);
++      g_dbus_method_invocation_return_value (invocation, list_groups (account));
++      return;
++    }
+   g_variant_get (parameters, "(&s&s@a{sv}&si)", &account, &chat, &configuration, &caption,
+       &event_id);
+   sent = share_files (account, chat, configuration, caption, event_id, fds);
+diff --git a/tests/test-share-request.c b/tests/test-share-request.c
+index 2e22ef3..656a08f 100644
+--- a/tests/test-share-request.c
++++ b/tests/test-share-request.c
+@@ -153,6 +153,23 @@ test_the_history_tells_the_caption_and_each_file (void)
+   g_variant_unref (shared);
+ }
+ 
++/* The account page lists the groups by title, as Signal's does. */
++static void
++test_groups_are_sorted_by_title (void)
++{
++  GPtrArray *groups = g_ptr_array_new_with_free_func (haze_group_free);
++
++  g_ptr_array_add (groups, haze_group_new ("chat3", "neighbours"));
++  g_ptr_array_add (groups, haze_group_new ("chat1", "Book club"));
++  g_ptr_array_add (groups, haze_group_new ("chat2", ""));
++  haze_groups_sort (groups);
++
++  g_assert_cmpstr (((HazeGroup *) groups->pdata[0])->room, ==, "chat1");
++  g_assert_cmpstr (((HazeGroup *) groups->pdata[1])->room, ==, "chat2");
++  g_assert_cmpstr (((HazeGroup *) groups->pdata[2])->room, ==, "chat3");
++  g_ptr_array_unref (groups);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -167,6 +184,7 @@ main (int argc, char **argv)
+   g_test_add_func ("/share-request/caption-alone", test_a_caption_alone_is_a_text_message);
+   g_test_add_func ("/share-request/nothing", test_nothing_to_say_is_no_message);
+   g_test_add_func ("/share-request/text", test_the_history_tells_the_caption_and_each_file);
++  g_test_add_func ("/share-request/groups-sorted", test_groups_are_sorted_by_title);
+ 
+   return g_test_run ();
+ }
+-- 
+2.56.1
+

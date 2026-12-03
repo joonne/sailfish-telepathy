@@ -1,0 +1,242 @@
+From 8f2fbf309009f3a1346e668a72bc2f9b4cbaafd8 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 11:12:56 +0200
+Subject: [PATCH] Let account pages open a room before anyone wrote there
+
+io.github.sailfish_telepathy.History.EnsureRoom(localUid, room, title)
+on /io/github/sailfish_telepathy/History returns the room's
+conversation, made as a room channel would make it if the history has
+none, so that Messages opens the room as a group.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/groupmatch.cpp                    | 11 ++++++
+ src/groupmatch.h                      |  5 +++
+ src/historyservice.cpp                | 49 +++++++++++++++++++++++++++
+ src/historyservice.h                  | 38 +++++++++++++++++++++
+ src/main.cpp                          |  3 ++
+ src/src.pro                           |  2 ++
+ tests/ut_groupmatch/ut_groupmatch.cpp | 16 +++++++++
+ 7 files changed, 124 insertions(+)
+ create mode 100644 src/historyservice.cpp
+ create mode 100644 src/historyservice.h
+
+diff --git a/src/groupmatch.cpp b/src/groupmatch.cpp
+index cdca80e..9c0a987 100644
+--- a/src/groupmatch.cpp
++++ b/src/groupmatch.cpp
+@@ -37,4 +37,15 @@ int findChannelGroup(const QList<CommHistory::Group> &groups,
+     return -1;
+ }
+ 
++CommHistory::Group roomConversation(const QString &localUid, const QString &room,
++                                    const QString &title)
++{
++    CommHistory::Group group;
++    group.setLocalUid(localUid);
++    group.setRecipients(CommHistory::Recipient(localUid, room));
++    group.setChatType(CommHistory::Group::ChatTypeRoom);
++    group.setChatName(title);
++    return group;
++}
++
+ } // namespace RTComLogger
+diff --git a/src/groupmatch.h b/src/groupmatch.h
+index 225f146..35397fc 100644
+--- a/src/groupmatch.h
++++ b/src/groupmatch.h
+@@ -32,6 +32,11 @@ int findChannelGroup(const QList<CommHistory::Group> &groups,
+                      const CommHistory::Recipient &target,
+                      bool room);
+ 
++// The conversation of a room before anyone wrote there, as a room channel
++// would make it, so that the channel finds it (findChannelGroup) later.
++CommHistory::Group roomConversation(const QString &localUid, const QString &room,
++                                    const QString &title);
++
+ } // namespace RTComLogger
+ 
+ #endif
+diff --git a/src/historyservice.cpp b/src/historyservice.cpp
+new file mode 100644
+index 0000000..badef59
+--- /dev/null
++++ b/src/historyservice.cpp
+@@ -0,0 +1,49 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "historyservice.h"
++#include "groupmatch.h"
++
++#include <CommHistory/databaseio.h>
++#include <CommHistory/groupmodel.h>
++#include <CommHistory/recipient.h>
++
++#include <QDBusConnection>
++
++namespace RTComLogger {
++
++HistoryService::HistoryService(QObject *parent)
++    : QObject(parent)
++{
++    QDBusConnection::sessionBus().registerObject(
++        QStringLiteral("/io/github/sailfish_telepathy/History"), this,
++        QDBusConnection::ExportAllSlots);
++}
++
++int HistoryService::EnsureRoom(const QString &localUid, const QString &room, const QString &title)
++{
++    const QString accounts = QStringLiteral("/org/freedesktop/Telepathy/Account/");
++    if (!localUid.startsWith(accounts) || localUid.startsWith(accounts + QStringLiteral("ring/"))
++        || room.isEmpty())
++        return -1;
++
++    QList<CommHistory::Group> groups;
++    if (!CommHistory::DatabaseIO::instance()->getGroups(localUid, room, groups))
++        return -1;
++    const int known = findChannelGroup(groups, CommHistory::Recipient(localUid, room), true);
++    if (known >= 0)
++        return groups.at(known).id();
++
++    CommHistory::GroupModel model;
++    CommHistory::Group conversation = roomConversation(localUid, room, title);
++    return model.addGroup(conversation) ? conversation.id() : -1;
++}
++
++} // namespace RTComLogger
+diff --git a/src/historyservice.h b/src/historyservice.h
+new file mode 100644
+index 0000000..097abd3
+--- /dev/null
++++ b/src/historyservice.h
+@@ -0,0 +1,38 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef HISTORYSERVICE_H
++#define HISTORYSERVICE_H
++
++#include <QObject>
++#include <QString>
++
++namespace RTComLogger {
++
++// io.github.sailfish_telepathy.History on /io/github/sailfish_telepathy/History:
++// what the instant messaging account pages need from the history.
++class HistoryService : public QObject
++{
++    Q_OBJECT
++    Q_CLASSINFO("D-Bus Interface", "io.github.sailfish_telepathy.History")
++
++public:
++    explicit HistoryService(QObject *parent = nullptr);
++
++public Q_SLOTS:
++    // The ID of the room's conversation, made first if the history has none,
++    // so that Messages opens the room as a group before anyone wrote there;
++    // -1 for an account that is not an instant messaging one.
++    int EnsureRoom(const QString &localUid, const QString &room, const QString &title);
++};
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/main.cpp b/src/main.cpp
+index 90dd43f..94920ca 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -43,6 +43,7 @@
+ #include "mmshandler_adaptor.h"
+ #include "smartmessaging.h"
+ #include "readannouncer.h"
++#include "historyservice.h"
+ #include "debug.h"
+ 
+ Q_LOGGING_CATEGORY(lcCommhistoryd, "commhistoryd", QtWarningMsg)
+@@ -156,6 +157,8 @@ Q_DECL_EXPORT int main(int argc, char **argv)
+     new MmsHandlerAdaptor(new MmsHandler(&app));
+     // Connection managers send read receipts when the user read a chat.
+     new RTComLogger::ReadAnnouncer(&app);
++    // Account pages open groups before anyone wrote there.
++    new RTComLogger::HistoryService(&app);
+     new SmartMessaging(&app);
+     new FsCleanup(&app);
+ 
+diff --git a/src/src.pro b/src/src.pro
+index 98cb2e4..7896819 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -56,6 +56,7 @@ HEADERS += logger.h \
+            readannouncement.h \
+            readannouncer.h \
+            supersede.h \
++           historyservice.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+            serialisable.h \
+@@ -84,6 +85,7 @@ SOURCES += main.cpp \
+            readannouncement.cpp \
+            readannouncer.cpp \
+            supersede.cpp \
++           historyservice.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+            serialisable.cpp \
+diff --git a/tests/ut_groupmatch/ut_groupmatch.cpp b/tests/ut_groupmatch/ut_groupmatch.cpp
+index 3bb2e18..2b2e8cb 100644
+--- a/tests/ut_groupmatch/ut_groupmatch.cpp
++++ b/tests/ut_groupmatch/ut_groupmatch.cpp
+@@ -22,6 +22,7 @@
+ 
+ using namespace CommHistory;
+ using RTComLogger::findChannelGroup;
++using RTComLogger::roomConversation;
+ 
+ namespace {
+ 
+@@ -46,6 +47,7 @@ class Ut_GroupMatch : public QObject
+ private slots:
+     void roomGroupWithSendersMatchesRoom();
+     void privateChannelSkipsRoomsOfTheSender();
++    void roomConversationIsMadeAsForARoomChannel();
+ };
+ 
+ void Ut_GroupMatch::roomGroupWithSendersMatchesRoom()
+@@ -69,5 +71,19 @@ void Ut_GroupMatch::privateChannelSkipsRoomsOfTheSender()
+     QCOMPARE(findChannelGroup(groups, Recipient(Account, "id1"), false), 1);
+ }
+ 
++// The account page opens a group before anyone wrote there: its conversation
++// is made as a room channel's, so that the room channel finds it later.
++void Ut_GroupMatch::roomConversationIsMadeAsForARoomChannel()
++{
++    Group room = roomConversation(Account, "chat5", "Choir");
++
++    QCOMPARE(room.localUid(), Account);
++    QCOMPARE(room.recipients().value(0).remoteUid(), QString("chat5"));
++    QCOMPARE(room.chatType(), Group::ChatTypeRoom);
++    QCOMPARE(room.chatName(), QString("Choir"));
++    room.setId(7); // as stored
++    QCOMPARE(findChannelGroup(QList<Group>() << room, Recipient(Account, "chat5"), true), 0);
++}
++
+ QTEST_GUILESS_MAIN(Ut_GroupMatch)
+ #include "ut_groupmatch.moc"
+-- 
+2.56.1
+
