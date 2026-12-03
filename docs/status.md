@@ -17,7 +17,7 @@
 | Groups list on the account page, opening in Messages | ✔ | ✗ |
 | New group shows in Messages before its first message | ✔ | ✗ |
 | Delivery and read ticks on sent messages | ✔ | ✗ |
-| Read receipts we send | ✔ when read in Messages | ? libpurple's conversation focus, which Haze lacks |
+| Read receipts we send | ◐ when read in Messages (P1) | ◐ when read in Messages (P1); none on arrival |
 | Reading elsewhere clears the phone | — no other devices | ✗ |
 | Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
 | Sending files from the Share menu | ✔ | ✔ videos and audio go as documents |
@@ -39,7 +39,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 
 ### Telegram catching up
 
-1. **P1, read receipts when read in Messages.**
+1. **P1, read receipts when read in Messages** — built 2026-12-02, device check pending. Signal never sent read receipts (only delivery); telepathy-signal now sends them once commhistory has the message read. Telegram: commhistoryd announces `ConversationRead` (patch 0002), Haze passes it to tdlib-purple's new `mark-read` signal (patches 0016 and 0006), and focus-based receipts are off under Haze.
    - Check: when does tdlib-purple send `viewMessages` under Haze? It waits for libpurple's conversation focus (`sendConversationReadReceipts`), which Haze never gives, so receipts may go on arrival or never.
    - Fix: send them when Messages acknowledges the messages (Telepathy `AcknowledgePendingMessages`), as telepathy-signal does: a Haze patch calling into tdlib-purple, through a plugin action or signal like the message-token one.
 2. **P2, read ticks on sent messages.**

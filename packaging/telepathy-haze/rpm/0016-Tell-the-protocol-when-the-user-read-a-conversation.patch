@@ -1,0 +1,249 @@
+From b6758e4635fa46625d87b7e626689eedea2af60b Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 2 Dec 2026 11:26:43 +0200
+Subject: [PATCH] Tell the protocol when the user read a conversation
+
+Messages marks conversations read in the history; commhistoryd now
+announces it (ConversationRead with the latest received message's
+token). Haze finds the account's connection through Mission Control and
+emits the protocol plugin's "mark-read" signal, which tdlib-purple turns
+into read receipts. Haze also names itself to libpurple as
+"telepathy-haze", which turns off tdlib-purple's focus-based receipts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am     |   2 +
+ src/main.c          |  18 ++++++-
+ src/read-service.c  | 116 ++++++++++++++++++++++++++++++++++++++++++++
+ src/read-service.h  |  23 +++++++++
+ src/share-service.c |   2 +
+ 5 files changed, 160 insertions(+), 1 deletion(-)
+ create mode 100644 src/read-service.c
+ create mode 100644 src/read-service.h
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 622d94f..1cbbf72 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -59,6 +59,8 @@ telepathy_haze_SOURCES = main.c \
+                          received-media.h \
+                          share-service.c \
+                          share-service.h \
++                         read-service.c \
++                         read-service.h \
+                          request.c \
+                          request.h \
+                          $(haze_media_sources)
+diff --git a/src/main.c b/src/main.c
+index d1b31d5..b8fa046 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -150,17 +150,33 @@ haze_ui_init (void)
+     purple_privacy_set_ui_ops (haze_get_privacy_ui_ops ());
+ }
+ 
++/* Plugins tell UIs apart by name; tdlib-purple leaves read receipts to
++ * telepathy-haze's "mark-read" (see read-service.c). */
++static GHashTable *
++haze_get_ui_info (void)
++{
++    static GHashTable *info = NULL;
++
++    if (info == NULL)
++      {
++        info = g_hash_table_new (g_str_hash, g_str_equal);
++        g_hash_table_insert (info, "name", "telepathy-haze");
++        g_hash_table_insert (info, "version", PACKAGE_VERSION);
++      }
++    return info;
++}
++
+ static PurpleCoreUiOps haze_core_uiops = 
+ {
+     NULL,
+     haze_debug_init,
+     haze_ui_init,
+     NULL,
++    haze_get_ui_info,
+ 
+     /* padding */
+     NULL,
+     NULL,
+-    NULL,
+     NULL
+ };
+ 
+diff --git a/src/read-service.c b/src/read-service.c
+new file mode 100644
+index 0000000..c1fa8d2
+--- /dev/null
++++ b/src/read-service.c
+@@ -0,0 +1,116 @@
++/*
++ * read-service.c — tell the protocol when the user read a conversation
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "config.h"
++
++#include "read-service.h"
++
++#include <libpurple/account.h>
++#include <libpurple/plugin.h>
++#include <libpurple/prpl.h>
++#include <libpurple/signals.h>
++
++#include <telepathy-glib/telepathy-glib.h>
++
++#include "connection.h"
++#include "debug.h"
++
++#define HISTORY_PATH "/io/github/sailfish_telepathy/History"
++#define HISTORY_INTERFACE "io.github.sailfish_telepathy.History"
++#define ACCOUNT_MANAGER "org.freedesktop.Telepathy.AccountManager"
++#define ACCOUNT_INTERFACE "org.freedesktop.Telepathy.Account"
++
++/* The account whose Haze connection has this object path. */
++static PurpleAccount *
++account_with_connection (const gchar *connection_path)
++{
++  for (GList *l = purple_accounts_get_all (); l != NULL; l = l->next)
++    {
++      PurpleAccount *account = l->data;
++      HazeConnection *conn = ACCOUNT_GET_HAZE_CONNECTION (account);
++
++      if (conn != NULL && purple_account_is_connected (account)
++          && g_strcmp0 (tp_base_connection_get_object_path (
++              TP_BASE_CONNECTION (conn)), connection_path) == 0)
++        return account;
++    }
++  return NULL;
++}
++
++static void
++connection_found (GObject *source, GAsyncResult *result, gpointer data)
++{
++  gchar *token = data;
++  GVariant *reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source),
++      result, NULL);
++
++  if (reply != NULL)
++    {
++      GVariant *value = NULL;
++      PurpleAccount *account;
++
++      g_variant_get (reply, "(v)", &value);
++      account = g_variant_is_of_type (value, G_VARIANT_TYPE_OBJECT_PATH)
++          ? account_with_connection (g_variant_get_string (value, NULL))
++          : NULL;
++      if (account != NULL)
++        {
++          PurplePlugin *prpl = purple_find_prpl (
++              purple_account_get_protocol_id (account));
++
++          DEBUG ("conversation read on %s", purple_account_get_protocol_id (account));
++          if (prpl != NULL)
++            purple_signal_emit (prpl, "mark-read", account, token);
++        }
++      g_variant_unref (value);
++      g_variant_unref (reply);
++    }
++  g_free (token);
++}
++
++/* The announcement names the account by its Mission Control path; Mission
++ * Control knows which connection that account has. */
++static void
++conversation_read (GDBusConnection *connection, const gchar *sender,
++    const gchar *path, const gchar *interface, const gchar *signal,
++    GVariant *parameters, gpointer data)
++{
++  const gchar *account_path = NULL;
++  const gchar *remote_uid = NULL;
++  const gchar *token = NULL;
++
++  (void) sender;
++  (void) path;
++  (void) interface;
++  (void) signal;
++  (void) data;
++  if (!g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sss)")))
++    return;
++  g_variant_get (parameters, "(&s&s&s)", &account_path, &remote_uid, &token);
++  (void) remote_uid;
++  if (!g_str_has_prefix (account_path, TP_ACCOUNT_OBJECT_PATH_BASE "haze/")
++      || !g_variant_is_object_path (account_path))
++    return;
++
++  g_dbus_connection_call (connection, ACCOUNT_MANAGER, account_path,
++      "org.freedesktop.DBus.Properties", "Get",
++      g_variant_new ("(ss)", ACCOUNT_INTERFACE, "Connection"),
++      G_VARIANT_TYPE ("(v)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL,
++      connection_found, g_strdup (token));
++}
++
++void
++haze_read_service_start (GDBusConnection *connection)
++{
++  g_dbus_connection_signal_subscribe (connection, NULL, HISTORY_INTERFACE,
++      "ConversationRead", HISTORY_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
++      conversation_read, NULL, NULL);
++}
+diff --git a/src/read-service.h b/src/read-service.h
+new file mode 100644
+index 0000000..fa7e98f
+--- /dev/null
++++ b/src/read-service.h
+@@ -0,0 +1,23 @@
++/*
++ * read-service.h — tell the protocol when the user read a conversation
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#ifndef __HAZE_READ_SERVICE_H__
++#define __HAZE_READ_SERVICE_H__
++
++#include <gio/gio.h>
++
++/* Listens on the bus for commhistoryd's
++ * io.github.sailfish_telepathy.History.ConversationRead(localUid, remoteUid,
++ * token) and emits the protocol plugin's "mark-read" signal (tdlib-purple)
++ * for the account, so that the sender sees the chat read. */
++void haze_read_service_start (GDBusConnection *connection);
++
++#endif
+diff --git a/src/share-service.c b/src/share-service.c
+index 95d29b7..bedb44b 100644
+--- a/src/share-service.c
++++ b/src/share-service.c
+@@ -17,6 +17,7 @@
+ #include "config.h"
+ 
+ #include "share-service.h"
++#include "read-service.h"
+ 
+ #include <string.h>
+ #include <unistd.h>
+@@ -396,6 +397,7 @@ bus_acquired (GDBusConnection *connection, const gchar *name, gpointer data)
+   g_dbus_connection_register_object (connection, SHARE_PATH, info->interfaces[0],
+       &share_vtable, NULL, NULL, NULL);
+   g_dbus_node_info_unref (info);
++  haze_read_service_start (connection);
+ }
+ 
+ /* How long an uploaded document's copy stays: tdlib-purple ends the
+-- 
+2.56.1
+

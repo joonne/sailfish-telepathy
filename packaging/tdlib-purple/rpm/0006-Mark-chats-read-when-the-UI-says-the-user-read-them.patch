@@ -1,0 +1,202 @@
+From abbbc242083d8f0be4c7b363228eb46ba071b104 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 2 Dec 2026 11:21:58 +0200
+Subject: [PATCH] Mark chats read when the UI says the user read them
+
+Under telepathy-haze a conversation never has focus, so read receipts
+went out on arrival in groups and never in private chats. A "mark-read"
+signal on the plugin handle takes the message-token of the latest
+message the user read and marks the chat read up to it; under
+telepathy-haze the focus-based receipts are off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ message-token.cpp           | 24 ++++++++++++++++++++++++
+ message-token.h             |  4 ++++
+ purple-info.cpp             |  4 ++++
+ td-client.cpp               | 14 ++++++++++++++
+ td-client.h                 |  2 ++
+ tdlib-purple.cpp            | 17 +++++++++++++++++
+ test/message-token-test.cpp | 20 ++++++++++++++++++++
+ 7 files changed, 85 insertions(+)
+
+diff --git a/message-token.cpp b/message-token.cpp
+index 92eb492..5ef4beb 100644
+--- a/message-token.cpp
++++ b/message-token.cpp
+@@ -1,5 +1,8 @@
+ #include "message-token.h"
+ 
++#include <cerrno>
++#include <cstdlib>
++
+ std::string messageToken(int64_t chatId, int64_t messageId)
+ {
+     if (messageId == 0)
+@@ -14,3 +17,24 @@ std::string noticeToken(int64_t chatId, int64_t messageId)
+         return token;
+     return token + ":notice";
+ }
++
++static bool parseId(const std::string &text, int64_t &id)
++{
++    if (text.empty())
++        return false;
++    char *end = nullptr;
++    errno     = 0;
++    long long value = strtoll(text.c_str(), &end, 10);
++    if ((errno != 0) || (*end != '\0'))
++        return false;
++    id = value;
++    return true;
++}
++
++bool parseMessageToken(const std::string &token, int64_t &chatId, int64_t &messageId)
++{
++    size_t colon = token.find(':');
++    if ((colon == std::string::npos) || (token.find(':', colon + 1) != std::string::npos))
++        return false;
++    return parseId(token.substr(0, colon), chatId) && parseId(token.substr(colon + 1), messageId);
++}
+diff --git a/message-token.h b/message-token.h
+index cb4cc9c..46349c9 100644
+--- a/message-token.h
++++ b/message-token.h
+@@ -15,4 +15,8 @@
+ std::string messageToken(int64_t chatId, int64_t messageId);
+ std::string noticeToken(int64_t chatId, int64_t messageId);
+ 
++// The chat and message a messageToken() names; false for any other string,
++// notice tokens included.
++bool parseMessageToken(const std::string &token, int64_t &chatId, int64_t &messageId);
++
+ #endif
+diff --git a/purple-info.cpp b/purple-info.cpp
+index 1bd25af..0a63e27 100644
+--- a/purple-info.cpp
++++ b/purple-info.cpp
+@@ -168,6 +168,10 @@ bool canDisableReadReceipts()
+ 
+ bool isReadReceiptsEnabled(PurpleAccount *account)
+ {
++    // telepathy-haze has no conversation focus; it emits "mark-read" when the
++    // user has read a chat
++    if (!strcasecmp(getUiName(), "telepathy-haze"))
++        return false;
+     if (canDisableReadReceipts())
+         return (purple_account_get_bool(account, AccountOptions::ReadReceipts,
+                                         AccountOptions::ReadReceiptsDefault) != FALSE);
+diff --git a/td-client.cpp b/td-client.cpp
+index 2db8ac3..197a3ff 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -9,6 +9,7 @@
+ #include "sticker.h"
+ #include "message-revision.h"
+ #include "message-edit.h"
++#include "message-token.h"
+ #include "receiving.h"
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -1024,6 +1025,19 @@ void PurpleTdClient::onAnimatedStickerConverted(AccountThread *arg)
+     }
+ }
+ 
++void PurpleTdClient::markRead(const char *token)
++{
++    int64_t chatId    = 0;
++    int64_t messageId = 0;
++    if (!token || !parseMessageToken(token, chatId, messageId))
++        return;
++    auto request = td::td_api::make_object<td::td_api::viewMessages>();
++    request->chat_id_    = chatId;
++    request->message_ids_.push_back(messageId);
++    request->force_read_ = true;
++    m_transceiver.sendQuery(std::move(request), nullptr);
++}
++
+ void PurpleTdClient::sendReadReceipts(PurpleConversation *conversation)
+ {
+     if (conversation != NULL) {
+diff --git a/td-client.h b/td-client.h
+index 5384cc0..be1a9be 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -26,6 +26,8 @@ public:
+     int  sendMessage(const char *buddyName, const char *message);
+     void sendTyping(const char *buddyName, bool isTyping);
+     void sendReadReceipts(PurpleConversation *conversation);
++    // Marks the chat read up to the message with this token (message-token.h).
++    void markRead(const char *token);
+ 
+     void addContact(const std::string &purpleName, const std::string &alias, const std::string &groupName);
+     void renameContact(const char *buddyName, const char *newAlias);
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index d996533..97d523e 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -891,9 +891,25 @@ static PurplePluginProtocolInfo prpl_info = {
+ #endif
+ };
+ 
++// "mark-read" signal on the plugin handle: a UI that knows when the user read
++// a chat (telepathy-haze, from the phone's message history) emits it with the
++// message-token of the latest message read.
++//
++//   void (PurpleAccount *account, const char *token)
++static void markReadCb(PurpleAccount *account, const char *token, gpointer)
++{
++    PurpleTdClient *tdClient = getTdClient(account);
++    if (tdClient)
++        tdClient->markRead(token);
++}
++
+ static gboolean tgprpl_load (PurplePlugin *plugin)
+ {
+     registerMessageTokenSignal(plugin);
++    purple_signal_register(plugin, "mark-read", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING));
++    purple_signal_connect(plugin, "mark-read", plugin, PURPLE_CALLBACK(markReadCb), NULL);
+ 
+     purple_cmd_register("kick", "s", PURPLE_CMD_P_PLUGIN,
+                         (PurpleCmdFlag)(PURPLE_CMD_FLAG_CHAT | PURPLE_CMD_FLAG_PRPL_ONLY),
+@@ -912,6 +928,7 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+ 
+ static gboolean tgprpl_unload (PurplePlugin *plugin)
+ {
++    purple_signal_unregister(plugin, "mark-read");
+     unregisterMessageTokenSignal(plugin);
+     return TRUE;
+ }
+diff --git a/test/message-token-test.cpp b/test/message-token-test.cpp
+index d53b427..a00a9cd 100644
+--- a/test/message-token-test.cpp
++++ b/test/message-token-test.cpp
+@@ -23,3 +23,23 @@ TEST(MessageToken, NoticeIsEmptyWithoutMessageId)
+ {
+     EXPECT_EQ("", noticeToken(5, 0));
+ }
++
++TEST(MessageToken, ParsesBackToChatAndMessage)
++{
++    int64_t chatId = 0, messageId = 0;
++
++    ASSERT_TRUE(parseMessageToken("-100123:4567", chatId, messageId));
++    EXPECT_EQ(-100123, chatId);
++    EXPECT_EQ(4567, messageId);
++}
++
++// A notice token, or anything else, names no message to mark read
++TEST(MessageToken, RejectsOtherTokens)
++{
++    int64_t chatId = 0, messageId = 0;
++
++    EXPECT_FALSE(parseMessageToken("5:7:notice", chatId, messageId));
++    EXPECT_FALSE(parseMessageToken("5", chatId, messageId));
++    EXPECT_FALSE(parseMessageToken("a:7", chatId, messageId));
++    EXPECT_FALSE(parseMessageToken("", chatId, messageId));
++}
+-- 
+2.56.1
+

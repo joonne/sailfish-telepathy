@@ -1,0 +1,389 @@
+From e3fa7ea1e58c346e2a9a4eeec0d2567c10a7b5ad Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 2 Dec 2026 11:25:42 +0200
+Subject: [PATCH] Announce when the user read an instant messaging conversation
+
+Messages marks a conversation read as a whole, which connection
+managers never hear of, so they cannot send read receipts. When an
+instant messaging conversation (not the phone network) has nothing left
+unread, commhistoryd emits io.github.sailfish_telepathy.History.
+ConversationRead(localUid, remoteUid, token) on the session bus, with the
+message token of the latest received message, once per token.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/main.cpp                                  |  3 +
+ src/readannouncement.cpp                      | 36 ++++++++
+ src/readannouncement.h                        | 32 +++++++
+ src/readannouncer.cpp                         | 58 +++++++++++++
+ src/readannouncer.h                           | 43 ++++++++++
+ src/src.pro                                   |  4 +
+ tests/tests.pro                               |  1 +
+ .../ut_readannouncement.cpp                   | 86 +++++++++++++++++++
+ .../ut_readannouncement.pro                   |  9 ++
+ 9 files changed, 272 insertions(+)
+ create mode 100644 src/readannouncement.cpp
+ create mode 100644 src/readannouncement.h
+ create mode 100644 src/readannouncer.cpp
+ create mode 100644 src/readannouncer.h
+ create mode 100644 tests/ut_readannouncement/ut_readannouncement.cpp
+ create mode 100644 tests/ut_readannouncement/ut_readannouncement.pro
+
+diff --git a/src/main.cpp b/src/main.cpp
+index c2603c2..90dd43f 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -42,6 +42,7 @@
+ #include "mmshandler.h"
+ #include "mmshandler_adaptor.h"
+ #include "smartmessaging.h"
++#include "readannouncer.h"
+ #include "debug.h"
+ 
+ Q_LOGGING_CATEGORY(lcCommhistoryd, "commhistoryd", QtWarningMsg)
+@@ -153,6 +154,8 @@ Q_DECL_EXPORT int main(int argc, char **argv)
+     new AccountOperationsObserver(utils->accountManager(), &app);
+ 
+     new MmsHandlerAdaptor(new MmsHandler(&app));
++    // Connection managers send read receipts when the user read a chat.
++    new RTComLogger::ReadAnnouncer(&app);
+     new SmartMessaging(&app);
+     new FsCleanup(&app);
+ 
+diff --git a/src/readannouncement.cpp b/src/readannouncement.cpp
+new file mode 100644
+index 0000000..06b9b00
+--- /dev/null
++++ b/src/readannouncement.cpp
+@@ -0,0 +1,36 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "readannouncement.h"
++
++namespace RTComLogger {
++
++bool announcesRead(const CommHistory::Group &group)
++{
++    const QString accounts = QStringLiteral("/org/freedesktop/Telepathy/Account/");
++    const QString phone = accounts + QStringLiteral("ring/");
++    const QString account = group.localUid();
++    return account.startsWith(accounts) && !account.startsWith(phone)
++        && group.unreadMessages() == 0;
++}
++
++QString latestReadToken(const QList<CommHistory::Event> &events)
++{
++    const CommHistory::Event *latest = nullptr;
++    for (const CommHistory::Event &event : events) {
++        if (event.direction() != CommHistory::Event::Inbound || event.messageToken().isEmpty())
++            continue;
++        if (!latest || event.startTime() > latest->startTime())
++            latest = &event;
++    }
++    return latest ? latest->messageToken() : QString();
++}
++
++} // namespace RTComLogger
+diff --git a/src/readannouncement.h b/src/readannouncement.h
+new file mode 100644
+index 0000000..45e716e
+--- /dev/null
++++ b/src/readannouncement.h
+@@ -0,0 +1,32 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef READANNOUNCEMENT_H
++#define READANNOUNCEMENT_H
++
++#include <CommHistory/Event>
++#include <CommHistory/Group>
++
++#include <QList>
++#include <QString>
++
++namespace RTComLogger {
++
++// Whether the connection manager of this conversation hears that the user
++// read it: an instant messaging account with nothing left unread.
++bool announcesRead(const CommHistory::Group &group);
++
++// The token of the latest received message among the conversation's events,
++// which names the read state to the sender; empty when there is none.
++QString latestReadToken(const QList<CommHistory::Event> &events);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/readannouncer.cpp b/src/readannouncer.cpp
+new file mode 100644
+index 0000000..0d2403f
+--- /dev/null
++++ b/src/readannouncer.cpp
+@@ -0,0 +1,58 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "readannouncer.h"
++#include "readannouncement.h"
++
++#include <CommHistory/ConversationModel>
++#include <CommHistory/updateslistener.h>
++
++#include <QDBusConnection>
++#include <QDBusMessage>
++
++namespace RTComLogger {
++
++ReadAnnouncer::ReadAnnouncer(QObject *parent)
++    : QObject(parent)
++{
++    // Messages marks a conversation read as a whole: a group update.
++    auto *updates = new CommHistory::UpdatesListener(this);
++    connect(updates, &CommHistory::UpdatesListener::groupsUpdatedFull,
++            this, &ReadAnnouncer::onGroupsUpdatedFull);
++}
++
++void ReadAnnouncer::onGroupsUpdatedFull(const QList<CommHistory::Group> &groups)
++{
++    for (const CommHistory::Group &group : groups) {
++        if (!announcesRead(group) || group.recipients().isEmpty())
++            continue;
++        CommHistory::ConversationModel model;
++        model.setQueryMode(CommHistory::EventModel::SyncQuery);
++        model.setResolveContacts(CommHistory::EventModel::DoNotResolve);
++        model.setLimit(20);
++        if (!model.getEvents(group.id()))
++            continue;
++        QList<CommHistory::Event> events;
++        for (int row = 0; row < model.rowCount(); ++row)
++            events << model.event(row);
++        const QString token = latestReadToken(events);
++        if (token.isEmpty() || m_announced.value(group.id()) == token)
++            continue;
++        m_announced.insert(group.id(), token);
++        QDBusMessage signal = QDBusMessage::createSignal(
++            QStringLiteral("/io/github/sailfish_telepathy/History"),
++            QStringLiteral("io.github.sailfish_telepathy.History"),
++            QStringLiteral("ConversationRead"));
++        signal << group.localUid() << group.recipients().value(0).remoteUid() << token;
++        QDBusConnection::sessionBus().send(signal);
++    }
++}
++
++} // namespace RTComLogger
+diff --git a/src/readannouncer.h b/src/readannouncer.h
+new file mode 100644
+index 0000000..7a14998
+--- /dev/null
++++ b/src/readannouncer.h
+@@ -0,0 +1,43 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef READANNOUNCER_H
++#define READANNOUNCER_H
++
++#include <CommHistory/Group>
++
++#include <QHash>
++#include <QObject>
++#include <QString>
++
++namespace RTComLogger {
++
++// Tells instant messaging connection managers when the user has read a
++// conversation, so that they can tell the sender: the D-Bus signal
++// io.github.sailfish_telepathy.History.ConversationRead(localUid, remoteUid,
++// token of the latest received message) on the session bus.
++class ReadAnnouncer : public QObject
++{
++    Q_OBJECT
++
++public:
++    explicit ReadAnnouncer(QObject *parent = nullptr);
++
++private Q_SLOTS:
++    void onGroupsUpdatedFull(const QList<CommHistory::Group> &groups);
++
++private:
++    // The token last announced, by conversation.
++    QHash<int, QString> m_announced;
++};
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index e946df0..b2d32af 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -53,6 +53,8 @@ HEADERS += logger.h \
+            channellistener.h \
+            textchannellistener.h \
+            groupmatch.h \
++           readannouncement.h \
++           readannouncer.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+            serialisable.h \
+@@ -78,6 +80,8 @@ SOURCES += main.cpp \
+            channellistener.cpp \
+            textchannellistener.cpp \
+            groupmatch.cpp \
++           readannouncement.cpp \
++           readannouncer.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+            serialisable.cpp \
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 8aceb80..3789762 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -24,6 +24,7 @@ PROJECT_NAME = commhistory-daemon
+ 
+ TEMPLATE = subdirs
+ SUBDIRS = ut_groupmatch \
++          ut_readannouncement \
+           ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+diff --git a/tests/ut_readannouncement/ut_readannouncement.cpp b/tests/ut_readannouncement/ut_readannouncement.cpp
+new file mode 100644
+index 0000000..471b2a0
+--- /dev/null
++++ b/tests/ut_readannouncement/ut_readannouncement.cpp
+@@ -0,0 +1,86 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "readannouncement.h"
++
++#include <QtTest>
++
++using namespace CommHistory;
++using RTComLogger::announcesRead;
++using RTComLogger::latestReadToken;
++
++namespace {
++
++const QString Telegram = QStringLiteral("/org/freedesktop/Telepathy/Account/haze/telegram_tdlib/telegram_1");
++
++Group conversation(const QString &account, int unread)
++{
++    Group group;
++    group.setId(1);
++    group.setLocalUid(account);
++    group.setRecipients(RecipientList::fromUids(account, QStringList() << QStringLiteral("42")));
++    group.setUnreadMessages(unread);
++    return group;
++}
++
++Event message(int id, Event::EventDirection direction, const QString &token, qint64 at)
++{
++    Event event;
++    event.setId(id);
++    event.setDirection(direction);
++    event.setMessageToken(token);
++    event.setStartTime(QDateTime::fromMSecsSinceEpoch(at));
++    return event;
++}
++
++} // namespace
++
++class Ut_ReadAnnouncement : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // The connection manager hears when the user read a chat, to tell the
++    // sender: once nothing in it is unread.
++    void aReadImConversationIsAnnounced()
++    {
++        QVERIFY(announcesRead(conversation(Telegram, 0)));
++    }
++
++    void aConversationWithUnreadMessagesIsNot()
++    {
++        QVERIFY(!announcesRead(conversation(Telegram, 2)));
++    }
++
++    // Marking the latest message read marks the chat read up to it; our own
++    // messages and ones without a token name nothing to the sender.
++    void theTokenIsTheLatestReceivedMessages()
++    {
++        const QList<Event> events = QList<Event>()
++            << message(1, Event::Inbound, QStringLiteral("42:1"), 1000)
++            << message(2, Event::Inbound, QStringLiteral("42:2"), 3000)
++            << message(3, Event::Outbound, QStringLiteral("42:3"), 4000)
++            << message(4, Event::Inbound, QString(), 5000)
++            << message(5, Event::Inbound, QStringLiteral("42:0"), 2000);
++
++        QCOMPARE(latestReadToken(events), QStringLiteral("42:2"));
++        QCOMPARE(latestReadToken(QList<Event>()), QString());
++    }
++
++    // SMS has its own read reports; MMS read reports are handled elsewhere.
++    void phoneNetworkConversationsAreNot()
++    {
++        QVERIFY(!announcesRead(conversation(QStringLiteral("/org/freedesktop/Telepathy/Account/ring/tel/account0"), 0)));
++        QVERIFY(!announcesRead(conversation(QStringLiteral("not-a-telepathy-account"), 0)));
++    }
++};
++
++QTEST_GUILESS_MAIN(Ut_ReadAnnouncement)
++#include "ut_readannouncement.moc"
+diff --git a/tests/ut_readannouncement/ut_readannouncement.pro b/tests/ut_readannouncement/ut_readannouncement.pro
+new file mode 100644
+index 0000000..21ae29e
+--- /dev/null
++++ b/tests/ut_readannouncement/ut_readannouncement.pro
+@@ -0,0 +1,9 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_readannouncement
++
++HEADERS += $$COMMHISTORYDSRCDIR/readannouncement.h
++SOURCES += ut_readannouncement.cpp \
++           $$COMMHISTORYDSRCDIR/readannouncement.cpp
++
++DESTDIR = ../bin
+-- 
+2.56.1
+
