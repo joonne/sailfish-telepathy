@@ -62,4 +62,4 @@ Add the account in Settings → Accounts → Telegram or Signal.
 
 ## Docs
 
-[docs/status.md](docs/status.md): where Signal and Telegram stand and the next increments. [docs/](docs/): architecture decisions, the Messages integration contract, media, rich messages, the calls plan, and the device checks still to do.
+[docs/status.md](docs/status.md): where Signal and Telegram stand and the next increments. [docs/](docs/): architecture decisions, the Messages integration contract, media, rich messages, the calls plan, the release plan, and the device checks still to do.

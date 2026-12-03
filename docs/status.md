@@ -75,6 +75,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 - Telegram history import (9e).
 - Calls: spike C0, then Telegram (C1) and Signal (C2) ([calls.md](calls.md)).
 - Upstream pull requests from the forks.
+- Releases: sharing the work as a versioned RPM set ([release.md](release.md), increments R1–R11).
 
 ## Order
 

@@ -1,0 +1,113 @@
+# Releases: sharing the work as an RPM set
+
+**Status:** plan, 2026-12-03. Nothing is published. **[A]** marks an assumption not yet checked against a source or the phone. Not legal advice.
+
+## What a release is
+
+- **One version for the whole set,** `sailfish-telepathy X.Y.Z`, built for **one OS release and architecture**, e.g. 5.2.0.22 aarch64. Git tags `vX.Y.Z` in sailfish-telepathy and telepathy-signal; `sailfish-telepathy-vX.Y.Z` on each fork branch whose patches went in.
+- **Assets:** the runtime RPMs, a manifest (set version, OS release, architecture, the source commit of every repo and fork, and per RPM its name, version-release, sha256, licence and the Jolla version it replaces, if any), `SHA256SUMS`, and the sources (below).
+- **Built clean from tagged commits,** never from whatever lies in `RPMS/`.
+
+| Group | Packages |
+|---|---|
+| Replace Jolla's (open source, tied to one OS release) | `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5` |
+| Telegram | `libpurple`, `tdlib-purple` (tdlib linked in), `telepathy-haze`, `telegram-tdlib-login`, `sailfish-account-telegram` |
+| Signal | `signal-register`, `telepathy-signal`, `sailfish-account-signal`, `sailfish-share-signal` |
+
+Not shipped: `-devel`, `-tests`, `-tools`, debuginfo, and the SDK toolchain (llvm, rust, rust-cross, cross-aarch64-glibc).
+
+**Meta-packages:** `sailfish-telepathy-messages` (the replaced packages), `-telegram` and `-signal`, so that users can take one network.
+- They pin our packages exactly (`Requires: pkg = version-release`).
+- Our rebuilt Jolla packages also `Provide: sailfish-telepathy-commhistory`, which the meta-packages require. After an OS upgrade puts Jolla's versions back, the package manager then reports a conflict instead of things running unpatched without a word. How the Sailfish updater reacts to that **[A]** needs checking on the phone.
+
+## Where to publish
+
+| Channel | Replacing Jolla's packages | Users install | Updates | Fit |
+|---|---|---|---|---|
+| **GitHub Releases** on joonne/sailfish-telepathy | allowed | download, `pkcon install-local` | by hand | **now** |
+| **Own zypper repository** (static, createrepo, e.g. GitHub Pages; one path per OS release and architecture) | allowed | `ssu ar` once, then `pkcon install` | `pkcon update` | **later**, from the same release script |
+| SailfishOS:Chum | **not allowed:** its README asks that packages "not interfere with any software distributed by Jolla" | Chum app | automatic | only the non-replacing packages, once the commhistory and Messages patches are upstream |
+| OpenRepos | tolerated historically **[A]** | Storeman | per package | poor fit for a pinned set |
+| Jolla Harbour | not allowed for system integration **[A]** | — | — | excluded |
+
+## Blockers before any release
+
+### Telegram API key
+
+- tdlib-purple compiles in the API ID and hash from the git-ignored `packaging/tdlib-purple/defines.local`; today that is the user's personal key.
+- **Never publish it.** Anyone can extract it from the RPM. Abuse gets it revoked, which breaks every installed copy including the user's own, and Telegram's violation notices go to the account that owns the key (Telegram API terms §4.1).
+- Telegram requires each published app to have its own key ("You must obtain your own api_id for your application", terms §2.1). Maemo Leste appears to ship tdlib-purple's public sample ID, which Telegram throttles **[A]**.
+- **Plan:** a separate project key on a dedicated Telegram account, and a tdlib-purple patch that reads the key at run time (falling back to the compiled one), so it can be replaced without a rebuild.
+- **Other terms** for a public build:
+  - The name must start with "Unofficial" if it contains "Telegram" (§2.3).
+  - Users must be told the app uses the Telegram API (§2.2).
+  - The official logo may not be used (§2.4).
+  - Basic features must work (§1.3–1.4), and Telegram's ignored auto-delete timer ([status.md](status.md), P5) is a risk.
+
+### Licences and sources
+
+- **Neither repo has a LICENSE file.** The specs declare GPLv2+ (account plugins, login helper), LGPLv2+ (share plugin) and AGPL-3.0-or-later (signal-register, telepathy-signal). Add the matching licence files.
+- The shipped set also contains GPLv2+ (libpurple, tdlib-purple, telepathy-haze), LGPLv2 (libcommhistory, commhistory-daemon), BSD (nemo-qml-plugin-messages), BSL-1.0 (tdlib) and AGPL-3.0 (Presage, libsignal).
+- **Rust crates are build-time inputs, but not only that.** The RPMs contain no crate sources, yet Rust links statically: Presage, libsignal and every crate in `vendor/` are compiled into `telepathy-signal` and `signal-register`. Shipping those binaries therefore means:
+  - **copyleft crates** (AGPL Presage and libsignal): offer their corresponding source, the exact vendored crates (`Cargo.lock` pins them);
+  - **permissive crates** (MIT, Apache-2.0, BSD): no source obligation, but their copyright and licence notices must come with the binary — a third-party licences file installed by the RPM (e.g. from `cargo about`).
+- **Offer the source next to the binaries.** GPLv2 §3 counts source offered "from the same place" as distributed; links to third-party tarballs are weaker. So each release attaches, for every shipped package, its SRPM or upstream tarball + patches + spec, and for the Rust components a `git archive` plus the vendored crates. The tdlib-purple source documents how to supply a key and contains none.
+
+### Privacy
+
+Release files, manifests and notes contain no phone numbers, account IDs or device data. Release builds keep logging free of message content.
+
+## Install, upgrade and revert
+
+- **Install:** check `SHA256SUMS`, then `devel-su pkcon -y -p install-local *.rpm`. Later, from the repository: `ssu ar`, then `pkcon install sailfish-telepathy-telegram` (or `-signal`).
+- **Restarts:**
+  - Haze and telepathy-signal are started on demand over D-Bus, so the install scripts can stop the old processes.
+  - commhistoryd and Messages are *user* services, and install scripts run as root. Restarting them from a script **[A]** needs checking; otherwise the release notes give `systemctl --user restart commhistoryd jolla-messages.service`, and a reboot always works.
+- **Revert:** an `uninstall.sh` that removes our packages and reinstalls Jolla's exact versions of the replaced ones (`zypper in --oldpackage …`, or `version --dup` **[A]**), tested on the phone. Accounts are removed in Settings first.
+- **OS upgrade:** it replaces our rebuilt Jolla packages, so the Messages patches are lost, and our other packages may break against the new libraries. The release notes say to install the matching set for the new OS release.
+- **Other versions:** only 5.2.0.22 aarch64 is built. The account plugins are architecture-independent; nothing else is. armv7hl would need its own SDK target and Rust standard library.
+
+## Release build
+
+`packaging/release.sh <version>` on a clean checkout:
+
+1. Refuse if any repo has uncommitted changes, or if the Telegram key is the personal one (the release key comes from its own file).
+2. Check that the `SailfishOS-5.2.0.22-aarch64-rust` target exists. The toolchain is a prerequisite, not rebuilt.
+3. Build in order:
+   1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5;
+   2. login-helper;
+   3. signal-register;
+   4. the account plugins;
+   5. the share plugin;
+   6. telepathy-signal;
+   7. then the meta-packages.
+4. Write the manifest, `SHA256SUMS` and the sources. The manifest generator is a pure function with unit tests.
+5. Print the tag commands; the user tags, pushes and publishes.
+
+## Increments
+
+Each one is tested, on the phone where it says so, and approved before the next.
+
+1. **R1, licence files** in both repos, matching the spec tags; a third-party licences file for the Rust crates in the telepathy-signal and signal-register RPMs.
+2. **R2, Telegram key at run time:** a tdlib-purple patch with a compiled fallback; the release build refuses the personal key.
+3. **R3, Telegram terms:** "Unofficial" naming in the account provider, the API disclosure, and a decision on P5.
+4. **R4, meta-packages** with exact pins and the `sailfish-telepathy-commhistory` capability. Phone check: install, then simulate a revert and see the conflict.
+5. **R5, install scripts** that restart Haze and telepathy-signal safely, and commhistoryd and Messages if possible (else a notice). Phone check on a fresh install.
+6. **R6, revert script** `uninstall.sh`. Phone check: back to stock, Messages works.
+7. **R7, release script** `packaging/release.sh`: clean build, manifest, checksums, sources; dry run only.
+8. **R8, install test from the release files alone:** remove our packages from the phone, install from the release, run [device-checks.md](device-checks.md).
+9. **R9, first GitHub Release,** 0.1.0 for 5.2.0.22 aarch64: release notes covering scope, install, restarts, revert, the OS-upgrade warning, "Unofficial", licences and sources. The user publishes it.
+10. **Later, R10:** the static zypper repository on GitHub Pages, generated by `release.sh`.
+11. **Later, R11:** Chum, for the packages that replace nothing, once the commhistory and Messages patches are upstream.
+
+## Open questions
+
+1. A dedicated Telegram account and project key: yes? R2 can come first either way.
+2. P5 and the "Unofficial" naming before the first public release?
+3. Telegram and Signal together, or one first?
+4. A GPG key to sign `SHA256SUMS` and, later, the repository: who holds it, and where?
+5. Support only the latest OS release, or keep sets for older ones?
+
+## Sources checked
+
+core.telegram.org/api/obtaining_api_id and /api/terms; maemo-leste-upstream-forks/tdlib-purple (`debian/rules`, `build_debian.sh` on maemo/excalibur); sailfishos-chum/main (README, GettingStarted.md); gnu.org/licenses/gpl-faq (SourceAndBinaryOnDifferentSites).
