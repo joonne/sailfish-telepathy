@@ -141,7 +141,7 @@ Use the official SDK docs to select an installed target (`sfdk tools list`), bui
 
 ### Milestone 0 — validate the target integration surface
 
-1. Run [`poc/telegram-haze-poc.sh inspect`](../poc/telegram-haze-poc.sh) on the Sailfish 5.2.0.22 device. Record OS release and architecture and query the Telepathy, Haze, libpurple, TDLib, history, and Messages packages.
+1. Run `poc/telegram-haze-poc.sh inspect` (removed since; in git history at da4def6) on the Sailfish 5.2.0.22 device. Record OS release and architecture and query the Telepathy, Haze, libpurple, TDLib, history, and Messages packages.
 2. Inspect the live Mission Control account manager and D-Bus clients. Confirm the presence and channel filters of the Messages and CommHistory clients; on the inspected device, both accept Text channels for target handle types 0, 1, and 2.
 3. Select one-to-one plain text as the only required channel type. Decide whether to use an emulator or test device with a separate Telegram account.
 
@@ -156,7 +156,7 @@ Use the official SDK docs to select an installed target (`sfdk tools list`), bui
 5. Reply from stock Messages and verify the remote Telegram account receives the reply. Check message identity, timestamps, duplicate handling, and a basic send-failure case. Restart Messages and reconnect the account to ensure the same conversation remains usable.
 6. Keep logs at normal levels and redact phone/account identifiers in notes. Do not enable full TDLib/libpurple debug logs or publish logs containing message text, identifiers, or session material.
 
-The initial helper is documented in [`poc/README.md`](../poc/README.md). It supports read-only target inspection and creating/requesting a temporary Haze Telegram account; it does not build dependencies or claim that Messages integration has passed. The build/login compatibility gate comes before account creation because the original plugin source has a known Telegram login incompatibility and the fork is archived.
+The initial helper was documented in `poc/README.md`, removed once the Settings account and login helper replaced it (git history, da4def6). It supports read-only target inspection and creating/requesting a temporary Haze Telegram account; it does not build dependencies or claim that Messages integration has passed. The build/login compatibility gate comes before account creation because the original plugin source has a known Telegram login incompatibility and the fork is archived.
 
 **Pass condition:** an inbound message is displayed by the stock Messages application and a reply from that application reaches Telegram, without modifying the Messages app or relying on a separate chat UI. If either half fails, record which layer failed (Haze/TDLib, Mission Control dispatch, `qmlmessages`, `CommHistory`, or UI) before adding UI work.
 
