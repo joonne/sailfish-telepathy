@@ -9,7 +9,7 @@ Tested on Sailfish OS 5.2, aarch64.
 | --- | --- |
 | Signal connection manager | [joonne/telepathy-signal](https://github.com/joonne/telepathy-signal) |
 | Everything else (accounts, login, sharing, packaging, docs) | this repository |
-| Patched upstreams, branch `sailfish` | [libcommhistory](https://github.com/joonne/libcommhistory), [commhistory-daemon](https://github.com/joonne/commhistory-daemon), [nemo-qml-plugin-messages](https://github.com/joonne/nemo-qml-plugin-messages), [tdlib-purple](https://github.com/joonne/tdlib-purple), [presage](https://github.com/joonne/presage) |
+| Patched upstreams, branch `sailfish` | [libcommhistory](https://github.com/joonne/libcommhistory), [commhistory-daemon](https://github.com/joonne/commhistory-daemon), [nemo-qml-plugin-messages](https://github.com/joonne/nemo-qml-plugin-messages), [tdlib-purple](https://github.com/joonne/tdlib-purple), [presage](https://github.com/joonne/presage), [boring](https://github.com/joonne/boring), [rusqlite](https://github.com/joonne/rusqlite) |
 | Patched Haze, branch `sailfish-maemo` | [telepathy-haze](https://github.com/joonne/telepathy-haze) |
 
 `packaging/` builds the upstreams from pinned tarballs plus the patches in `packaging/*/rpm`.

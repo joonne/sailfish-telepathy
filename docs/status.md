@@ -55,8 +55,8 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 7. **P7, avatars** — done 2026-12-03, telepathy-signal release 36. Profile pictures are fetched when a peer is named and offered through Telepathy's Avatars interface (token = SHA-256); contactsd fetched all of them (15 of 21 contacts had one), as it does Telegram's. Group pictures are left out (rooms are not in People). Peers without a stored profile key get none.
    - **People and Messages show no chat-account pictures**, for Telegram as for Signal; only notifications do. qtcontacts-sqlite promotes avatars to the merged contact (`QContactAvatar` is not in `getUnpromotedDetailTypes`), so the choice is in how the contacts QML plugin (nemo-qml-plugin-contacts, open source) or the proprietary UI picks a picture. Next step: read nemo-qml-plugin-contacts' avatar choice.
 8. **P8, starting chats: contact discovery.**
-   - Presage's `cdsi` feature needs `libsignal-net` and BoringSSL; bindgen needs a host libclang that conflicts with the SDK tooling. Pregenerated bindings are the likely way through.
-   - Then a chat started from People with a phone number finds the Signal account.
+   - **P8b, building with `cdsi`** — done 2026-12-03, telepathy-signal release 37; sending and receiving checked on the device. BoringSSL's bindings are generated on a PC (the SDK has no libclang) and taken by boring-sys from the joonne/boring fork. SQLCipher uses its Rust crypto provider so as not to clash with BoringSSL; that code needed an aarch64 fix (`c_char`), in the joonne/rusqlite fork.
+   - **P8c, discovery:** a chat started from New Message or People with a phone number finds the Signal account, and Signal contacts are searchable by name there.
 9. **P9, recovery basics.** Document backing up `~/.local/share/telepathy-signal/<number>/`; the account page says plainly when a number still has registration lock from another Signal app.
 
 ### Telegram recovery
