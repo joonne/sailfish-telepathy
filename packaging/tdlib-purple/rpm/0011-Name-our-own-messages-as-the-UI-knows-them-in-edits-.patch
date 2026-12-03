@@ -1,0 +1,169 @@
+From 661cb1e745f0e3b057d5512be9b4ccb095dbe7f9 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 10:02:11 +0200
+Subject: [PATCH] Name our own messages as the UI knows them in edits and
+ deletes
+
+Only our own messages can be edited by us. Those sent through the UI are
+known to it by its outgoing token, not the Telegram one, so an edit or a
+deletion named the wrong message and the edit showed as new. The tokens
+the UI gave are now kept for the session and used for edits and
+deletions. The edit signals mark our own edits with an empty sender.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ outgoing-tokens.cpp           | 12 +++++++++++-
+ outgoing-tokens.h             |  6 +++++-
+ td-client.cpp                 | 15 +++++++++------
+ tdlib-purple.cpp              | 13 ++++++++-----
+ test/outgoing-tokens-test.cpp | 13 +++++++++++++
+ 5 files changed, 46 insertions(+), 13 deletions(-)
+
+diff --git a/outgoing-tokens.cpp b/outgoing-tokens.cpp
+index dc628b5..ad05939 100644
+--- a/outgoing-tokens.cpp
++++ b/outgoing-tokens.cpp
+@@ -1,4 +1,5 @@
+ #include "outgoing-tokens.h"
++#include "message-token.h"
+ 
+ void OutgoingTokens::created(int64_t chatId, int64_t temporaryId, const std::string &token)
+ {
+@@ -10,7 +11,8 @@ void OutgoingTokens::sent(int64_t temporaryId, int64_t messageId)
+     auto message = m_temporary.find(temporaryId);
+     if (message == m_temporary.end())
+         return;
+-    m_sent[messageId] = message->second;
++    m_sent[messageId]  = message->second;
++    m_named[messageId] = message->second;
+     m_temporary.erase(message);
+ }
+ 
+@@ -26,3 +28,11 @@ std::vector<std::string> OutgoingTokens::readUpTo(int64_t chatId, int64_t lastRe
+     }
+     return tokens;
+ }
++
++std::string OutgoingTokens::tokenFor(int64_t chatId, int64_t messageId) const
++{
++    auto named = m_named.find(messageId);
++    if ((named != m_named.end()) && (named->second.chatId == chatId))
++        return named->second.token;
++    return messageToken(chatId, messageId);
++}
+diff --git a/outgoing-tokens.h b/outgoing-tokens.h
+index 035ab36..fa9b4cf 100644
+--- a/outgoing-tokens.h
++++ b/outgoing-tokens.h
+@@ -18,6 +18,9 @@ public:
+     // The tokens of our sent messages in the chat up to the last one the peer
+     // read, each once.
+     std::vector<std::string> readUpTo(int64_t chatId, int64_t lastReadId);
++    // The token the UI knows the message by: its own for a message it sent,
++    // the Telegram message-token otherwise.
++    std::string tokenFor(int64_t chatId, int64_t messageId) const;
+ 
+ private:
+     struct Message {
+@@ -25,7 +28,8 @@ private:
+         std::string token;
+     };
+     std::map<int64_t, Message>      m_temporary; // by temporary message ID
+-    std::map<int64_t, Message>      m_sent;      // by final message ID
++    std::map<int64_t, Message>      m_sent;      // by final message ID, until read
++    std::map<int64_t, Message>      m_named;     // by final message ID
+ };
+ 
+ #endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 805c901..352ddc3 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1119,7 +1119,7 @@ void PurpleTdClient::showDeletedMessages(const td::td_api::updateDeleteMessages
+     // The UI removes the messages it showed with these tokens
+     PurplePlugin *plugin = purple_find_prpl(config::pluginId);
+     for (int64_t messageId: update.message_ids_) {
+-        const std::string token = messageToken(update.chat_id_, messageId);
++        const std::string token = m_outgoingTokens.tokenFor(update.chat_id_, messageId);
+         if (!token.empty())
+             purple_signal_emit(plugin, "message-deleted", m_data.purpleAccount, token.c_str());
+     }
+@@ -1141,19 +1141,22 @@ void PurpleTdClient::showEditedMessage(const td::td_api::updateMessageEdited &up
+                 message.content_ ? editedText(*message.content_) : nullptr;
+             if (!chat || !text)
+                 return;
+-            // The UI replaces the message it showed with this token
+-            const std::string token = messageToken(message.chat_id_, message.id_);
++            // The UI replaces the message it knows by this token; an empty
++            // sender is us (only our own messages can be edited by us)
++            const std::string token = m_outgoingTokens.tokenFor(message.chat_id_, message.id_);
+             PurplePlugin *plugin    = purple_find_prpl(config::pluginId);
+             const td::td_api::user *peer = m_data.getUser(getUserIdByPrivateChat(*chat));
+             if (peer) {
+-                const std::string who = getPurpleBuddyName(*peer);
++                const std::string who    = getPurpleBuddyName(*peer);
++                const std::string sender = message.is_outgoing_ ? std::string() : who;
+                 purple_signal_emit(plugin, "im-message-edited", m_data.purpleAccount, who.c_str(),
+-                                   token.c_str(), text->text_.c_str());
++                                   sender.c_str(), token.c_str(), text->text_.c_str());
+                 return;
+             }
+             const td::td_api::user *author = m_data.getUser(getSenderUserId(message));
+             const std::string room   = getPurpleChatName(*chat);
+-            const std::string sender = author ? getPurpleBuddyName(*author) : std::string();
++            const std::string sender = (author && !message.is_outgoing_) ? getPurpleBuddyName(*author)
++                                                                         : std::string();
+             purple_signal_emit(plugin, "chat-message-edited", m_data.purpleAccount, room.c_str(),
+                                sender.c_str(), token.c_str(), text->text_.c_str());
+         });
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index 0707421..f394d51 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -936,14 +936,17 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+     purple_signal_register(plugin, "chat-read", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING));
+-    // An edited message, to replace the one shown with this token:
+-    //   "im-message-edited"   void (PurpleAccount *, const char *who, const char *token, const char *text)
++    // An edited message, to replace the one shown with this token; an empty
++    // sender is us:
++    //   "im-message-edited"   void (PurpleAccount *, const char *who, const char *sender,
++    //                               const char *token, const char *text)
+     //   "chat-message-edited" void (PurpleAccount *, const char *room, const char *sender,
+     //                               const char *token, const char *text)
+-    purple_signal_register(plugin, "im-message-edited", purple_marshal_VOID__POINTER_POINTER_POINTER_POINTER,
+-                           NULL, 4, purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++    purple_signal_register(plugin, "im-message-edited",
++                           purple_marshal_VOID__POINTER_POINTER_POINTER_POINTER_POINTER, NULL, 5,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
+-                           purple_value_new(PURPLE_TYPE_STRING));
++                           purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_register(plugin, "chat-message-edited",
+                            purple_marshal_VOID__POINTER_POINTER_POINTER_POINTER_POINTER, NULL, 5,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+diff --git a/test/outgoing-tokens-test.cpp b/test/outgoing-tokens-test.cpp
+index 5ef95cb..d4f7388 100644
+--- a/test/outgoing-tokens-test.cpp
++++ b/test/outgoing-tokens-test.cpp
+@@ -26,3 +26,16 @@ TEST(OutgoingTokens, ReadStateIsPerChat)
+     EXPECT_EQ((std::vector<std::string>{}), tokens.readUpTo(6, 3000));
+     EXPECT_EQ((std::vector<std::string>{"haze-1"}), tokens.readUpTo(5, 3000));
+ }
++
++// Edits and deletes of our own messages name them as the UI knows them: by
++// its token when it sent them here, otherwise by the Telegram one.
++TEST(OutgoingTokens, NameOurSentMessagesByTheUisToken)
++{
++    OutgoingTokens tokens;
++    tokens.created(5, 1001, "haze-1");
++    tokens.sent(1001, 2001);
++    tokens.readUpTo(5, 3000);   // still known after being read
++
++    EXPECT_EQ("haze-1", tokens.tokenFor(5, 2001));
++    EXPECT_EQ("5:2002", tokens.tokenFor(5, 2002));
++}
+-- 
+2.56.1
+

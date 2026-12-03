@@ -1,0 +1,106 @@
+From 1a0f8b03c51dec4d28afb68b22c7a18d00dd095d Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 09:17:12 +0200
+Subject: [PATCH 09/10] Give group messages tokens and hand edits to the UI
+
+Group messages had no message-token, so a UI could not refer to them
+later (read state, edits, deletes); they are now announced as private
+ones are. An edited message is no longer an "Edited: ..." notice: the
+"im-message-edited" and "chat-message-edited" signals give the token of
+the message shown and its new text, so the UI can replace it in place.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ receiving.cpp    |  5 +++++
+ td-client.cpp    | 18 +++++++++++++++---
+ tdlib-purple.cpp | 15 +++++++++++++++
+ 3 files changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/receiving.cpp b/receiving.cpp
+index df75fcd..f0f1f0d 100644
+--- a/receiving.cpp
++++ b/receiving.cpp
+@@ -132,6 +132,9 @@ static void showMessageTextChat(TdAccountData &account, const td::td_api::chat &
+     PurpleConvChat *conv = getChatConversation(account, chat, purpleId);
+ 
+     if (text) {
++        // As for private chats: the UI gets a stable token per shown message
++        MessageTokenScope tokenScope(account.purpleAccount,
++                                     messageToken(getId(chat).value(), message.id.value()));
+         if (flags & PURPLE_MESSAGE_SEND) {
+             if (conv)
+                 purple_conv_chat_write(conv, purple_account_get_name_for_display(account.purpleAccount),
+@@ -145,6 +148,8 @@ static void showMessageTextChat(TdAccountData &account, const td::td_api::chat &
+     }
+ 
+     if (notification) {
++        MessageTokenScope tokenScope(account.purpleAccount,
++                                     noticeToken(getId(chat).value(), message.id.value()));
+         if (conv)
+             // Protocol plugins mostly use who="" for such messages, but this currently causes problems
+             // with Spectrum. Use some non-empty string. Pidgin will ignore the who parameter for
+diff --git a/td-client.cpp b/td-client.cpp
+index 9c0369b..89e1299 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1139,9 +1139,21 @@ void PurpleTdClient::showEditedMessage(const td::td_api::updateMessageEdited &up
+                 message.content_ ? editedText(*message.content_) : nullptr;
+             if (!chat || !text)
+                 return;
+-            // TRANSLATOR: In-chat notification; {} is the edited message's new text
+-            std::string notice = formatMessage(_("Edited: {}"), getMessageText(*text));
+-            showChatNotification(m_data, *chat, notice.c_str());
++            // The UI replaces the message it showed with this token
++            const std::string token = messageToken(message.chat_id_, message.id_);
++            PurplePlugin *plugin    = purple_find_prpl(config::pluginId);
++            const td::td_api::user *peer = m_data.getUser(getUserIdByPrivateChat(*chat));
++            if (peer) {
++                const std::string who = getPurpleBuddyName(*peer);
++                purple_signal_emit(plugin, "im-message-edited", m_data.purpleAccount, who.c_str(),
++                                   token.c_str(), text->text_.c_str());
++                return;
++            }
++            const td::td_api::user *author = m_data.getUser(getSenderUserId(message));
++            const std::string room   = getPurpleChatName(*chat);
++            const std::string sender = author ? getPurpleBuddyName(*author) : std::string();
++            purple_signal_emit(plugin, "chat-message-edited", m_data.purpleAccount, room.c_str(),
++                               sender.c_str(), token.c_str(), text->text_.c_str());
+         });
+ }
+ 
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index fa76a52..a6b5a2a 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -936,6 +936,19 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+     purple_signal_register(plugin, "chat-read", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING));
++    // An edited message, to replace the one shown with this token:
++    //   "im-message-edited"   void (PurpleAccount *, const char *who, const char *token, const char *text)
++    //   "chat-message-edited" void (PurpleAccount *, const char *room, const char *sender,
++    //                               const char *token, const char *text)
++    purple_signal_register(plugin, "im-message-edited", purple_marshal_VOID__POINTER_POINTER_POINTER_POINTER,
++                           NULL, 4, purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
++                           purple_value_new(PURPLE_TYPE_STRING));
++    purple_signal_register(plugin, "chat-message-edited",
++                           purple_marshal_VOID__POINTER_POINTER_POINTER_POINTER_POINTER, NULL, 5,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
++                           purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_register(plugin, "message-read", purple_marshal_VOID__POINTER_POINTER_POINTER, NULL, 3,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING),
+@@ -962,6 +975,8 @@ static gboolean tgprpl_unload (PurplePlugin *plugin)
+     purple_signal_unregister(plugin, "outgoing-token");
+     purple_signal_unregister(plugin, "message-read");
+     purple_signal_unregister(plugin, "chat-read");
++    purple_signal_unregister(plugin, "im-message-edited");
++    purple_signal_unregister(plugin, "chat-message-edited");
+     unregisterMessageTokenSignal(plugin);
+     return TRUE;
+ }
+-- 
+2.56.1
+

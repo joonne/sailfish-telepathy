@@ -1,0 +1,129 @@
+From 6ad4b3576568a15f74e3f338feadb51ea034fdc8 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 09:22:10 +0200
+Subject: [PATCH 5/5] Remove messages deleted for everyone from the history
+
+telepathy-haze announces MessageDeleted(token) when a message was
+deleted for everyone; the instant message with that token is removed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/readannouncer.cpp               | 15 +++++++++++++++
+ src/readannouncer.h                 |  2 ++
+ src/supersede.cpp                   |  5 +++++
+ src/supersede.h                     |  4 ++++
+ tests/ut_supersede/ut_supersede.cpp | 16 ++++++++++++++++
+ 5 files changed, 42 insertions(+)
+
+diff --git a/src/readannouncer.cpp b/src/readannouncer.cpp
+index 51e5758..6b1987c 100644
+--- a/src/readannouncer.cpp
++++ b/src/readannouncer.cpp
+@@ -11,6 +11,7 @@
+ #include "readannouncer.h"
+ #include "readannouncement.h"
+ #include "notificationmanager.h"
++#include "supersede.h"
+ 
+ #include <CommHistory/databaseio.h>
+ #include <CommHistory/eventmodel.h>
+@@ -34,6 +35,20 @@ ReadAnnouncer::ReadAnnouncer(QObject *parent)
+         QString(), QStringLiteral("/io/github/sailfish_telepathy/Haze"),
+         QStringLiteral("io.github.sailfish_telepathy.Haze.Read"), QStringLiteral("ReadElsewhere"),
+         this, SLOT(onReadElsewhere(QString)));
++    QDBusConnection::sessionBus().connect(
++        QString(), QStringLiteral("/io/github/sailfish_telepathy/Haze"),
++        QStringLiteral("io.github.sailfish_telepathy.Haze.History"), QStringLiteral("MessageDeleted"),
++        this, SLOT(onMessageDeleted(QString)));
++}
++
++void ReadAnnouncer::onMessageDeleted(const QString &token)
++{
++    CommHistory::Event event;
++    if (!CommHistory::DatabaseIO::instance()->getEventByMessageToken(token, event)
++        || !removableByToken(event))
++        return;
++    CommHistory::EventModel model;
++    model.deleteEvent(event.id());
+ }
+ 
+ void ReadAnnouncer::onReadElsewhere(const QString &token)
+diff --git a/src/readannouncer.h b/src/readannouncer.h
+index 3345cfb..e87e779 100644
+--- a/src/readannouncer.h
++++ b/src/readannouncer.h
+@@ -37,6 +37,8 @@ private Q_SLOTS:
+     // telepathy-haze: the user read the chat on another device up to the
+     // message with this token.
+     void onReadElsewhere(const QString &token);
++    // telepathy-haze: the message with this token was deleted for everyone.
++    void onMessageDeleted(const QString &token);
+ 
+ private:
+     // The token last announced, by conversation.
+diff --git a/src/supersede.cpp b/src/supersede.cpp
+index 29f950f..827a206 100644
+--- a/src/supersede.cpp
++++ b/src/supersede.cpp
+@@ -23,4 +23,9 @@ CommHistory::Event superseded(CommHistory::Event original,
+     return original;
+ }
+ 
++bool removableByToken(const CommHistory::Event &event)
++{
++    return event.isValid() && event.type() == CommHistory::Event::IMEvent;
++}
++
+ } // namespace RTComLogger
+diff --git a/src/supersede.h b/src/supersede.h
+index 40fb170..4dd34b5 100644
+--- a/src/supersede.h
++++ b/src/supersede.h
+@@ -22,6 +22,10 @@ namespace RTComLogger {
+ CommHistory::Event superseded(CommHistory::Event original,
+                               const CommHistory::Event &replacement, bool silent);
+ 
++// Whether a message deleted for everyone, found by its token, may be removed
++// from the history: instant messages only.
++bool removableByToken(const CommHistory::Event &event);
++
+ } // namespace RTComLogger
+ 
+ #endif
+diff --git a/tests/ut_supersede/ut_supersede.cpp b/tests/ut_supersede/ut_supersede.cpp
+index 18b13af..90f9c23 100644
+--- a/tests/ut_supersede/ut_supersede.cpp
++++ b/tests/ut_supersede/ut_supersede.cpp
+@@ -14,6 +14,7 @@
+ 
+ using namespace CommHistory;
+ using RTComLogger::superseded;
++using RTComLogger::removableByToken;
+ 
+ namespace {
+ 
+@@ -58,6 +59,21 @@ private slots:
+         QCOMPARE(replaced.startTime().toMSecsSinceEpoch(), qint64(5000));
+         QVERIFY(!replaced.isRead());
+     }
++
++    // A message deleted for everyone goes from the history; only instant
++    // messages are deleted this way, never an SMS with the same token.
++    void onlyInstantMessagesAreRemovedByToken()
++    {
++        Event im = message(QStringLiteral("hi"), 1000, true);
++        im.setId(3);
++        im.setType(Event::IMEvent);
++        Event sms = im;
++        sms.setType(Event::SMSEvent);
++
++        QVERIFY(removableByToken(im));
++        QVERIFY(!removableByToken(sms));
++        QVERIFY(!removableByToken(Event()));
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(Ut_Supersede)
+-- 
+2.56.1
+

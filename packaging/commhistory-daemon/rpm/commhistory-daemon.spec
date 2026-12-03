@@ -4,7 +4,7 @@ Name:       commhistory-daemon
 Summary:    Communications event history database daemon
 Version:    0.9.6
 # Above Jolla's 0.9.6-1.17.4.jolla so it replaces the installed build.
-Release:    1.17.4.3
+Release:    1.17.4.4
 License:    LGPLv2
 URL:        https://github.com/sailfishos/commhistory-daemon
 # Sailfish OS upstream, tag 0.9.6.
@@ -13,6 +13,8 @@ Source0:    https://github.com/sailfishos/commhistory-daemon/archive/%{commit}.t
 Patch0:     0001-Keep-room-messages-in-one-conversation.patch
 Patch1:     0002-Announce-when-the-user-read-an-instant-messaging-con.patch
 Patch2:     0003-Mark-a-chat-read-here-when-it-was-read-on-another-de.patch
+Patch3:     0004-Keep-an-edited-message-in-place.patch
+Patch4:     0005-Remove-messages-deleted-for-everyone-from-the-histor.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5DBus)
 BuildRequires:  pkgconfig(Qt5Contacts)
@@ -67,6 +69,7 @@ Daemon for logging communications (IM, SMS and call) in history database.
 %check
 ./tests/bin/ut_groupmatch
 ./tests/bin/ut_readannouncement
+./tests/bin/ut_supersede
 
 %install
 %qmake5_install

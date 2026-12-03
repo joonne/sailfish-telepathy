@@ -1,0 +1,254 @@
+From b8d4eacb304eb87c7ceeef197bc14e36e9677ef1 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 09:12:12 +0200
+Subject: [PATCH 4/5] Keep an edited message in place
+
+A message superseding an earlier one moved it to the replacement's time
+and marked it unread, as for a replaced SMS. A silent superseding
+message (telepathy-haze's edits) now only changes the text: the message
+keeps its place and read state, as Messages shows edits for Signal.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/src.pro                                   |  2 +
+ src/supersede.cpp                             | 26 ++++++++
+ src/supersede.h                               | 27 ++++++++
+ src/textchannellistener.cpp                   |  8 +--
+ tests/tests.pro                               |  1 +
+ tests/ut_supersede/ut_supersede.cpp           | 64 +++++++++++++++++++
+ tests/ut_supersede/ut_supersede.pro           |  9 +++
+ .../ut_textchannellistener.pro                |  2 +
+ 8 files changed, 134 insertions(+), 5 deletions(-)
+ create mode 100644 src/supersede.cpp
+ create mode 100644 src/supersede.h
+ create mode 100644 tests/ut_supersede/ut_supersede.cpp
+ create mode 100644 tests/ut_supersede/ut_supersede.pro
+
+diff --git a/src/src.pro b/src/src.pro
+index b2d32af..98cb2e4 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -55,6 +55,7 @@ HEADERS += logger.h \
+            groupmatch.h \
+            readannouncement.h \
+            readannouncer.h \
++           supersede.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+            serialisable.h \
+@@ -82,6 +83,7 @@ SOURCES += main.cpp \
+            groupmatch.cpp \
+            readannouncement.cpp \
+            readannouncer.cpp \
++           supersede.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+            serialisable.cpp \
+diff --git a/src/supersede.cpp b/src/supersede.cpp
+new file mode 100644
+index 0000000..29f950f
+--- /dev/null
++++ b/src/supersede.cpp
+@@ -0,0 +1,26 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "supersede.h"
++
++namespace RTComLogger {
++
++CommHistory::Event superseded(CommHistory::Event original,
++                              const CommHistory::Event &replacement, bool silent)
++{
++    original.setFreeText(replacement.freeText());
++    if (!silent) {
++        original.setStartTime(replacement.startTime());
++        original.setIsRead(false);
++    }
++    return original;
++}
++
++} // namespace RTComLogger
+diff --git a/src/supersede.h b/src/supersede.h
+new file mode 100644
+index 0000000..40fb170
+--- /dev/null
++++ b/src/supersede.h
+@@ -0,0 +1,27 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef SUPERSEDE_H
++#define SUPERSEDE_H
++
++#include <CommHistory/Event>
++
++namespace RTComLogger {
++
++// The original message as a message superseding it leaves it. A silent one is
++// an edit (telepathy-haze): only the text changes, the message keeps its place
++// and read state. Otherwise the replacement takes the original's place as a
++// new, unread message.
++CommHistory::Event superseded(CommHistory::Event original,
++                              const CommHistory::Event &replacement, bool silent);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 2baa04e..3fcd657 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -64,6 +64,7 @@
+ 
+ #include "textchannellistener.h"
+ #include "groupmatch.h"
++#include "supersede.h"
+ #include "notificationmanager.h"
+ #include "locstrings.h"
+ #include "constants.h"
+@@ -696,11 +697,8 @@ void TextChannelListener::handleMessages()
+                             nManager->showNotification(event, targetId(), m_Group.chatType());
+                         }
+                     } else {
+-                        //update message
+-                        originalEvent.setFreeText(event.freeText());
+-                        originalEvent.setStartTime(event.startTime());
+-                        if (originalEvent.isRead())
+-                            originalEvent.setIsRead(false);
++                        //update message: a silent one is an edit in place
++                        originalEvent = superseded(originalEvent, event, silent);
+ 
+                         modifyEvents[event.groupId()] << originalEvent;
+                         modifyMessages[event.groupId()] << message;
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 3789762..8739ec9 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -25,6 +25,7 @@ PROJECT_NAME = commhistory-daemon
+ TEMPLATE = subdirs
+ SUBDIRS = ut_groupmatch \
+           ut_readannouncement \
++          ut_supersede \
+           ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+diff --git a/tests/ut_supersede/ut_supersede.cpp b/tests/ut_supersede/ut_supersede.cpp
+new file mode 100644
+index 0000000..18b13af
+--- /dev/null
++++ b/tests/ut_supersede/ut_supersede.cpp
+@@ -0,0 +1,64 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "supersede.h"
++
++#include <QtTest>
++
++using namespace CommHistory;
++using RTComLogger::superseded;
++
++namespace {
++
++Event message(const QString &text, qint64 at, bool read)
++{
++    Event event;
++    event.setFreeText(text);
++    event.setStartTime(QDateTime::fromMSecsSinceEpoch(at));
++    event.setIsRead(read);
++    return event;
++}
++
++} // namespace
++
++class Ut_Supersede : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // A silent replacement is an edit: the message keeps its place and read
++    // state, only its text changes.
++    void aSilentReplacementEditsInPlace()
++    {
++        const Event edited = superseded(message(QStringLiteral("See you at six"), 1000, true),
++                                        message(QStringLiteral("See you at seven"), 5000, false),
++                                        true);
++
++        QCOMPARE(edited.freeText(), QStringLiteral("See you at seven"));
++        QCOMPARE(edited.startTime().toMSecsSinceEpoch(), qint64(1000));
++        QVERIFY(edited.isRead());
++    }
++
++    // Any other replacement (as an SMS replaced by its sender) is shown as a
++    // new message: the replacement's time, unread.
++    void aReplacementTakesTheOriginalsPlaceAsNew()
++    {
++        const Event replaced = superseded(message(QStringLiteral("old"), 1000, true),
++                                          message(QStringLiteral("new"), 5000, false),
++                                          false);
++
++        QCOMPARE(replaced.freeText(), QStringLiteral("new"));
++        QCOMPARE(replaced.startTime().toMSecsSinceEpoch(), qint64(5000));
++        QVERIFY(!replaced.isRead());
++    }
++};
++
++QTEST_GUILESS_MAIN(Ut_Supersede)
++#include "ut_supersede.moc"
+diff --git a/tests/ut_supersede/ut_supersede.pro b/tests/ut_supersede/ut_supersede.pro
+new file mode 100644
+index 0000000..5a5a9b6
+--- /dev/null
++++ b/tests/ut_supersede/ut_supersede.pro
+@@ -0,0 +1,9 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_supersede
++
++HEADERS += $$COMMHISTORYDSRCDIR/supersede.h
++SOURCES += ut_supersede.cpp \
++           $$COMMHISTORYDSRCDIR/supersede.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index f5a0af0..6b4d34a 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -42,10 +42,12 @@ PKGCONFIG += mlocale5
+ 
+ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+                 $$COMMHISTORYDSRCDIR/groupmatch.cpp \
++                $$COMMHISTORYDSRCDIR/supersede.cpp \
+                 $$COMMHISTORYDSRCDIR/channellistener.cpp
+ 
+ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
+                 $$COMMHISTORYDSRCDIR/groupmatch.h \
++                $$COMMHISTORYDSRCDIR/supersede.h \
+                 $$COMMHISTORYDSRCDIR/channellistener.h
+ 
+ HEADERS     += ut_textchannellistener.h \
+-- 
+2.56.1
+

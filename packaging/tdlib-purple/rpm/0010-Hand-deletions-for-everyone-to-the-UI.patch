@@ -1,0 +1,69 @@
+From ae3a4c85408de3edfdeb17912f70e78b625ff6ab Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 09:20:08 +0200
+Subject: [PATCH 10/10] Hand deletions for everyone to the UI
+
+A message deleted for everyone was a notice ("A message was deleted")
+beside the message, which stayed. The "message-deleted" signal now gives
+each deleted message's token, so the UI can remove it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ td-client.cpp    | 14 ++++++++------
+ tdlib-purple.cpp |  6 ++++++
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/td-client.cpp b/td-client.cpp
+index 89e1299..805c901 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1113,14 +1113,16 @@ void PurpleTdClient::showDeletedMessages(const td::td_api::updateDeleteMessages
+ {
+     size_t deleted = deletedForEveryone(update.is_permanent_, update.from_cache_,
+                                         update.message_ids_.size());
+-    const td::td_api::chat *chat = m_data.getChat(getChatId(update));
+-    if ((deleted == 0) || !chat)
++    if (deleted == 0)
+         return;
+ 
+-    // TRANSLATOR: In-chat notification; {} is the number of messages (more than one)
+-    std::string notice = formatMessage(P_("A message was deleted", "{} messages were deleted", deleted),
+-                                       std::to_string(deleted));
+-    showChatNotification(m_data, *chat, notice.c_str());
++    // The UI removes the messages it showed with these tokens
++    PurplePlugin *plugin = purple_find_prpl(config::pluginId);
++    for (int64_t messageId: update.message_ids_) {
++        const std::string token = messageToken(update.chat_id_, messageId);
++        if (!token.empty())
++            purple_signal_emit(plugin, "message-deleted", m_data.purpleAccount, token.c_str());
++    }
+ }
+ 
+ // The update names the message only: its new content comes with getMessage.
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index a6b5a2a..0707421 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -949,6 +949,11 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING));
++    // "message-deleted": a message deleted for everyone, by its token
++    //   void (PurpleAccount *account, const char *token)
++    purple_signal_register(plugin, "message-deleted", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_register(plugin, "message-read", purple_marshal_VOID__POINTER_POINTER_POINTER, NULL, 3,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING),
+@@ -976,6 +981,7 @@ static gboolean tgprpl_unload (PurplePlugin *plugin)
+     purple_signal_unregister(plugin, "message-read");
+     purple_signal_unregister(plugin, "chat-read");
+     purple_signal_unregister(plugin, "im-message-edited");
++    purple_signal_unregister(plugin, "message-deleted");
+     purple_signal_unregister(plugin, "chat-message-edited");
+     unregisterMessageTokenSignal(plugin);
+     return TRUE;
+-- 
+2.56.1
+

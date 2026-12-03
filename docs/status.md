@@ -22,8 +22,8 @@
 | Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
 | Sending files from the Share menu | ✔ | ✔ videos and audio go as documents |
 | Replies shown with the quote | ✔ | ✔ |
-| Edits | ✔ in place | ✔ as an "Edited: …" line |
-| Delete for everyone | ✔ removed | ✔ as a "message was deleted" line |
+| Edits | ✔ in place | ✔ in place (P4) |
+| Delete for everyone | ✔ removed | ✔ removed (P4) |
 | Reactions | ◐ | ◐ |
 | Disappearing messages | ◐ | ✗ Telegram's auto-delete timer is ignored |
 | Other devices (Desktop) | ✗ the phone is the only device | ✔ |
@@ -43,11 +43,8 @@ Each one is tested first (unit tests, then the phone) and presented before the n
    - Check: when does tdlib-purple send `viewMessages` under Haze? It waits for libpurple's conversation focus (`sendConversationReadReceipts`), which Haze never gives, so receipts may go on arrival or never.
    - Fix: send them when Messages acknowledges the messages (Telepathy `AcknowledgePendingMessages`), as telepathy-signal does: a Haze patch calling into tdlib-purple, through a plugin action or signal like the message-token one.
 2. **P2, read ticks on sent messages** — built 2026-12-03, device check pending. Haze gives each sent message its own token and tells tdlib-purple right before sending (`outgoing-token`); tdlib-purple follows it to the final message ID and, on `updateChatReadOutbox`, reports `message-read`; Haze sends a Read delivery report and commhistoryd marks the message read (patches 0017 and 0007). Private chats only; tokens are kept in memory, so messages sent before a Haze restart get no tick; Telegram reports no delivery to the phone, so there is no delivered tick.
-3. **P3, reading elsewhere clears the phone** — built 2026-12-03, device check pending. tdlib-purple reports `updateChatReadInbox` as `chat-read` (patch 0008), Haze announces `ReadElsewhere(token)` on the bus (patch 0018), and commhistoryd marks the received messages up to it read and removes the conversation's notifications (patch 0003). Haze now takes about 30 seconds to come back after a restart; cause not yet found.
-4. **P4, edits and deletes in place.**
-   - Check: does commhistoryd honour Telepathy's `supersedes` header (the replaced message's token)? If so, Haze sets it for edits.
-   - Deletes need the event removed by token: as P3, Haze writing commhistory, or a commhistoryd patch.
-   - The "Edited: …" and "deleted" lines remain the fallback.
+3. **P3, reading elsewhere clears the phone** — built 2026-12-03, device check pending. tdlib-purple reports `updateChatReadInbox` as `chat-read` (patch 0008), Haze announces `ReadElsewhere(token)` on the bus (patch 0018), and commhistoryd marks the received messages up to it read and removes the conversation's notifications (patch 0003). (A slow Haze restart seen then came from how it was restarted: a blocking `mc-tool reconnect`.)
+4. **P4, edits and deletes in place** — done, edits and deletes checked on the device 2026-12-03. Group messages now carry tdlib-purple's message token too (which P1 and P3 also need in groups). An edit becomes a silent message superseding the original, which commhistoryd edits in place keeping its time and read state; a delete for everyone becomes `MessageDeleted(token)`, which commhistoryd removes. Our own messages sent from the phone are named by Haze's token, kept for the session: after a Haze restart, edits of earlier ones arrive as a new message (shown as ours). Patches: tdlib-purple 0009–0011, Haze 0019–0020, commhistoryd 0004–0005.
 5. **P5, Telegram's auto-delete timer.** Messages in a chat with Telegram's timer go from the phone when Telegram deletes them. With P4's in-place deletes this needs no "deleted" line; check that the expiry arrives as `updateDeleteMessages`.
 6. **P6, groups before their first message, and a groups list.**
    - The Telegram account page lists the account's groups (tdlib's chat list, through a small helper D-Bus call, as the Signal page uses telepathy-signal's Groups interface) and opens one in Messages.

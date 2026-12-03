@@ -1,0 +1,86 @@
+From 90daf30abc5c916a44bdc08c63810064b722fbef Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 10:02:24 +0200
+Subject: [PATCH] Send our own edits as ours
+
+tdlib-purple marks edits of our own messages with an empty sender; they
+are now received from the self handle, so that an edit whose original
+is not in the history at least shows as our message.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/im-channel.c   | 11 ++++++-----
+ src/im-channel.h   |  4 ++--
+ src/read-service.c |  7 ++++---
+ 3 files changed, 12 insertions(+), 10 deletions(-)
+
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 693624d..e9406d8 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -813,16 +813,17 @@ _make_message (HazeIMChannel *self,
+   return message;
+ }
+ 
+-/* An edited message: commhistoryd replaces the one with this token in place,
+- * as the message is silent. */
++/* An edited message, ours or the peer's: commhistoryd replaces the one with
++ * this token in place, as the message is silent. */
+ void
+-haze_im_channel_receive_edit (HazeIMChannel *self, const gchar *token,
+-    const gchar *text)
++haze_im_channel_receive_edit (HazeIMChannel *self, gboolean ours,
++    const gchar *token, const gchar *text)
+ {
+   TpBaseConnection *base_conn = (TpBaseConnection *) self->priv->conn;
+   TpMessage *message = tp_cm_message_new (base_conn, 2);
+ 
+-  tp_cm_message_set_sender (message, self->priv->handle);
++  tp_cm_message_set_sender (message, ours
++      ? tp_base_connection_get_self_handle (base_conn) : self->priv->handle);
+   tp_message_set_uint32 (message, 0, "message-type",
+       TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL);
+   tp_message_set_string (message, 0, "supersedes", token);
+diff --git a/src/im-channel.h b/src/im-channel.h
+index 0dd8aac..a6d1c6c 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -73,8 +73,8 @@ void haze_im_channel_start (HazeIMChannel *self);
+ PurpleConversation *haze_im_channel_get_conversation (HazeIMChannel *self);
+ 
+ void haze_im_channel_report_read (HazeIMChannel *self, const gchar *token);
+-void haze_im_channel_receive_edit (HazeIMChannel *self, const gchar *token,
+-    const gchar *text);
++void haze_im_channel_receive_edit (HazeIMChannel *self, gboolean ours,
++    const gchar *token, const gchar *text);
+ void haze_im_channel_receive (HazeIMChannel *self, const char *token,
+     const char *xhtml_message,
+     PurpleMessageFlags flags, time_t mtime);
+diff --git a/src/read-service.c b/src/read-service.c
+index 10aa298..9cc475f 100644
+--- a/src/read-service.c
++++ b/src/read-service.c
+@@ -129,8 +129,8 @@ message_read (PurpleAccount *account, const char *who, const char *token,
+ 
+ /* tdlib-purple: a message was edited; replace the one shown with this token. */
+ static void
+-im_message_edited (PurpleAccount *account, const char *who, const char *token,
+-    const char *text, gpointer data)
++im_message_edited (PurpleAccount *account, const char *who, const char *sender,
++    const char *token, const char *text, gpointer data)
+ {
+   HazeConnection *conn = ACCOUNT_GET_HAZE_CONNECTION (account);
+   HazeIMChannel *channel;
+@@ -140,7 +140,8 @@ im_message_edited (PurpleAccount *account, const char *who, const char *token,
+     return;
+   channel = haze_im_channel_factory_ensure (conn->im_factory, who);
+   if (channel != NULL)
+-    haze_im_channel_receive_edit (channel, token, text);
++    haze_im_channel_receive_edit (channel, sender == NULL || sender[0] == '\0',
++        token, text);
+ }
+ 
+ static void
+-- 
+2.56.1
+

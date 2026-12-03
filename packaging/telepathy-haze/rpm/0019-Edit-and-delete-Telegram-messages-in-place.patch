@@ -1,0 +1,285 @@
+From b6d1338c78b6f4fd362062e96f88244177073809 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 09:20:16 +0200
+Subject: [PATCH] Edit and delete Telegram messages in place
+
+Group messages now carry the prpl's message token, as private ones do,
+so later updates can name them. An edit from the prpl becomes a silent
+message superseding the original, which commhistoryd edits in place; a
+deletion becomes MessageDeleted(token) on the bus, which commhistoryd
+removes from the history.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/im-channel.c         | 21 ++++++++++++++++
+ src/im-channel.h         |  2 ++
+ src/mu-channel-manager.c |  7 ++++--
+ src/mu-channel.c         | 41 +++++++++++++++++++++++++++----
+ src/mu-channel.h         |  7 ++++--
+ src/read-service.c       | 53 ++++++++++++++++++++++++++++++++++++++++
+ src/read-service.h       |  6 ++++-
+ 7 files changed, 127 insertions(+), 10 deletions(-)
+
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 338f754..693624d 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -813,6 +813,27 @@ _make_message (HazeIMChannel *self,
+   return message;
+ }
+ 
++/* An edited message: commhistoryd replaces the one with this token in place,
++ * as the message is silent. */
++void
++haze_im_channel_receive_edit (HazeIMChannel *self, const gchar *token,
++    const gchar *text)
++{
++  TpBaseConnection *base_conn = (TpBaseConnection *) self->priv->conn;
++  TpMessage *message = tp_cm_message_new (base_conn, 2);
++
++  tp_cm_message_set_sender (message, self->priv->handle);
++  tp_message_set_uint32 (message, 0, "message-type",
++      TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL);
++  tp_message_set_string (message, 0, "supersedes", token);
++  tp_message_set_string (message, 0, "message-token", token);
++  tp_message_set_boolean (message, 0, "silent", TRUE);
++  tp_message_set_int64 (message, 0, "message-received", time (NULL));
++  tp_message_set_string (message, 1, "content-type", "text/plain");
++  tp_message_set_string (message, 1, "content", text);
++  tp_message_mixin_take_received (G_OBJECT (self), message);
++}
++
+ /* The peer read the message we sent with this token: commhistoryd marks it
+  * read, which Messages shows as a tick. */
+ void
+diff --git a/src/im-channel.h b/src/im-channel.h
+index 5370433..0dd8aac 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -73,6 +73,8 @@ void haze_im_channel_start (HazeIMChannel *self);
+ PurpleConversation *haze_im_channel_get_conversation (HazeIMChannel *self);
+ 
+ void haze_im_channel_report_read (HazeIMChannel *self, const gchar *token);
++void haze_im_channel_receive_edit (HazeIMChannel *self, const gchar *token,
++    const gchar *text);
+ void haze_im_channel_receive (HazeIMChannel *self, const char *token,
+     const char *xhtml_message,
+     PurpleMessageFlags flags, time_t mtime);
+diff --git a/src/mu-channel-manager.c b/src/mu-channel-manager.c
+index 1a48721..2fa369b 100644
+--- a/src/mu-channel-manager.c
++++ b/src/mu-channel-manager.c
+@@ -416,8 +416,11 @@ static void
+ haze_mu_write_chat (PurpleConversation *conv, const char *who,
+     const char *xhtml_message, PurpleMessageFlags flags, time_t mtime)
+ {
+-    haze_mu_channel_receive (haze_mu_get_chanel(conv), who, xhtml_message,
+-                             flags, mtime);
++    PurpleAccount *account = purple_conversation_get_account (conv);
++
++    haze_mu_channel_receive (haze_mu_get_chanel(conv),
++                             ACCOUNT_GET_HAZE_CONNECTION (account)->message_token,
++                             who, xhtml_message, flags, mtime);
+ }
+ 
+ static void
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 4519aa6..4c5cc49 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -893,8 +893,8 @@ haze_mu_channel_get_conversation (HazeMUChannel *self)
+ }
+ 
+ static TpMessage *
+-_make_message (HazeMUChannel *self, char *text_plain, PurpleMessageFlags flags,
+-    time_t mtime)
++_make_message (HazeMUChannel *self, const char *token, char *text_plain,
++    PurpleMessageFlags flags, time_t mtime)
+ {
+     TpBaseConnection *base_conn = (TpBaseConnection *) self->priv->conn;
+     TpMessage *message = tp_cm_message_new (base_conn, 2);
+@@ -916,6 +916,10 @@ _make_message (HazeMUChannel *self, char *text_plain, PurpleMessageFlags flags,
+ 
+     tp_message_set_int64 (message, 0, "message-received", now);
+ 
++    /* As for private chats: the prpl's token for the message shown */
++    if (token != NULL)
++        tp_message_set_string (message, 0, "message-token", token);
++
+     /* Body */
+     tp_message_set_string (message, 1, "content-type", "text/plain");
+     tp_message_set_string (message, 1, "content", text_plain);
+@@ -948,8 +952,9 @@ _make_delivery_report (HazeMUChannel *self, char *text_plain)
+ }
+ 
+ void
+-haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+-    const char *xhtml_message, PurpleMessageFlags flags, time_t mtime)
++haze_mu_channel_receive (HazeMUChannel *self, const char *token,
++    const char *who, const char *xhtml_message, PurpleMessageFlags flags,
++    time_t mtime)
+ {
+     HazeMUChannelPrivate *priv = self->priv;
+     TpBaseConnection *conn = (TpBaseConnection *) (priv->conn);
+@@ -973,7 +978,7 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+     case HAZE_MESSAGE_ROUTE_RECEIVED:
+     case HAZE_MESSAGE_ROUTE_REMOTE_SENT:
+     {
+-        TpMessage *message = _make_message (self, text_plain, flags, mtime);
++        TpMessage *message = _make_message (self, token, text_plain, flags, mtime);
+ 
+         tp_cm_message_set_sender (message, haze_message_route_sender (route,
+             tp_base_connection_get_self_handle (conn), handle));
+@@ -1068,3 +1073,29 @@ haze_mu_channel_title_changed (HazeMUChannel *self)
+     tp_dbus_properties_mixin_emit_properties_changed (G_OBJECT (self),
+         TP_IFACE_CHANNEL_INTERFACE_ROOM_CONFIG, changed);
+ }
++
++/* An edited message: commhistoryd replaces the one with this token in place,
++ * as the message is silent. */
++void
++haze_mu_channel_receive_edit (HazeMUChannel *self, const char *sender,
++    const char *token, const char *text)
++{
++    TpBaseConnection *conn = (TpBaseConnection *) self->priv->conn;
++    TpHandleRepoIface *contact_handles =
++        tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
++    TpHandle handle = (sender != NULL && sender[0] != '\0')
++        ? tp_handle_ensure (contact_handles, sender, NULL, NULL) : 0;
++    TpMessage *message = tp_cm_message_new (conn, 2);
++
++    tp_cm_message_set_sender (message,
++        handle != 0 ? handle : tp_base_connection_get_self_handle (conn));
++    tp_message_set_uint32 (message, 0, "message-type",
++        TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL);
++    tp_message_set_string (message, 0, "supersedes", token);
++    tp_message_set_string (message, 0, "message-token", token);
++    tp_message_set_boolean (message, 0, "silent", TRUE);
++    tp_message_set_int64 (message, 0, "message-received", time (NULL));
++    tp_message_set_string (message, 1, "content-type", "text/plain");
++    tp_message_set_string (message, 1, "content", text);
++    tp_message_mixin_take_received ((GObject *) self, message);
++}
+diff --git a/src/mu-channel.h b/src/mu-channel.h
+index 464472f..043a4cc 100644
+--- a/src/mu-channel.h
++++ b/src/mu-channel.h
+@@ -76,8 +76,11 @@ PurpleConversation *haze_mu_channel_get_conversation (HazeMUChannel *self);
+ 
+ void haze_mu_channel_title_changed (HazeMUChannel *self);
+ 
+-void haze_mu_channel_receive (HazeMUChannel *self, const char *who,
+-    const char *xhtml_message, PurpleMessageFlags flags, time_t mtime);
++void haze_mu_channel_receive (HazeMUChannel *self, const char *token,
++    const char *who, const char *xhtml_message, PurpleMessageFlags flags,
++    time_t mtime);
++void haze_mu_channel_receive_edit (HazeMUChannel *self, const char *sender,
++    const char *token, const char *text);
+ 
+ void haze_mu_channel_add_users (HazeMUChannel *self, GList *cbuddies,
+     gboolean new_arrivals);
+diff --git a/src/read-service.c b/src/read-service.c
+index f8bc3b7..10aa298 100644
+--- a/src/read-service.c
++++ b/src/read-service.c
+@@ -24,6 +24,8 @@
+ #include "debug.h"
+ #include "im-channel.h"
+ #include "im-channel-factory.h"
++#include "mu-channel.h"
++#include "mu-channel-manager.h"
+ 
+ #define HISTORY_PATH "/io/github/sailfish_telepathy/History"
+ #define HISTORY_INTERFACE "io.github.sailfish_telepathy.History"
+@@ -125,6 +127,37 @@ message_read (PurpleAccount *account, const char *who, const char *token,
+     haze_im_channel_report_read (channel, token);
+ }
+ 
++/* tdlib-purple: a message was edited; replace the one shown with this token. */
++static void
++im_message_edited (PurpleAccount *account, const char *who, const char *token,
++    const char *text, gpointer data)
++{
++  HazeConnection *conn = ACCOUNT_GET_HAZE_CONNECTION (account);
++  HazeIMChannel *channel;
++
++  (void) data;
++  if (conn == NULL || who == NULL || token == NULL || text == NULL)
++    return;
++  channel = haze_im_channel_factory_ensure (conn->im_factory, who);
++  if (channel != NULL)
++    haze_im_channel_receive_edit (channel, token, text);
++}
++
++static void
++chat_message_edited (PurpleAccount *account, const char *room,
++    const char *sender, const char *token, const char *text, gpointer data)
++{
++  HazeConnection *conn = ACCOUNT_GET_HAZE_CONNECTION (account);
++  HazeMUChannel *channel;
++
++  (void) data;
++  if (conn == NULL || room == NULL || token == NULL || text == NULL)
++    return;
++  channel = haze_mu_channel_manager_ensure (conn->muc_manager, room);
++  if (channel != NULL)
++    haze_mu_channel_receive_edit (channel, sender, token, text);
++}
++
+ static GDBusConnection *bus = NULL;
+ 
+ /* tdlib-purple: the chat was read up to the message with this token, here or
+@@ -141,6 +174,20 @@ chat_read (PurpleAccount *account, const char *token, gpointer data)
+       g_variant_new ("(s)", token), NULL);
+ }
+ 
++/* tdlib-purple: a message was deleted for everyone. commhistoryd removes it
++ * from the history. */
++static void
++message_deleted (PurpleAccount *account, const char *token, gpointer data)
++{
++  (void) account;
++  (void) data;
++  if (bus == NULL || token == NULL)
++    return;
++  g_dbus_connection_emit_signal (bus, NULL, "/io/github/sailfish_telepathy/Haze",
++      "io.github.sailfish_telepathy.Haze.History", "MessageDeleted",
++      g_variant_new ("(s)", token), NULL);
++}
++
+ void
+ haze_read_service_start (GDBusConnection *connection)
+ {
+@@ -155,6 +202,12 @@ haze_read_service_start (GDBusConnection *connection)
+           PURPLE_CALLBACK (message_read), NULL);
+       purple_signal_connect (l->data, "chat-read", &handle,
+           PURPLE_CALLBACK (chat_read), NULL);
++      purple_signal_connect (l->data, "im-message-edited", &handle,
++          PURPLE_CALLBACK (im_message_edited), NULL);
++      purple_signal_connect (l->data, "chat-message-edited", &handle,
++          PURPLE_CALLBACK (chat_message_edited), NULL);
++      purple_signal_connect (l->data, "message-deleted", &handle,
++          PURPLE_CALLBACK (message_deleted), NULL);
+     }
+ 
+   g_dbus_connection_signal_subscribe (connection, NULL, HISTORY_INTERFACE,
+diff --git a/src/read-service.h b/src/read-service.h
+index 693938c..da1cdb7 100644
+--- a/src/read-service.h
++++ b/src/read-service.h
+@@ -22,7 +22,11 @@
+  *   becomes a Read delivery report, so that Messages shows it read;
+  * - the plugin's "chat-read" (account, token), also for chats read on another
+  *   device, becomes ReadElsewhere(token) on the bus, which commhistoryd
+- *   marks read. */
++ *   marks read;
++ * - the plugin's edits ("im-message-edited", "chat-message-edited") become
++ *   silent messages superseding the original, which commhistoryd edits in
++ *   place, and "message-deleted" becomes MessageDeleted(token) on the bus,
++ *   which commhistoryd removes. */
+ void haze_read_service_start (GDBusConnection *connection);
+ 
+ #endif
+-- 
+2.56.1
+
