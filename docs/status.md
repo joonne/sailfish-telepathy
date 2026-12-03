@@ -11,7 +11,7 @@
 | Account in Settings | ✔ registers as the main device | ✔ phone, code, 2FA |
 | 1:1 and group text | ✔ | ✔ |
 | Contacts in People | ✔ profile names | ✔ |
-| Contact avatars | ✗ | ◐ tdlib-purple sets buddy icons |
+| Contact avatars | ◐ in notifications (P7); not shown in People or Messages | ◐ in notifications; not shown in People or Messages |
 | Start a chat with someone who has not written | ✗ no contact discovery | ✔ |
 | Group invitations | ✔ accept and decline, also to our number | — added directly |
 | Groups list on the account page, opening in Messages | ✔ | ✔ (P6) |
@@ -50,7 +50,8 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 
 ### Signal catching up
 
-7. **P7, avatars.** Presage fetches profile and group avatars (`retrieve_profile_avatar_by_uuid`, `retrieve_group_avatar`); telepathy-signal offers them through Telepathy's Avatars interface, which contactsd shows in People.
+7. **P7, avatars** — done 2026-12-03, telepathy-signal release 36. Profile pictures are fetched when a peer is named and offered through Telepathy's Avatars interface (token = SHA-256); contactsd fetched all of them (15 of 21 contacts had one), as it does Telegram's. Group pictures are left out (rooms are not in People). Peers without a stored profile key get none.
+   - **People and Messages show no chat-account pictures**, for Telegram as for Signal; only notifications do. qtcontacts-sqlite promotes avatars to the merged contact (`QContactAvatar` is not in `getUnpromotedDetailTypes`), so the choice is in how the contacts QML plugin (nemo-qml-plugin-contacts, open source) or the proprietary UI picks a picture. Next step: read nemo-qml-plugin-contacts' avatar choice.
 8. **P8, starting chats: contact discovery.**
    - Presage's `cdsi` feature needs `libsignal-net` and BoringSSL; bindgen needs a host libclang that conflicts with the SDK tooling. Pregenerated bindings are the likely way through.
    - Then a chat started from People with a phone number finds the Signal account.
