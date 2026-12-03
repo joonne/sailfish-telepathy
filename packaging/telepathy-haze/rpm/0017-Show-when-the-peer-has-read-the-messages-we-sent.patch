@@ -1,0 +1,240 @@
+From 6bdcd872dd7442304cb36225d60100bd2cbb2157 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 08:07:03 +0200
+Subject: [PATCH] Show when the peer has read the messages we sent
+
+Sent messages had no token, so nothing could name them later. Each
+message sent now gets a token of its own, which the protocol plugin
+learns right before the send ("outgoing-token"). When the plugin
+reports the peer read it ("message-read"), Haze sends a Read delivery
+report for that token, and commhistoryd marks the message read.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/im-channel.c           | 47 +++++++++++++++++++++++++++++++-------
+ src/im-channel.h           |  1 +
+ src/message-route.c        |  6 +++++
+ src/message-route.h        |  5 ++++
+ src/read-service.c         | 25 ++++++++++++++++++++
+ src/read-service.h         | 10 ++++----
+ tests/test-message-route.c | 17 ++++++++++++++
+ 7 files changed, 99 insertions(+), 12 deletions(-)
+
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 145e8cc..338f754 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -34,6 +34,9 @@
+ #include "message-route.h"
+ #include "privacy.h"
+ 
++#include <libpurple/prpl.h>
++#include <libpurple/signals.h>
++
+ /* properties */
+ enum
+ {
+@@ -426,14 +429,26 @@ haze_im_channel_send (GObject *obj,
+    */
+   reapostrophised = purple_strreplace (line_broken, "&apos;", "'");
+ 
+-  purple_conv_im_send_with_flags (PURPLE_CONV_IM (self->priv->conv),
+-      reapostrophised, flags);
+-
+-  g_free (reapostrophised);
+-  g_free (line_broken);
+-  g_free (escaped);
+-
+-  tp_message_mixin_sent (obj, message, 0, "", NULL);
++  /* The protocol learns the message's token right before sending it, and
++   * gives it back as "message-read" once the peer has read it. */
++  {
++    static guint serial = 0;
++    PurpleAccount *account = purple_conversation_get_account (self->priv->conv);
++    PurplePlugin *prpl = purple_find_prpl (purple_account_get_protocol_id (account));
++    gchar *token = haze_outgoing_token (g_get_real_time (), ++serial);
++
++    if (prpl != NULL)
++      purple_signal_emit (prpl, "outgoing-token", account, token);
++    purple_conv_im_send_with_flags (PURPLE_CONV_IM (self->priv->conv),
++        reapostrophised, flags);
++
++    g_free (reapostrophised);
++    g_free (line_broken);
++    g_free (escaped);
++
++    tp_message_mixin_sent (obj, message, 0, token, NULL);
++    g_free (token);
++  }
+   return;
+ 
+ err:
+@@ -798,6 +813,22 @@ _make_message (HazeIMChannel *self,
+   return message;
+ }
+ 
++/* The peer read the message we sent with this token: commhistoryd marks it
++ * read, which Messages shows as a tick. */
++void
++haze_im_channel_report_read (HazeIMChannel *self, const gchar *token)
++{
++  TpBaseConnection *base_conn = (TpBaseConnection *) self->priv->conn;
++  TpMessage *report = tp_cm_message_new (base_conn, 1);
++
++  tp_cm_message_set_sender (report, self->priv->handle);
++  tp_message_set_uint32 (report, 0, "message-type",
++      TP_CHANNEL_TEXT_MESSAGE_TYPE_DELIVERY_REPORT);
++  tp_message_set_uint32 (report, 0, "delivery-status", TP_DELIVERY_STATUS_READ);
++  tp_message_set_string (report, 0, "delivery-token", token);
++  tp_message_mixin_take_received (G_OBJECT (self), report);
++}
++
+ static TpMessage *
+ _make_delivery_report (HazeIMChannel *self,
+                        char *text_plain)
+diff --git a/src/im-channel.h b/src/im-channel.h
+index 3c51341..5370433 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -72,6 +72,7 @@ void haze_im_channel_start (HazeIMChannel *self);
+ /* The libpurple conversation the channel sends through. */
+ PurpleConversation *haze_im_channel_get_conversation (HazeIMChannel *self);
+ 
++void haze_im_channel_report_read (HazeIMChannel *self, const gchar *token);
+ void haze_im_channel_receive (HazeIMChannel *self, const char *token,
+     const char *xhtml_message,
+     PurpleMessageFlags flags, time_t mtime);
+diff --git a/src/message-route.c b/src/message-route.c
+index db02887..5b75bc7 100644
+--- a/src/message-route.c
++++ b/src/message-route.c
+@@ -84,3 +84,9 @@ haze_message_has_sent_time (guint flags,
+   return mtime > 0
+       && (has_flag (flags, PURPLE_MESSAGE_DELAYED) || mtime != now);
+ }
++
++gchar *
++haze_outgoing_token (gint64 now, guint serial)
++{
++  return g_strdup_printf ("haze-%" G_GINT64_FORMAT "-%u", now, serial);
++}
+diff --git a/src/message-route.h b/src/message-route.h
+index d405e09..c98dbda 100644
+--- a/src/message-route.h
++++ b/src/message-route.h
+@@ -27,6 +27,11 @@ HazeMessageRoute haze_message_route (guint flags);
+ 
+ gboolean haze_message_has_sent_time (guint flags, time_t mtime, time_t now);
+ 
++/* The token for a message we send: unique per send, given back by the
++ * protocol when the peer has read the message (tdlib-purple's
++ * "message-read"). now is in microseconds; free with g_free (). */
++gchar *haze_outgoing_token (gint64 now, guint serial);
++
+ gboolean haze_message_route_is_silent (HazeMessageRoute route);
+ 
+ guint haze_message_route_sender (HazeMessageRoute route, guint self_handle,
+diff --git a/src/read-service.c b/src/read-service.c
+index c1fa8d2..676efe7 100644
+--- a/src/read-service.c
++++ b/src/read-service.c
+@@ -22,6 +22,8 @@
+ 
+ #include "connection.h"
+ #include "debug.h"
++#include "im-channel.h"
++#include "im-channel-factory.h"
+ 
+ #define HISTORY_PATH "/io/github/sailfish_telepathy/History"
+ #define HISTORY_INTERFACE "io.github.sailfish_telepathy.History"
+@@ -107,9 +109,32 @@ conversation_read (GDBusConnection *connection, const gchar *sender,
+       connection_found, g_strdup (token));
+ }
+ 
++/* tdlib-purple: the peer read the message we sent with this token. */
++static void
++message_read (PurpleAccount *account, const char *who, const char *token,
++    gpointer data)
++{
++  HazeConnection *conn = ACCOUNT_GET_HAZE_CONNECTION (account);
++  HazeIMChannel *channel;
++
++  (void) data;
++  if (conn == NULL || who == NULL || token == NULL)
++    return;
++  channel = haze_im_channel_factory_ensure (conn->im_factory, who);
++  if (channel != NULL)
++    haze_im_channel_report_read (channel, token);
++}
++
+ void
+ haze_read_service_start (GDBusConnection *connection)
+ {
++  static int handle;
++
++  /* Protocols without the signal ignore the connection. */
++  for (GList *l = purple_plugins_get_protocols (); l != NULL; l = l->next)
++    purple_signal_connect (l->data, "message-read", &handle,
++        PURPLE_CALLBACK (message_read), NULL);
++
+   g_dbus_connection_signal_subscribe (connection, NULL, HISTORY_INTERFACE,
+       "ConversationRead", HISTORY_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+       conversation_read, NULL, NULL);
+diff --git a/src/read-service.h b/src/read-service.h
+index fa7e98f..8073e10 100644
+--- a/src/read-service.h
++++ b/src/read-service.h
+@@ -14,10 +14,12 @@
+ 
+ #include <gio/gio.h>
+ 
+-/* Listens on the bus for commhistoryd's
+- * io.github.sailfish_telepathy.History.ConversationRead(localUid, remoteUid,
+- * token) and emits the protocol plugin's "mark-read" signal (tdlib-purple)
+- * for the account, so that the sender sees the chat read. */
++/* Read state between Messages and the protocol, both ways:
++ * - commhistoryd's io.github.sailfish_telepathy.History.ConversationRead
++ *   (localUid, remoteUid, token) becomes the protocol plugin's "mark-read"
++ *   signal (tdlib-purple), so that the sender sees the chat read;
++ * - the plugin's "message-read" (account, who, token) for a message we sent
++ *   becomes a Read delivery report, so that Messages shows it read. */
+ void haze_read_service_start (GDBusConnection *connection);
+ 
+ #endif
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+index c23a648..4e03967 100644
+--- a/tests/test-message-route.c
++++ b/tests/test-message-route.c
+@@ -135,6 +135,20 @@ test_own_chat_message_stays_own (void)
+       ==, HAZE_MESSAGE_ROUTE_LOCAL_ECHO);
+ }
+ 
++/* Each message we send gets a token of its own, which the protocol gives
++ * back when the peer has read it. */
++static void
++test_outgoing_token_is_unique_per_send (void)
++{
++  gchar *first = haze_outgoing_token (1700000000123456, 1);
++  gchar *second = haze_outgoing_token (1700000000123456, 2);
++
++  g_assert_cmpstr (first, ==, "haze-1700000000123456-1");
++  g_assert_cmpstr (second, !=, first);
++  g_free (first);
++  g_free (second);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -191,5 +205,8 @@ main (int argc, char **argv)
+   g_test_add_func ("/message-route/silent/received",
+       test_received_is_not_silent);
+ 
++  g_test_add_func ("/message-route/outgoing-token",
++      test_outgoing_token_is_unique_per_send);
++
+   return g_test_run ();
+ }
+-- 
+2.56.1
+

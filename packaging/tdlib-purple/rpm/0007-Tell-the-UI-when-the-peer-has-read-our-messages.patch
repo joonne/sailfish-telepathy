@@ -1,0 +1,392 @@
+From dbcfb51594c9db746e471dcbd1a376623746ae34 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 3 Dec 2026 08:05:31 +0200
+Subject: [PATCH] Tell the UI when the peer has read our messages
+
+A UI that gives its token for a message it sends (the "outgoing-token"
+signal, right before sending) hears "message-read" with that token once
+the peer has read the private chat up to the message
+(updateChatReadOutbox). The token follows the message from its temporary
+to its final ID. Groups are not covered yet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                |  1 +
+ account-data.h                | 10 ++++++++--
+ client-utils.cpp              |  3 ++-
+ identifiers.cpp               |  5 +++++
+ identifiers.h                 |  2 ++
+ outgoing-tokens.cpp           | 28 ++++++++++++++++++++++++++++
+ outgoing-tokens.h             | 31 +++++++++++++++++++++++++++++++
+ td-client.cpp                 | 31 ++++++++++++++++++++++++++++---
+ td-client.h                   |  5 +++++
+ tdlib-purple.cpp              | 28 +++++++++++++++++++++++++++-
+ test/CMakeLists.txt           |  2 ++
+ test/outgoing-tokens-test.cpp | 28 ++++++++++++++++++++++++++++
+ 12 files changed, 167 insertions(+), 7 deletions(-)
+ create mode 100644 outgoing-tokens.cpp
+ create mode 100644 outgoing-tokens.h
+ create mode 100644 test/outgoing-tokens-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 55b0fd8..f9ecbed 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -72,6 +72,7 @@ add_library(telegram-tdlib SHARED
+     message-revision.cpp
+     message-edit.cpp
+     message-reaction.cpp
++    outgoing-tokens.cpp
+     message-token-signal.cpp
+ )
+ 
+diff --git a/account-data.h b/account-data.h
+index 58ebe9f..f15627b 100644
+--- a/account-data.h
++++ b/account-data.h
+@@ -104,9 +104,12 @@ class SendMessageRequest: public PendingRequest {
+ public:
+     ChatId      chatId;
+     std::string tempFile;
++    std::string outgoingToken; // the UI's token for the message, if it gave one
+ 
+-    SendMessageRequest(uint64_t requestId, ChatId chatId, const char *tempFile)
+-    : PendingRequest(requestId), chatId(chatId), tempFile(tempFile ? tempFile : "") {}
++    SendMessageRequest(uint64_t requestId, ChatId chatId, const char *tempFile,
++                       const std::string &outgoingToken = std::string())
++    : PendingRequest(requestId), chatId(chatId), tempFile(tempFile ? tempFile : ""),
++      outgoingToken(outgoingToken) {}
+ };
+ 
+ class UploadRequest: public PendingRequest {
+@@ -302,6 +305,9 @@ public:
+         unsigned maxMessageLength = 0;
+         int64_t  myId             = 0;
+     } options;
++    // The UI's token for the message being sent ("outgoing-token" signal),
++    // taken by the first send request
++    std::string outgoingToken;
+ 
+     PurpleAccount *const  purpleAccount;
+     TdTransceiver        &transceiver;
+diff --git a/client-utils.cpp b/client-utils.cpp
+index a0d5e75..c7cbde6 100644
+--- a/client-utils.cpp
++++ b/client-utils.cpp
+@@ -822,7 +822,8 @@ int transmitMessage(ChatId chatId, const char *message, TdTransceiver &transceiv
+         }
+ 
+         uint64_t requestId = transceiver.sendQuery(std::move(sendMessageRequest), response);
+-        account.addPendingRequest<SendMessageRequest>(requestId, chatId, tempFileName);
++        account.addPendingRequest<SendMessageRequest>(requestId, chatId, tempFileName, account.outgoingToken);
++        account.outgoingToken.clear();
+         if (tempFileName)
+             g_free(tempFileName);
+     }
+diff --git a/identifiers.cpp b/identifiers.cpp
+index 25c5e65..61e80da 100644
+--- a/identifiers.cpp
++++ b/identifiers.cpp
+@@ -112,6 +112,11 @@ ChatId getChatId(const td::td_api::updateDeleteMessages &update)
+     return ChatId(update.chat_id_);
+ }
+ 
++ChatId getChatId(const td::td_api::updateChatReadOutbox &update)
++{
++    return ChatId(update.chat_id_);
++}
++
+ ChatId getChatId(const td::td_api::messageOriginChannel &forwardOrigin)
+ {
+     return ChatId(forwardOrigin.chat_id_);
+diff --git a/identifiers.h b/identifiers.h
+index d00318d..4e5d030 100644
+--- a/identifiers.h
++++ b/identifiers.h
+@@ -78,6 +78,7 @@ DEFINE_ID_CLASS(ChatId, int64_t)
+     friend ChatId getChatId(const td::td_api::updateChatAction &update);
+     friend ChatId getChatId(const td::td_api::updateChatLastMessage &update);
+     friend ChatId getChatId(const td::td_api::updateDeleteMessages &update);
++    friend ChatId getChatId(const td::td_api::updateChatReadOutbox &update);
+ };
+ 
+ DEFINE_ID_CLASS(BasicGroupId, int64_t)
+@@ -130,6 +131,7 @@ ChatId       getChatId(const td::td_api::message &message);
+ ChatId       getChatId(const td::td_api::updateChatAction &update);
+ ChatId       getChatId(const td::td_api::updateChatLastMessage &update);
+ ChatId       getChatId(const td::td_api::updateDeleteMessages &update);
++ChatId       getChatId(const td::td_api::updateChatReadOutbox &update);
+ 
+ BasicGroupId getBasicGroupId(const td::td_api::updateBasicGroupFullInfo &update);
+ BasicGroupId getBasicGroupId(const td::td_api::chatTypeBasicGroup &chatType);
+diff --git a/outgoing-tokens.cpp b/outgoing-tokens.cpp
+new file mode 100644
+index 0000000..dc628b5
+--- /dev/null
++++ b/outgoing-tokens.cpp
+@@ -0,0 +1,28 @@
++#include "outgoing-tokens.h"
++
++void OutgoingTokens::created(int64_t chatId, int64_t temporaryId, const std::string &token)
++{
++    m_temporary[temporaryId] = Message{chatId, token};
++}
++
++void OutgoingTokens::sent(int64_t temporaryId, int64_t messageId)
++{
++    auto message = m_temporary.find(temporaryId);
++    if (message == m_temporary.end())
++        return;
++    m_sent[messageId] = message->second;
++    m_temporary.erase(message);
++}
++
++std::vector<std::string> OutgoingTokens::readUpTo(int64_t chatId, int64_t lastReadId)
++{
++    std::vector<std::string> tokens;
++    for (auto it = m_sent.begin(); (it != m_sent.end()) && (it->first <= lastReadId);) {
++        if (it->second.chatId == chatId) {
++            tokens.push_back(it->second.token);
++            it = m_sent.erase(it);
++        } else
++            ++it;
++    }
++    return tokens;
++}
+diff --git a/outgoing-tokens.h b/outgoing-tokens.h
+new file mode 100644
+index 0000000..035ab36
+--- /dev/null
++++ b/outgoing-tokens.h
+@@ -0,0 +1,31 @@
++#ifndef _OUTGOING_TOKENS_H
++#define _OUTGOING_TOKENS_H
++
++#include <stdint.h>
++#include <map>
++#include <string>
++#include <vector>
++
++// A UI's tokens for the messages we send (telepathy-haze's "outgoing-token"
++// signal), followed from the temporary to Telegram's final message ID, so
++// that the UI hears when the peer has read them.
++class OutgoingTokens {
++public:
++    // Sending the message with this token created a temporary message.
++    void created(int64_t chatId, int64_t temporaryId, const std::string &token);
++    // The temporary message was sent as the message with this final ID.
++    void sent(int64_t temporaryId, int64_t messageId);
++    // The tokens of our sent messages in the chat up to the last one the peer
++    // read, each once.
++    std::vector<std::string> readUpTo(int64_t chatId, int64_t lastReadId);
++
++private:
++    struct Message {
++        int64_t     chatId;
++        std::string token;
++    };
++    std::map<int64_t, Message>      m_temporary; // by temporary message ID
++    std::map<int64_t, Message>      m_sent;      // by final message ID
++};
++
++#endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 197a3ff..64b6a5e 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -162,9 +162,15 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+         purple_debug_misc(config::pluginId, "Incoming update: message %" G_GINT64_FORMAT " send succeeded\n",
+                           sendSucceeded.old_message_id_);
+         removeTempFile(sendSucceeded.old_message_id_);
++        if (sendSucceeded.message_)
++            m_outgoingTokens.sent(sendSucceeded.old_message_id_, sendSucceeded.message_->id_);
+         break;
+     }
+ 
++    case td::td_api::updateChatReadOutbox::ID:
++        showReadOutbox(static_cast<const td::td_api::updateChatReadOutbox &>(update));
++        break;
++
+     case td::td_api::updateMessageSendFailed::ID: {
+         auto &sendFailed = static_cast<const td::td_api::updateMessageSendFailed &>(update);
+         purple_debug_misc(config::pluginId, "Incoming update: message %" G_GINT64_FORMAT " send failed\n",
+@@ -1025,6 +1031,24 @@ void PurpleTdClient::onAnimatedStickerConverted(AccountThread *arg)
+     }
+ }
+ 
++// The peer read the chat up to a message: our messages up to it are read,
++// which the UI hears as "message-read" with the token it gave them.
++void PurpleTdClient::showReadOutbox(const td::td_api::updateChatReadOutbox &update)
++{
++    std::vector<std::string> tokens = m_outgoingTokens.readUpTo(update.chat_id_,
++                                                                update.last_read_outbox_message_id_);
++    const td::td_api::chat *chat = m_data.getChat(getChatId(update));
++    if (tokens.empty() || !chat)
++        return;
++    const td::td_api::user *user = m_data.getUser(getUserIdByPrivateChat(*chat));
++    if (!user)
++        return; // groups: not yet
++    std::string who = getPurpleBuddyName(*user);
++    PurplePlugin *plugin = purple_find_prpl(config::pluginId);
++    for (const std::string &token: tokens)
++        purple_signal_emit(plugin, "message-read", m_data.purpleAccount, who.c_str(), token.c_str());
++}
++
+ void PurpleTdClient::markRead(const char *token)
+ {
+     int64_t chatId    = 0;
+@@ -1297,10 +1321,11 @@ void PurpleTdClient::sendMessageResponse(uint64_t requestId, td::td_api::object_
+     if (!request)
+         return;
+     if (object && (object->get_id() == td::td_api::message::ID)) {
+-        if (!request->tempFile.empty()) {
+-            const td::td_api::message &message = static_cast<td::td_api::message &>(*object);
++        const td::td_api::message &message = static_cast<td::td_api::message &>(*object);
++        if (!request->tempFile.empty())
+             m_data.addTempFileUpload(message.id_, request->tempFile);
+-        }
++        if (!request->outgoingToken.empty())
++            m_outgoingTokens.created(request->chatId.value(), message.id_, request->outgoingToken);
+     } else {
+         // TRANSLATOR: In-chat error message, argument will be a user-sent message
+         std::string errorMessage = formatMessage(_("Failed to send message: {}"), getDisplayedError(object));
+diff --git a/td-client.h b/td-client.h
+index be1a9be..fb87247 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -4,6 +4,7 @@
+ #include "account-data.h"
+ #include "client-utils.h"
+ #include "message-reaction.h"
++#include "outgoing-tokens.h"
+ #include <map>
+ #include <utility>
+ #include <td/telegram/Log.h>
+@@ -28,6 +29,9 @@ public:
+     void sendReadReceipts(PurpleConversation *conversation);
+     // Marks the chat read up to the message with this token (message-token.h).
+     void markRead(const char *token);
++    void showReadOutbox(const td::td_api::updateChatReadOutbox &update);
++    // The UI's token for the message about to be sent.
++    void setOutgoingToken(const char *token) { m_data.outgoingToken = token ? token : ""; }
+ 
+     void addContact(const std::string &purpleName, const std::string &alias, const std::string &groupName);
+     void renameContact(const char *buddyName, const char *newAlias);
+@@ -176,6 +180,7 @@ private:
+         int32_t                      shownUntil = 0; // date of the latest shown
+     };
+     std::map<std::pair<int64_t, int64_t>, ReactionState> m_reactions;
++    OutgoingTokens m_outgoingTokens;
+ };
+ 
+ #endif
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index 97d523e..f5d5c3c 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -345,7 +345,10 @@ static int tgprpl_send_im (PurpleConnection *gc, const char *who, const char *me
+ {
+     PurpleTdClient *tdClient = static_cast<PurpleTdClient *>(purple_connection_get_protocol_data(gc));
+     purple_debug_misc(config::pluginId, "tgprpl_send_im to '%s' flags=0x%x\n", who, (unsigned)flags);
+-    return tdClient->sendMessage(who, message);
++    int result = tdClient->sendMessage(who, message);
++    // A token the send did not take is not for the next message
++    tdClient->setOutgoingToken(nullptr);
++    return result;
+ }
+ 
+ static unsigned int tgprpl_send_typing (PurpleConnection *gc, const char *who, PurpleTypingState typing)
+@@ -903,6 +906,19 @@ static void markReadCb(PurpleAccount *account, const char *token, gpointer)
+         tdClient->markRead(token);
+ }
+ 
++// "outgoing-token" signal: the UI's token for the message it is about to send
++// (telepathy-haze), emitted right before purple_conv_im_send. "message-read"
++// gives it back when the peer has read that message:
++//
++//   void (PurpleAccount *account, const char *token)
++//   void (PurpleAccount *account, const char *who, const char *token)
++static void outgoingTokenCb(PurpleAccount *account, const char *token, gpointer)
++{
++    PurpleTdClient *tdClient = getTdClient(account);
++    if (tdClient)
++        tdClient->setOutgoingToken(token);
++}
++
+ static gboolean tgprpl_load (PurplePlugin *plugin)
+ {
+     registerMessageTokenSignal(plugin);
+@@ -910,6 +926,14 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_connect(plugin, "mark-read", plugin, PURPLE_CALLBACK(markReadCb), NULL);
++    purple_signal_register(plugin, "outgoing-token", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING));
++    purple_signal_connect(plugin, "outgoing-token", plugin, PURPLE_CALLBACK(outgoingTokenCb), NULL);
++    purple_signal_register(plugin, "message-read", purple_marshal_VOID__POINTER_POINTER_POINTER, NULL, 3,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING),
++                           purple_value_new(PURPLE_TYPE_STRING));
+ 
+     purple_cmd_register("kick", "s", PURPLE_CMD_P_PLUGIN,
+                         (PurpleCmdFlag)(PURPLE_CMD_FLAG_CHAT | PURPLE_CMD_FLAG_PRPL_ONLY),
+@@ -929,6 +953,8 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+ static gboolean tgprpl_unload (PurplePlugin *plugin)
+ {
+     purple_signal_unregister(plugin, "mark-read");
++    purple_signal_unregister(plugin, "outgoing-token");
++    purple_signal_unregister(plugin, "message-read");
+     unregisterMessageTokenSignal(plugin);
+     return TRUE;
+ }
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 9ef9572..07b7925 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -81,6 +81,8 @@ add_custom_target(run-tests ${CMAKE_CURRENT_BINARY_DIR}/tests DEPENDS tests)
+ add_executable(unit-tests EXCLUDE_FROM_ALL
+     message-token-test.cpp
+     ../message-token.cpp
++    outgoing-tokens-test.cpp
++    ../outgoing-tokens.cpp
+     message-revision-test.cpp
+     ../message-revision.cpp
+ )
+diff --git a/test/outgoing-tokens-test.cpp b/test/outgoing-tokens-test.cpp
+new file mode 100644
+index 0000000..5ef95cb
+--- /dev/null
++++ b/test/outgoing-tokens-test.cpp
+@@ -0,0 +1,28 @@
++#include "outgoing-tokens.h"
++#include <gtest/gtest.h>
++
++// The UI's token for a message we send follows it from its temporary to
++// Telegram's final message ID; when the peer has read the chat up to a
++// message, the tokens of our messages up to it are read.
++TEST(OutgoingTokens, FollowASendToItsFinalIdAndReadState)
++{
++    OutgoingTokens tokens;
++    tokens.created(5, 1001, "haze-1");  // temporary message 1001 in chat 5
++    tokens.created(5, 1002, "haze-2");
++    tokens.sent(1001, 2001);        // temporary 1001 is now message 2001
++    tokens.sent(1002, 2002);
++
++    EXPECT_EQ((std::vector<std::string>{"haze-1"}), tokens.readUpTo(5, 2001));
++    EXPECT_EQ((std::vector<std::string>{"haze-2"}), tokens.readUpTo(5, 2005));
++    EXPECT_EQ((std::vector<std::string>{}), tokens.readUpTo(5, 2005));
++}
++
++TEST(OutgoingTokens, ReadStateIsPerChat)
++{
++    OutgoingTokens tokens;
++    tokens.created(5, 1001, "haze-1");
++    tokens.sent(1001, 2001);
++
++    EXPECT_EQ((std::vector<std::string>{}), tokens.readUpTo(6, 3000));
++    EXPECT_EQ((std::vector<std::string>{"haze-1"}), tokens.readUpTo(5, 3000));
++}
+-- 
+2.56.1
+

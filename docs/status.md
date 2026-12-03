@@ -16,7 +16,7 @@
 | Group invitations | ✔ accept and decline, also to our number | — added directly |
 | Groups list on the account page, opening in Messages | ✔ | ✗ |
 | New group shows in Messages before its first message | ✔ | ✗ |
-| Delivery and read ticks on sent messages | ✔ | ✗ |
+| Delivery and read ticks on sent messages | ✔ | ◐ read ticks in private chats (P2) |
 | Read receipts we send | ◐ when read in Messages (P1) | ◐ when read in Messages (P1); none on arrival |
 | Reading elsewhere clears the phone | — no other devices | ✗ |
 | Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
@@ -42,8 +42,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 1. **P1, read receipts when read in Messages** — built 2026-12-02, device check pending. Signal never sent read receipts (only delivery); telepathy-signal now sends them once commhistory has the message read. Telegram: commhistoryd announces `ConversationRead` (patch 0002), Haze passes it to tdlib-purple's new `mark-read` signal (patches 0016 and 0006), and focus-based receipts are off under Haze.
    - Check: when does tdlib-purple send `viewMessages` under Haze? It waits for libpurple's conversation focus (`sendConversationReadReceipts`), which Haze never gives, so receipts may go on arrival or never.
    - Fix: send them when Messages acknowledges the messages (Telepathy `AcknowledgePendingMessages`), as telepathy-signal does: a Haze patch calling into tdlib-purple, through a plugin action or signal like the message-token one.
-2. **P2, read ticks on sent messages.**
-   - tdlib's `updateChatReadOutbox` gives the last message the peer read. tdlib-purple announces it; Haze sends a delivery report with status Read for our messages up to it, by message token, so Messages shows the checkmark.
+2. **P2, read ticks on sent messages** — built 2026-12-03, device check pending. Haze gives each sent message its own token and tells tdlib-purple right before sending (`outgoing-token`); tdlib-purple follows it to the final message ID and, on `updateChatReadOutbox`, reports `message-read`; Haze sends a Read delivery report and commhistoryd marks the message read (patches 0017 and 0007). Private chats only; tokens are kept in memory, so messages sent before a Haze restart get no tick; Telegram reports no delivery to the phone, so there is no delivered tick.
 3. **P3, reading elsewhere clears the phone.**
    - tdlib's `updateChatReadInbox` gives the last message read on another device.
    - Check first how commhistory events get marked read from outside Messages: Haze cannot write commhistory. Options: a Haze patch using libcommhistory (as telepathy-signal's HistoryWriter), or a signal commhistoryd acts on.
