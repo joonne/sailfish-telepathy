@@ -33,6 +33,8 @@
 
 Signal is ahead on ticks, in-place edits and deletes, groups and disappearing messages. Telegram is ahead on starting chats, other devices and (probably) avatars.
 
+**Stock Messages behaviour, not a gap:** New Message finds Telegram and Signal contacts by name (contactsd's chat accounts on the contact card), but, as for SMS, it shows no earlier messages until the first one is sent: it is a composer (checked 2026-12-03).
+
 ## Parity increments
 
 Each one is tested first (unit tests, then the phone) and presented before the next. The first check of each settles an assumption before any code.
