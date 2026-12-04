@@ -12,7 +12,7 @@
 | 1:1 and group text | ✔ | ✔ |
 | Contacts in People | ✔ profile names | ✔ |
 | Contact avatars | ◐ in notifications (P7); not shown in People or Messages | ◐ in notifications; not shown in People or Messages |
-| Start a chat with someone who has not written | ◐ found and offered in New Message (P8c-2a); sending pending (P8c-2b) | ✔ |
+| Start a chat with someone who has not written | ◐ found, offered in New Message and sent to (P8c-2a, P8c-2b); the reply opens a second conversation until P8c-2c | ✔ |
 | Group invitations | ✔ accept and decline, also to our number | — added directly |
 | Groups list on the account page, opening in Messages | ✔ | ✔ (P6) |
 | New group shows in Messages before its first message | ✔ | ✔ when opened from the account page (P6) |
@@ -58,7 +58,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
    - **P8b, building with `cdsi`** — done 2026-12-03, telepathy-signal release 37; sending and receiving checked on the device. BoringSSL's bindings are generated on a PC (the SDK has no libclang) and taken by boring-sys from the joonne/boring fork. SQLCipher uses its Rust crypto provider so as not to clash with BoringSSL; that code needed an aarch64 fix (`c_char`), in the joonne/rusqlite fork.
    - **P8c, discovery:** a chat started from New Message or People with a phone number finds the Signal account, and Signal contacts are searchable by name there.
      - **P8c-2a, finding people** — done 2026-12-04, telepathy-signal release 39; checked on the device: 56 address-book numbers found, shown on their People cards and offered by name in New Message. At connect, at most once a day, telepathy-signal reads the address book (the privileged contacts database: D-Bus starts it through `invoker` with a mapplauncherd privileges entry), looks the numbers up on Signal and lists the people found with their address-book name and number. A number alone gives only the phone number identity (`PNI:<uuid>`); the lookup names the accounts we hold profile keys for, which come back as their ACI and keep their chats (Presage fork: `discover_contacts`).
-     - **P8c-2b, first message to a PNI** from Messages.
+     - **P8c-2b, first message to a PNI** — done 2026-12-04, telepathy-signal release 40; checked on the device: sent from New Message, delivered as a message request, and the reply arrived (in a new conversation under the ACI). Sent without sealed sender, with our profile key. No delivery or read ticks: receipts come from the ACI.
      - **P8c-2c, the reply:** it comes from the ACI with a PNI signature; it joins the conversation started under the PNI.
 9. **P9, recovery basics.** Document backing up `~/.local/share/telepathy-signal/<number>/`; the account page says plainly when a number still has registration lock from another Signal app.
 
