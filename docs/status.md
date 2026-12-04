@@ -12,7 +12,7 @@
 | 1:1 and group text | ✔ | ✔ |
 | Contacts in People | ✔ profile names | ✔ |
 | Contact avatars | ◐ in notifications (P7); not shown in People or Messages | ◐ in notifications; not shown in People or Messages |
-| Start a chat with someone who has not written | ◐ found, offered in New Message and sent to (P8c-2a, P8c-2b); the reply opens a second conversation until P8c-2c | ✔ |
+| Start a chat with someone who has not written | ◐ found, offered in New Message and sent to; replies join the chat once discovery links the number to the account (P8c-2a–2d); a linked contact loses its address-book name | ✔ |
 | Group invitations | ✔ accept and decline, also to our number | — added directly |
 | Groups list on the account page, opening in Messages | ✔ | ✔ (P6) |
 | New group shows in Messages before its first message | ✔ | ✔ when opened from the account page (P6) |
@@ -60,7 +60,8 @@ Each one is tested first (unit tests, then the phone) and presented before the n
      - **P8c-2a, finding people** — done 2026-12-04, telepathy-signal release 39; checked on the device: 56 address-book numbers found, shown on their People cards and offered by name in New Message. At connect, at most once a day, telepathy-signal reads the address book (the privileged contacts database: D-Bus starts it through `invoker` with a mapplauncherd privileges entry), looks the numbers up on Signal and lists the people found with their address-book name and number. A number alone gives only the phone number identity (`PNI:<uuid>`); the lookup names the accounts we hold profile keys for, which come back as their ACI and keep their chats (Presage fork: `discover_contacts`).
      - **P8c-2b, first message to a PNI** — done 2026-12-04, telepathy-signal release 40; checked on the device: sent from New Message, delivered as a message request, and the reply arrived (in a new conversation under the ACI). Sent without sealed sender, with our profile key. No delivery or read ticks: receipts come from the ACI.
      - **P8c-2c, the reply** — built 2026-12-04, telepathy-signal release 41; device check pending with someone new. A message from an account with a verified PNI signature links the two (kept in `links` in the account folder); the account is then reported by the chat's PNI and written to as itself. Signal's apps sign only until we acknowledge a signed message, so a signature missed (as by release 40) leaves the chats split.
-     - **P8c-2d, linking through discovery:** a number found first as a PNI and later as an account links the two.
+     - **P8c-2d, linking through discovery** — done 2026-12-04, telepathy-signal release 43; checked on the device with two people: once their reply gave us their current profile key, the next discovery found the number as their account and linked it to the chat begun at the PNI; the next message landed there. Neither reply carried a PNI signature, so P8c-2c's path is still unseen. A long-standing friend's new messages go to the new chat, not the one with history.
+    - **P8c-2e, names:** a linked contact takes the Signal profile name, which keeps it apart from the address-book person; an address-book contact should keep the address-book name.
 9. **P9, recovery basics.** Document backing up `~/.local/share/telepathy-signal/<number>/`; the account page says plainly when a number still has registration lock from another Signal app.
 
 ### Telegram recovery
