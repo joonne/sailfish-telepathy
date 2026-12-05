@@ -181,6 +181,9 @@ fn rate_limit_wait_reads_naturally() {
         (90 * 60 + 1, "2 hours"),
         (3 * 3600, "3 hours"),
         (24 * 3600, "24 hours"),
+        (48 * 3600, "48 hours"),
+        (48 * 3600 + 1, "3 days"),
+        (7 * 86_400, "7 days"),
     ] {
         let failure = Failure::RateLimited {
             retry_after: Some(seconds),
@@ -197,4 +200,37 @@ fn rate_limit_wait_reads_naturally() {
             "{seconds} s"
         );
     }
+}
+
+#[test]
+fn registration_lock_says_how_to_turn_it_off() {
+    let failure = Failure::RegistrationLocked { runs_out_in: None };
+
+    let (_, effects) = step(State::Code, Event::Failed(failure)).unwrap();
+
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone, then try again.".into()
+        )]
+    );
+}
+
+// Without the other phone, waiting is the way in.
+#[test]
+fn registration_lock_says_when_it_runs_out() {
+    let failure = Failure::RegistrationLocked {
+        runs_out_in: Some(6 * 86_400),
+    };
+
+    let (_, effects) = step(State::Code, Event::Failed(failure)).unwrap();
+
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone and try again, or wait about 6 days for the lock to run out.".into()
+        )]
+    );
 }

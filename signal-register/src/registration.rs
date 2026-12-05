@@ -41,7 +41,10 @@ pub enum Failure {
     RateLimited {
         retry_after: Option<u64>,
     },
-    RegistrationLocked,
+    /// When the lock runs out, in seconds, when Signal said.
+    RegistrationLocked {
+        runs_out_in: Option<u64>,
+    },
     CodeRefused,
     Unreachable,
     Other,
@@ -53,6 +56,12 @@ impl Failure {
             Failure::RateLimited {
                 retry_after: Some(seconds),
             } => format!("Too many attempts. Try again in about {}.", wait(seconds)),
+            Failure::RegistrationLocked {
+                runs_out_in: Some(seconds),
+            } => format!(
+                "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone and try again, or wait about {} for the lock to run out.",
+                wait(seconds)
+            ),
             failure => failure.fixed_detail().into(),
         }
     }
@@ -61,7 +70,7 @@ impl Failure {
         match self {
             Failure::CodeRejected => "Signal did not accept the code",
             Failure::RateLimited { .. } => "Too many attempts. Try again later.",
-            Failure::RegistrationLocked => {
+            Failure::RegistrationLocked { .. } => {
                 "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone, then try again."
             }
             Failure::CodeRefused => "Signal refused to send a registration code",
@@ -71,12 +80,14 @@ impl Failure {
     }
 }
 
-/// A wait in whole minutes, or in hours once minutes get hard to read.
+/// A wait in whole minutes, hours once minutes get hard to read, and days
+/// beyond two of them.
 fn wait(seconds: u64) -> String {
     match seconds.div_ceil(60) {
         0 | 1 => "a minute".into(),
         minutes if minutes <= 90 => format!("{minutes} minutes"),
-        minutes => format!("{} hours", minutes.div_ceil(60)),
+        minutes if seconds <= 48 * 3600 => format!("{} hours", minutes.div_ceil(60)),
+        _ => format!("{} days", seconds.div_ceil(86_400)),
     }
 }
 

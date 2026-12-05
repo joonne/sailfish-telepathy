@@ -53,7 +53,25 @@ fn registration_lock_explains_how_to_turn_it_off() {
 
     assert_eq!(
         event_for(&error),
-        Event::Failed(Failure::RegistrationLocked)
+        Event::Failed(Failure::RegistrationLocked { runs_out_in: None })
+    );
+}
+
+// Signal gives the lock's remaining time in milliseconds.
+#[test]
+fn registration_lock_tells_when_it_runs_out() {
+    let error = PresageError::ServiceError(ServiceError::Locked(RegistrationLockFailure {
+        length: None,
+        time_remaining: Some(6 * 86_400 * 1000),
+        svr1_credentials: None,
+        svr2_credentials: None,
+    }));
+
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::RegistrationLocked {
+            runs_out_in: Some(6 * 86_400)
+        })
     );
 }
 

@@ -193,8 +193,11 @@ pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
                 .and_then(|wait| seconds(wait.num_seconds()))
                 .or_else(|| session.next_sms.and_then(|wait| seconds(wait.into()))),
         }),
-        presage::Error::ServiceError(ServiceError::Locked(_)) => {
-            Event::Failed(Failure::RegistrationLocked)
+        // Signal gives the remaining time in milliseconds.
+        presage::Error::ServiceError(ServiceError::Locked(lock)) => {
+            Event::Failed(Failure::RegistrationLocked {
+                runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),
+            })
         }
         presage::Error::RequestingCodeForbidden(_) | presage::Error::PushChallengeRequired => {
             Event::Failed(Failure::CodeRefused)
