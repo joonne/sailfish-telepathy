@@ -68,6 +68,19 @@ Each one is tested first (unit tests, then the phone) and presented before the n
    - **P9a, when the registration lock runs out** — done 2026-12-05 (signal-register, in its next build). Registration already said when a number has registration lock from another Signal app; it now adds how long the lock has left, as Signal gives it: "…or wait about 6 days for the lock to run out." No phone check without a locked number.
    - **P9b, backup and restore** (next): `docs/recovery.md` on backing up `~/.local/share/telepathy-signal/<number>/`.
 
+### Signal PIN (P11)
+
+The proper way to change Signal's main device: a PIN backs the account key up to Signal's SVR2, so a re-registration anywhere (Sailfish or the official app) keeps the account, and with the Storage Service its profile, contacts and groups; registration lock stops a SIM swap taking the number. Message history still does not move (that is Signal's device transfer, which Presage lacks). libsignal has the parts (`AccountEntropyPool` and the keys derived from it, `PinHash`, an SVR2 client); libsignal-service-rs lacks SVR2 auth for a registered account and Storage Service writes; Presage keeps an account key only when linked.
+
+1. **P11-0, spike** (no product code): SVR2 backup and restore of a key from a host program on a test account; what the official app left in the account's Storage Service; what Signal does with an old PIN backup when the number re-registers without the PIN.
+2. **P11-1, account key:** create and keep one (the official apps' Recovery Key); register the recovery password and registration lock token derived from it. Existing accounts get one on upgrade.
+3. **P11-2, set a PIN** on the account page: backs the key up to SVR2 and turns registration lock on. Phone check: registering the number elsewhere is refused as locked.
+4. **P11-3, keep the Storage Service current:** profile, contacts and groups, for a re-registration with the PIN to bring back.
+5. **P11-4, re-register with the PIN on Sailfish:** a locked refusal asks for the PIN, restores the key from SVR2, registers with it, and restores from the Storage Service.
+6. **P11-5, change or remove the PIN.**
+
+Library parts go to the libsignal-service-rs and Presage forks, candidates for upstream. Phone checks re-register a number back and forth, so they want a second Signal number.
+
 ### Telegram recovery
 
 10. **P10, re-login after a revoked session.** A Haze patch turns an unanswered login prompt during connect into an authentication failure, so Settings asks to sign in again ([telepathy-architecture.md](telepathy-architecture.md)).
