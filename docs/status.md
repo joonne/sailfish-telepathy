@@ -84,7 +84,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 An audit on 2026-12-05 found the features test-driven, with three gaps: some suites never run in a build, nothing tests telepathy-signal's C++ and Rust halves together (where release 42's dropped message came from), and some Telegram patches were checked on the phone only (P3, P4, Haze 0008, 0010, 0015, 0016; they get tests when next changed).
 
 1. **A2, every suite runs** — done 2026-12-05. tdlib-purple's build runs our unit tests (20) and both account plugins' builds the QML tests (29); `run-host-tests.sh` runs the suites that stay on the PC (signal-register's, which need a dbus-daemon, and telepathy-signal's Rust back end). tdlib-purple's own whole-plugin suite is written for TDLib 1.7 and no longer compiles, so it is left out; porting it would be a project of its own.
-2. **A6, Signal across the FFI:** the connection against the real Rust back end with a fake Signal; the FFI tests now only call each function once.
+2. **A6, Signal across the FFI** — done 2026-12-05, telepathy-signal release 47 (no change on the phone). The RPM build also builds the back end with its `scripted` feature, which reads what Signal would deliver from a script beside the account's store; `tst_endtoend` runs `PresageBackend` on it through the C interface. Its first two tests: a message arrives from its sender, and a linked person's message arrives under the PNI its chat began at, which fails with release 42's bug put back.
 
 The phone checklist over every feature on a fresh install is part of R8.
 

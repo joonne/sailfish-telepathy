@@ -17,7 +17,7 @@ echo "== signal-register"
 
 if [ -d "$backend" ]; then
     echo "== telepathy-signal back end"
-    (cd "$backend" && cargo test --quiet)
+    (cd "$backend" && cargo test --quiet && cargo test --quiet --features scripted --test scripted)
 else
     printf 'error: no telepathy-signal checkout at %s\n' "$backend" >&2
     exit 1
