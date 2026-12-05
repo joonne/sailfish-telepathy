@@ -17,7 +17,7 @@
 | Groups list on the account page, opening in Messages | ✔ | ✔ (P6) |
 | New group shows in Messages before its first message | ✔ | ✔ when opened from the account page (P6) |
 | Delivery and read ticks on sent messages | ✔ | ◐ read ticks in private chats (P2) |
-| Read receipts we send | ◐ when read in Messages (P1) | ◐ when read in Messages (P1); none on arrival |
+| Read receipts we send | ✔ when read in Messages (P1) | ✔ when read in Messages (P1), not on arrival |
 | Reading elsewhere clears the phone | — no other devices | ◐ (P3) |
 | Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
 | Sending files from the Share menu | ✔ | ✔ videos and audio go as documents |
@@ -41,7 +41,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 
 ### Telegram catching up
 
-1. **P1, read receipts when read in Messages** — built 2026-12-02, device check pending. Signal never sent read receipts (only delivery); telepathy-signal now sends them once commhistory has the message read. Telegram: commhistoryd announces `ConversationRead` (patch 0002), Haze passes it to tdlib-purple's new `mark-read` signal (patches 0016 and 0006), and focus-based receipts are off under Haze.
+1. **P1, read receipts when read in Messages** — done, checked on the device 2026-12-05 for Signal and Telegram: reading in Messages shows the message read to the sender. Signal never sent read receipts (only delivery); telepathy-signal now sends them once commhistory has the message read. Telegram: commhistoryd announces `ConversationRead` (patch 0002), Haze passes it to tdlib-purple's new `mark-read` signal (patches 0016 and 0006), and focus-based receipts are off under Haze.
    - Check: when does tdlib-purple send `viewMessages` under Haze? It waits for libpurple's conversation focus (`sendConversationReadReceipts`), which Haze never gives, so receipts may go on arrival or never.
    - Fix: send them when Messages acknowledges the messages (Telepathy `AcknowledgePendingMessages`), as telepathy-signal does: a Haze patch calling into tdlib-purple, through a plugin action or signal like the message-token one.
 2. **P2, read ticks on sent messages** — built 2026-12-03, device check pending. Haze gives each sent message its own token and tells tdlib-purple right before sending (`outgoing-token`); tdlib-purple follows it to the final message ID and, on `updateChatReadOutbox`, reports `message-read`; Haze sends a Read delivery report and commhistoryd marks the message read (patches 0017 and 0007). Private chats only; tokens are kept in memory, so messages sent before a Haze restart get no tick; Telegram reports no delivery to the phone, so there is no delivered tick.
@@ -63,7 +63,7 @@ Each one is tested first (unit tests, then the phone) and presented before the n
      - **P8c-2d, linking through discovery** — done 2026-12-04, telepathy-signal release 43; checked on the device with two people: once their reply gave us their current profile key, the next discovery found the number as their account and linked it to the chat begun at the PNI; the next message landed there. Neither reply carried a PNI signature, so P8c-2c's path is still unseen. A long-standing friend's new messages go to the new chat, not the one with history.
     - **P8c-2e, the chat is kept where it began** — done 2026-12-04, telepathy-signal release 44; checked on the device: the long-standing friend's contact went back to the conversation with the history, and the person first written to at the PNI stayed there. The two contacts were not a name problem: the account's old entry stayed in the contact list until the connection was made again. A link is decided by which ID's chat in Presage's store began first, and decided again whenever it is made, so links release 43 wrote turned at the next lookup.
     - **P8c-2f, linking at once** — built 2026-12-05, telepathy-signal release 46; device check pending until someone in the address book writes first. A message bringing a profile key from someone not yet linked, while some numbers gave only their PNI, repeats the last lookup with that key (Presage saves the key only after fetching the profile, so it is passed along); once per sender per connection. The day's lookup result is handed to the back end before connecting, so a reconnection, or a message waiting there, can repeat it.
-    - **Next: why replies carry no PNI signature.** Neither reply checked on the device carried one, so P8c-2c's path is unseen; linking rests on discovery.
+    - **Not pursued: why replies carry no PNI signature.** Neither reply checked on the device carried one, so P8c-2c's path is unseen. Signal's Android app signs replies and delivery receipts once our message reached its PNI, but our back end keeps no log of why libsignal-service would skip one. P8c-2f links such a reply by looking the numbers up again, so the signature is not needed.
 9. **P9, recovery basics.** Document backing up `~/.local/share/telepathy-signal/<number>/`; the account page says plainly when a number still has registration lock from another Signal app.
 
 ### Telegram recovery
