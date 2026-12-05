@@ -88,6 +88,8 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
 
 Each one is tested, on the phone where it says so, and approved before the next.
 
+Milestone A ([status.md](status.md)), the acceptance check, comes first.
+
 1. **R1, licence files** in both repos, matching the spec tags; a third-party licences file for the Rust crates in the telepathy-signal and signal-register RPMs.
 2. **R2, Telegram key at run time:** a tdlib-purple patch with a compiled fallback; the release build refuses the personal key.
 3. **R3, Telegram terms:** "Unofficial" naming in the account provider, the API disclosure, and a decision on P5.
