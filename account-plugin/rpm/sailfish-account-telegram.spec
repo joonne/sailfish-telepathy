@@ -1,9 +1,13 @@
 Name:       sailfish-account-telegram
 Summary:    Telegram account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    4
+Release:    5
 License:    GPLv2+
 BuildArch:  noarch
+# For running the QML tests
+BuildRequires:  qt5-qtdeclarative-devel-tools
+BuildRequires:  qt5-qtdeclarative-import-qttest
+BuildRequires:  qt5-plugin-platform-minimal
 Source0:    %{name}-%{version}.tar.gz
 Requires:   jolla-settings-accounts
 Requires:   nemo-qml-plugin-dbus-qt5
@@ -24,6 +28,9 @@ the account-telegram group, which running processes do not pick up.
 %setup -q -n %{name}-%{version}
 
 %build
+
+%check
+make check
 
 %install
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/providers providers/telegram.provider

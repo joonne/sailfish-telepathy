@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    13
+Release:    14
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -29,6 +29,8 @@ BuildRequires:  tdlib-devel = 1.8.35
 BuildRequires:  pkgconfig(purple)
 BuildRequires:  pkgconfig(libwebp)
 BuildRequires:  pkgconfig(libpng)
+# GoogleTest, for the tests
+BuildRequires:  gmock-devel
 
 %description
 tdlib-purple adds the telegram-tdlib protocol to libpurple. With
@@ -49,6 +51,12 @@ cmake .. \
     -DAPI_ID=%{tg_api_id} \
     -DAPI_HASH=%{tg_api_hash}
 %make_build
+
+%check
+cd build
+# Our unit tests. Upstream's whole-plugin suite ("run-tests") is written for
+# TDLib 1.7 and no longer compiles.
+make run-unit-tests
 
 %install
 cd build

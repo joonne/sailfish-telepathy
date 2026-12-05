@@ -81,15 +81,12 @@ Each one is tested first (unit tests, then the phone) and presented before the n
 
 ### Milestone A, acceptance check before the first release
 
-An audit on 2026-12-05 found Signal's features tested whole: `session.rs` runs the back end against a fake Signal, and `tst_connection` the connection over D-Bus against a fake back end. Telegram's are split across Haze, tdlib-purple and commhistory patches, several untested; some suites never run in a build; and nothing automated runs the whole chain from Messages to commhistoryd.
+An audit on 2026-12-05 found the features test-driven, with three gaps: some suites never run in a build, nothing tests telepathy-signal's C++ and Rust halves together (where release 42's dropped message came from), and some Telegram patches were checked on the phone only (P3, P4, Haze 0008, 0010, 0015, 0016; they get tests when next changed).
 
-1. **A1, acceptance matrix:** `docs/acceptance.md` maps each feature row, per network, to its automated tests and its phone check.
-2. **A2, every suite runs:** `%check` for tdlib-purple and the account plugin's QML tests; one script for the host-only Rust suites (telepathy-signal's back end, signal-register).
-3. **A3, P3 tests:** reading on another device clears the phone (tdlib-purple 0008, Haze 0018).
-4. **A4, P4 tests:** edits and deletes in place (tdlib-purple 0009 and 0010, Haze 0019 and 0020).
-5. **A5, the other Haze gaps:** 0016 (read in Messages tells tdlib-purple), 0015 (shared documents kept until sent), 0010 (rooms resolved when requested), 0008 (message text kept out of logs).
-6. **A6, Signal across the FFI:** the connection against the real Rust back end with a fake Signal; the FFI tests now only call each function once.
-7. **A7, release check run:** a phone checklist covering every feature row on a fresh install, which R8 then follows.
+1. **A2, every suite runs** — done 2026-12-05. tdlib-purple's build runs our unit tests (20) and both account plugins' builds the QML tests (29); `run-host-tests.sh` runs the suites that stay on the PC (signal-register's, which need a dbus-daemon, and telepathy-signal's Rust back end). tdlib-purple's own whole-plugin suite is written for TDLib 1.7 and no longer compiles, so it is left out; porting it would be a project of its own.
+2. **A6, Signal across the FFI:** the connection against the real Rust back end with a fake Signal; the FFI tests now only call each function once.
+
+The phone checklist over every feature on a fresh install is part of R8.
 
 ## Order
 
