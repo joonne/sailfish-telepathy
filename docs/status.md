@@ -12,7 +12,7 @@
 | 1:1 and group text | ✔ | ✔ |
 | Contacts in People | ✔ profile names | ✔ |
 | Contact avatars | ◐ in notifications (P7); not shown in People or Messages | ◐ in notifications; not shown in People or Messages |
-| Start a chat with someone who has not written | ◐ found, offered in New Message and sent to; a number linked to its account by discovery is one contact and one chat, kept where it began (P8c-2a–2e); until the next day's lookup links them, someone who wrote first shows twice | ✔ |
+| Start a chat with someone who has not written | ◐ found, offered in New Message and sent to; a number linked to its account by discovery is one contact and one chat, kept where it began; someone who writes first is linked at once (P8c-2a–2f) | ✔ |
 | Group invitations | ✔ accept and decline, also to our number | — added directly |
 | Groups list on the account page, opening in Messages | ✔ | ✔ (P6) |
 | New group shows in Messages before its first message | ✔ | ✔ when opened from the account page (P6) |
@@ -62,7 +62,8 @@ Each one is tested first (unit tests, then the phone) and presented before the n
      - **P8c-2c, the reply** — built 2026-12-04, telepathy-signal release 41; device check pending with someone new. A message from an account with a verified PNI signature links the two (kept in `links` in the account folder); the account is then reported by the chat's PNI and written to as itself. Signal's apps sign only until we acknowledge a signed message, so a signature missed (as by release 40) leaves the chats split.
      - **P8c-2d, linking through discovery** — done 2026-12-04, telepathy-signal release 43; checked on the device with two people: once their reply gave us their current profile key, the next discovery found the number as their account and linked it to the chat begun at the PNI; the next message landed there. Neither reply carried a PNI signature, so P8c-2c's path is still unseen. A long-standing friend's new messages go to the new chat, not the one with history.
     - **P8c-2e, the chat is kept where it began** — done 2026-12-04, telepathy-signal release 44; checked on the device: the long-standing friend's contact went back to the conversation with the history, and the person first written to at the PNI stayed there. The two contacts were not a name problem: the account's old entry stayed in the contact list until the connection was made again. A link is decided by which ID's chat in Presage's store began first, and decided again whenever it is made, so links release 43 wrote turned at the next lookup.
-    - **P8c-2f, linking at once** (planned): a new profile key from someone not yet linked looks up the numbers found only by PNI, so they are not two contacts until the next day.
+    - **P8c-2f, linking at once** — built 2026-12-05, telepathy-signal release 46; device check pending until someone in the address book writes first. A message bringing a profile key from someone not yet linked, while some numbers gave only their PNI, repeats the last lookup with that key (Presage saves the key only after fetching the profile, so it is passed along); once per sender per connection. The day's lookup result is handed to the back end before connecting, so a reconnection, or a message waiting there, can repeat it.
+    - **Next: why replies carry no PNI signature.** Neither reply checked on the device carried one, so P8c-2c's path is unseen; linking rests on discovery.
 9. **P9, recovery basics.** Document backing up `~/.local/share/telepathy-signal/<number>/`; the account page says plainly when a number still has registration lock from another Signal app.
 
 ### Telegram recovery
