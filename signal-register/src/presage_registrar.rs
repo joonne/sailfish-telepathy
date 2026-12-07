@@ -12,6 +12,7 @@ use presage::model::identity::OnNewIdentity;
 use presage_store_sqlite::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::forget::{SETTINGS, forget_account, sweep};
 use crate::registration::{Event, Failure};
 use crate::service::Registrar;
 
@@ -19,6 +20,9 @@ use crate::service::Registrar;
 /// `Send`, so it runs on its own thread; this handle forwards requests to it.
 pub struct PresageRegistrar {
     requests: mpsc::UnboundedSender<Request>,
+    root: PathBuf,
+    /// The session bus, where Mission Control lists the accounts.
+    connection: zbus::Connection,
 }
 
 enum Request {
@@ -35,8 +39,9 @@ enum Request {
 
 impl PresageRegistrar {
     /// Starts the Presage thread. Each phone number's store is kept under `root`.
-    pub fn spawn(root: PathBuf) -> Self {
+    pub fn spawn(root: PathBuf, connection: zbus::Connection) -> Self {
         let (requests, receiver) = mpsc::unbounded_channel();
+        let thread_root = root.clone();
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -45,9 +50,13 @@ impl PresageRegistrar {
                 return;
             };
             let local = tokio::task::LocalSet::new();
-            runtime.block_on(local.run_until(serve_requests(root, receiver)));
+            runtime.block_on(local.run_until(serve_requests(thread_root, receiver)));
         });
-        PresageRegistrar { requests }
+        PresageRegistrar {
+            requests,
+            root,
+            connection,
+        }
     }
 
     async fn ask(&self, request: impl FnOnce(oneshot::Sender<Event>) -> Request) -> Event {
@@ -61,6 +70,9 @@ impl PresageRegistrar {
 
 impl Registrar for PresageRegistrar {
     async fn register(&self, phone: String, captcha: Option<String>) -> Event {
+        // A store left by an account removed from Settings' list would refuse
+        // the registration as already registered.
+        sweep(&self.connection, &self.root).await;
         self.ask(|reply| Request::Register {
             phone,
             captcha,
@@ -71,6 +83,10 @@ impl Registrar for PresageRegistrar {
 
     async fn confirm(&self, code: String) -> Event {
         self.ask(|reply| Request::Confirm { code, reply }).await
+    }
+
+    async fn forget(&self, phone: String) {
+        forget_account(&self.connection, &self.root, &phone, SETTINGS).await;
     }
 }
 
@@ -175,6 +191,7 @@ fn seconds(wait: i64) -> Option<u64> {
 pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
     match error {
         presage::Error::CaptchaRequired => Event::CaptchaRequired,
+        presage::Error::AlreadyRegisteredError => Event::Failed(Failure::AlreadyOnThisPhone),
         presage::Error::RequestingCodeForbidden(session) if session.captcha_required() => {
             Event::CaptchaRequired
         }

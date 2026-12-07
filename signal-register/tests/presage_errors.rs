@@ -158,3 +158,11 @@ fn session_rate_limit_waits_for_signal() {
         );
     }
 }
+
+#[test]
+fn a_store_already_registered_is_its_own_failure() {
+    assert_eq!(
+        event_for(&PresageError::AlreadyRegisteredError),
+        Event::Failed(Failure::AlreadyOnThisPhone)
+    );
+}

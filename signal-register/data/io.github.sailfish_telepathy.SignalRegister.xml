@@ -14,6 +14,13 @@
       <arg type="s" name="value" direction="in"/>
     </method>
     <method name="Cancel"/>
+    <!-- Called when Settings is asked to remove the account. Answers at once,
+         then deletes the number's Signal data once Mission Control no longer
+         lists the account (Settings' cancel window has passed); nothing if
+         it is still listed after about 30 s. phone: E.164 number. -->
+    <method name="Forget">
+      <arg type="s" name="phone" direction="in"/>
+    </method>
     <!-- state: connecting | captcha | code | done | failed.
          detail: a user-readable message for "failed", otherwise empty. -->
     <signal name="StateChanged">

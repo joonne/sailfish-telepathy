@@ -1,7 +1,7 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    12
+Release:    14
 License:    GPLv2+
 BuildArch:  noarch
 # For running the QML tests

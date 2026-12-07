@@ -9,6 +9,7 @@ WebViewPage {
     id: root
 
     property bool _solved
+    property bool _leaving
 
     signal solved(string token)
     signal cancelled
@@ -24,7 +25,24 @@ WebViewPage {
             return
         root._solved = true
         root.solved(token)
-        pageStack.pop()
+        root._leave()
+    }
+
+    // The page stack ignores a pop while a page is still sliding in, as when
+    // the captcha passes at once; then leave once it settles.
+    function _leave() {
+        root._leaving = pageStack.busy
+        if (!root._leaving)
+            if (pageStack.currentPage === root)
+                pageStack.pop()
+    }
+
+    Connections {
+        target: pageStack
+        onBusyChanged: {
+            if (root._leaving && !pageStack.busy)
+                root._leave()
+        }
     }
 
     WebView {

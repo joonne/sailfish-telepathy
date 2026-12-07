@@ -12,6 +12,8 @@ const PATH: &str = "/io/github/sailfish_telepathy/SignalRegister";
 struct WantsCaptcha;
 
 impl Registrar for WantsCaptcha {
+    async fn forget(&self, _phone: String) {}
+
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         Event::CaptchaRequired
     }
@@ -80,6 +82,8 @@ async fn submit_before_start_is_refused() {
 struct Silent;
 
 impl Registrar for Silent {
+    async fn forget(&self, _phone: String) {}
+
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         std::future::pending().await
     }
@@ -124,6 +128,8 @@ struct Scripted {
 }
 
 impl Registrar for Scripted {
+    async fn forget(&self, _phone: String) {}
+
     async fn register(&self, _phone: String, captcha: Option<String>) -> Event {
         match captcha {
             None => Event::CaptchaRequired,
@@ -256,4 +262,96 @@ async fn finishes_once_the_registration_ends() {
     tokio::time::timeout(std::time::Duration::from_secs(5), served.finished())
         .await
         .expect("finished within 5 s");
+}
+
+/// Records the numbers to forget, then takes as long as Settings' cancel window.
+#[derive(Clone, Default)]
+struct Forgetful {
+    forgetting: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Registrar for Forgetful {
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn forget(&self, phone: String) {
+        self.forgetting.lock().unwrap().push(phone);
+        std::future::pending::<()>().await;
+    }
+}
+
+#[tokio::test]
+async fn forget_answers_at_once_and_forgets_in_the_background() {
+    let bus = TestBus::start();
+    let registrar = Forgetful::default();
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+
+    let () = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client(&bus).await.call("Forget", &("+447700900123",)),
+    )
+    .await
+    .expect("answered within 5 s")
+    .expect("Forget accepted");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while registrar.forgetting.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("forgetting within 5 s");
+
+    assert_eq!(
+        *registrar.forgetting.lock().unwrap(),
+        vec!["+447700900123".to_owned()]
+    );
+}
+
+/// Forgets once told to.
+#[derive(Clone, Default)]
+struct ForgetsWhenTold {
+    told: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Registrar for ForgetsWhenTold {
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn forget(&self, _phone: String) {
+        self.told.notified().await;
+    }
+}
+
+#[tokio::test]
+async fn forgetting_keeps_the_service_running_until_done() {
+    let bus = TestBus::start();
+    let registrar = ForgetsWhenTold::default();
+    let mut served = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+    let () = client(&bus)
+        .await
+        .call("Forget", &("+447700900123",))
+        .await
+        .expect("Forget accepted");
+
+    let early =
+        tokio::time::timeout(std::time::Duration::from_millis(200), served.forgotten()).await;
+    registrar.told.notify_one();
+    let done = tokio::time::timeout(std::time::Duration::from_secs(5), served.forgotten()).await;
+
+    assert!(early.is_err(), "done before forgetting ended");
+    assert!(done.is_ok(), "not done within 5 s of forgetting ending");
 }

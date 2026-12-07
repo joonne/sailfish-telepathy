@@ -13,7 +13,8 @@ use signal_register::service;
 
 /// Lets the final StateChanged signal reach the account plugin.
 const FINISH_DELAY: Duration = Duration::from_secs(2);
-/// Exit if activated but never started, as the Telegram helper does.
+/// Exit if activated but never started, as the Telegram helper does, once
+/// any account asked to be forgotten has been.
 const IDLE_EXIT: Duration = Duration::from_secs(60);
 
 #[tokio::main]
@@ -29,7 +30,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut served = match service::serve(connection, PresageRegistrar::spawn(root)).await {
+    let mut served = match service::serve(
+        connection.clone(),
+        PresageRegistrar::spawn(root, connection),
+    )
+    .await
+    {
         Ok(served) => served,
         Err(error) => {
             eprintln!("signal-register: cannot start the service: {error}");
@@ -41,9 +47,11 @@ async fn main() -> ExitCode {
         .is_err()
         && served.is_idle()
     {
+        served.forgotten().await;
         return ExitCode::SUCCESS;
     }
     served.finished().await;
     tokio::time::sleep(FINISH_DELAY).await;
+    served.forgotten().await;
     ExitCode::SUCCESS
 }

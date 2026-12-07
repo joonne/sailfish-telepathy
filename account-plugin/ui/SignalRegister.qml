@@ -14,6 +14,8 @@ DBusInterface {
     function start(phone) { typedCall("Start", [{ "type": "s", "value": phone }], _sent, _failed) }
     function submit(value) { typedCall("Submit", [{ "type": "s", "value": value }], _sent, _failed) }
     function cancel() { typedCall("Cancel", [], _sent, _failed) }
+    // Fire and forget: signal-register waits out Settings' cancel window.
+    function forget(phone) { typedCall("Forget", [{ "type": "s", "value": phone }]) }
 
     // Nemo.DBus only waits for the reply, and so only reports errors, when the
     // success callback is a function.

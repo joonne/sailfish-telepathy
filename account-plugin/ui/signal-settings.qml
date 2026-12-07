@@ -40,6 +40,8 @@ AccountSettingsAgent {
                 allowSync: false
                 allowCredentialsUpdate: false
                 onAccountDeletionRequested: {
+                    // Its Signal data goes once the deletion is not cancelled.
+                    register.forget(mainSettings.accountUserName)
                     root.accountDeletionRequested()
                     pageStack.pop()
                 }
@@ -148,6 +150,10 @@ AccountSettingsAgent {
 
     SignalGroups {
         id: groups
+    }
+
+    SignalRegister {
+        id: register
     }
 
     // Opens a conversation in Messages.

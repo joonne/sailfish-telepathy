@@ -47,6 +47,8 @@ pub enum Failure {
     },
     CodeRefused,
     Unreachable,
+    /// The number's store here is registered: its account was not removed.
+    AlreadyOnThisPhone,
     Other,
 }
 
@@ -75,6 +77,9 @@ impl Failure {
             }
             Failure::CodeRefused => "Signal refused to send a registration code",
             Failure::Unreachable => "Could not reach Signal. Check the connection and try again.",
+            Failure::AlreadyOnThisPhone => {
+                "This number already has a Signal account on this phone. Remove it in Settings > Accounts, then try again."
+            }
             Failure::Other => "Registration failed",
         }
     }

@@ -1,10 +1,15 @@
+mod common;
+
 use signal_register::presage_registrar::PresageRegistrar;
 use signal_register::registration::{Event, Failure};
 use signal_register::service::Registrar;
 
 #[tokio::test]
 async fn unopenable_store_fails_registration() {
-    let registrar = PresageRegistrar::spawn("/nonexistent/telepathy-signal".into());
+    let registrar = PresageRegistrar::spawn(
+        "/nonexistent/telepathy-signal".into(),
+        common::TestBus::start().connect().await,
+    );
 
     assert_eq!(
         registrar.register("+358401234567".into(), None).await,
@@ -26,4 +31,17 @@ fn store_lives_in_a_private_directory_per_phone_number() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o700);
+}
+
+#[tokio::test]
+async fn forgetting_deletes_a_removed_accounts_store() {
+    let bus = common::TestBus::start();
+    let _mission_control = common::mission_control::serve(&bus, vec![], vec![]).await;
+    let root = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir(root.path().join("+447700900123")).expect("store folder");
+    let registrar = PresageRegistrar::spawn(root.path().into(), bus.connect().await);
+
+    registrar.forget("+447700900123".into()).await;
+
+    assert!(!root.path().join("+447700900123").exists());
 }

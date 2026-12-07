@@ -234,3 +234,20 @@ fn registration_lock_says_when_it_runs_out() {
         )]
     );
 }
+
+#[test]
+fn a_number_already_on_this_phone_says_where_to_remove_it() {
+    let (_, effects) = step(
+        State::Connecting { phone: phone() },
+        Event::Failed(Failure::AlreadyOnThisPhone),
+    )
+    .unwrap();
+
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "This number already has a Signal account on this phone. Remove it in Settings > Accounts, then try again.".into()
+        )]
+    );
+}

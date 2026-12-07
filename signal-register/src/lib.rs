@@ -1,3 +1,5 @@
+pub mod forget;
+pub mod mission_control;
 pub mod paths;
 pub mod presage_registrar;
 pub mod registration;

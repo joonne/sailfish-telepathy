@@ -26,21 +26,34 @@ pub trait Registrar: Send + Sync + 'static {
         captcha: Option<String>,
     ) -> impl Future<Output = Event> + Send;
     fn confirm(&self, code: String) -> impl Future<Output = Event> + Send;
+    /// Forgets the number's account once it has been removed.
+    fn forget(&self, phone: String) -> impl Future<Output = ()> + Send;
 }
 
 type Reply = Pin<Box<dyn Future<Output = Event> + Send>>;
+type Forgetting = Pin<Box<dyn Future<Output = ()> + Send>>;
+type Forgetter = Box<dyn Fn(String) -> Forgetting + Send + Sync>;
 
 struct Shared {
     state: Mutex<State>,
     run: Box<dyn Fn(Backend) -> Option<Reply> + Send + Sync>,
+    forget: Forgetter,
     connection: Connection,
     task: std::sync::Mutex<Option<JoinHandle<()>>>,
     caller_watch: std::sync::Mutex<Option<JoinHandle<()>>>,
     states: watch::Sender<State>,
+    /// How many forgettings are under way.
+    forgetting: watch::Sender<usize>,
 }
 
-fn runner<R: Registrar>(registrar: R) -> Box<dyn Fn(Backend) -> Option<Reply> + Send + Sync> {
-    let registrar = Arc::new(registrar);
+fn forgetter<R: Registrar>(registrar: Arc<R>) -> Forgetter {
+    Box::new(move |phone| {
+        let registrar = registrar.clone();
+        Box::pin(async move { registrar.forget(phone).await })
+    })
+}
+
+fn runner<R: Registrar>(registrar: Arc<R>) -> Box<dyn Fn(Backend) -> Option<Reply> + Send + Sync> {
     Box::new(move |backend| {
         let registrar = registrar.clone();
         match backend {
@@ -167,6 +180,17 @@ impl Service {
             .map_err(rejected)
     }
 
+    /// Answers at once; Settings deletes the account only after this.
+    async fn forget(&self, phone: String) {
+        let forgetting = (self.shared.forget)(phone);
+        self.shared.forgetting.send_modify(|count| *count += 1);
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            forgetting.await;
+            shared.forgetting.send_modify(|count| *count -= 1);
+        });
+    }
+
     async fn cancel(&self) -> fdo::Result<()> {
         handle(self.shared.clone(), Event::Cancel)
             .await
@@ -186,6 +210,7 @@ impl Service {
 pub struct Served {
     pub connection: Connection,
     states: watch::Receiver<State>,
+    forgetting: watch::Receiver<usize>,
 }
 
 impl Served {
@@ -197,6 +222,11 @@ impl Served {
             .await;
     }
 
+    /// Resolves once no account is being forgotten.
+    pub async fn forgotten(&mut self) {
+        let _ = self.forgetting.wait_for(|count| *count == 0).await;
+    }
+
     /// No registration has been started yet.
     pub fn is_idle(&self) -> bool {
         *self.states.borrow() == State::Idle
@@ -206,13 +236,17 @@ impl Served {
 /// Exports the service on `connection` and claims its bus name.
 pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::Result<Served> {
     let (states, state_changes) = watch::channel(State::Idle);
+    let (forgetting, forgetting_changes) = watch::channel(0);
+    let registrar = Arc::new(registrar);
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Idle),
-        run: runner(registrar),
+        run: runner(registrar.clone()),
+        forget: forgetter(registrar),
         connection: connection.clone(),
         task: std::sync::Mutex::new(None),
         caller_watch: std::sync::Mutex::new(None),
         states,
+        forgetting,
     });
     connection
         .object_server()
@@ -222,5 +256,6 @@ pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::
     Ok(Served {
         connection,
         states: state_changes,
+        forgetting: forgetting_changes,
     })
 }

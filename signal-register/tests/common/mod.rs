@@ -1,5 +1,9 @@
 //! A private dbus-daemon per test, so tests neither need nor touch a session bus.
 
+#![allow(dead_code)]
+
+pub mod mission_control;
+
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
