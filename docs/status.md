@@ -102,6 +102,7 @@ An audit on 2026-12-05 found the features test-driven, with three gaps: some sui
 
 1. **A2, every suite runs** — done 2026-12-05. tdlib-purple's build runs our unit tests (20) and both account plugins' builds the QML tests (29); `run-host-tests.sh` runs the suites that stay on the PC (signal-register's, which need a dbus-daemon, and telepathy-signal's Rust back end). tdlib-purple's own whole-plugin suite is written for TDLib 1.7 and no longer compiles, so it is left out; porting it would be a project of its own.
 2. **A6, Signal across the FFI** — done 2026-12-05, telepathy-signal release 47 (no change on the phone). The RPM build also builds the back end with its `scripted` feature, which reads what Signal would deliver from a script beside the account's store; `tst_endtoend` runs `PresageBackend` on it through the C interface. Its first two tests: a message arrives from its sender, and a linked person's message arrives under the PNI its chat began at, which fails with release 42's bug put back.
+3. **Upgrades take effect** — done 2026-12-08, telepathy-signal release 51; checked on the device: installed with the account online, the old connection manager stopped, and the account was online again on the new one 23 s later. Switching the account off and on reuses a running manager, so the releases 48 and 49 checks may have run the code before them. An upgrade now stops it; Mission Control starts the new one and reconnects.
 
 The phone checklist over every feature on a fresh install is part of R8.
 
