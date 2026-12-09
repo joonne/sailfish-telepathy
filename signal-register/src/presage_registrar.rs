@@ -5,9 +5,13 @@ use std::path::{Path, PathBuf};
 
 use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
+use presage::libsignal_service::libsignal_account_keys::AccountEntropyPool;
 use presage::libsignal_service::prelude::phonenumber;
 use presage::libsignal_service::push_service::ServiceError;
-use presage::manager::{Confirmation, RegistrationOptions};
+use presage::libsignal_service::websocket::registration::AuthCredentials;
+use presage::manager::{
+    Confirmation, Registered, RegistrationOptions, RestoreError, Verified, restore_svr_key,
+};
 use presage::model::identity::OnNewIdentity;
 use presage::pin::Pin;
 use presage::store::StateStore;
@@ -36,6 +40,10 @@ enum Request {
     },
     Confirm {
         code: String,
+        reply: oneshot::Sender<Event>,
+    },
+    Unlock {
+        pin: Pin,
         reply: oneshot::Sender<Event>,
     },
     SetPin {
@@ -105,6 +113,14 @@ impl Registrar for PresageRegistrar {
         .await
     }
 
+    async fn unlock(&self, pin: Pin) -> Event {
+        self.ask(
+            |reply| Request::Unlock { pin, reply },
+            Event::Failed(Failure::Other),
+        )
+        .await
+    }
+
     async fn set_pin(&self, phone: String, pin: Pin) -> Result<(), PinFailure> {
         self.ask(
             |reply| Request::SetPin { phone, pin, reply },
@@ -125,6 +141,7 @@ impl Registrar for PresageRegistrar {
 
 async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Request>) {
     let mut confirmation = None;
+    let mut locked = None;
     while let Some(request) = requests.recv().await {
         match request {
             Request::Register {
@@ -146,7 +163,13 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
             }
             Request::Confirm { code, mut reply } => {
                 tokio::select! {
-                    event = confirm(code, &mut confirmation) => { let _ = reply.send(event); }
+                    event = confirm(code, &mut confirmation, &mut locked) => { let _ = reply.send(event); }
+                    () = reply.closed() => {}
+                }
+            }
+            Request::Unlock { pin, mut reply } => {
+                tokio::select! {
+                    event = unlock(&pin, &mut locked) => { let _ = reply.send(event); }
                     () = reply.closed() => {}
                 }
             }
@@ -236,16 +259,84 @@ async fn register(
     }
 }
 
+/// A verified registration Signal refused as locked, with the login to
+/// its PIN backup.
+struct Locked {
+    verified: Manager<SqliteStore, Verified>,
+    login: AuthCredentials,
+}
+
 async fn confirm(
     code: String,
     confirmation: &mut Option<Manager<SqliteStore, Confirmation>>,
+    locked: &mut Option<Locked>,
 ) -> Event {
     let Some(manager) = confirmation.take() else {
         return Event::Failed(Failure::Other);
     };
-    match manager.confirm_verification_code(code).await {
+    let verified = match manager.verify_code(code).await {
+        Ok(verified) => verified,
+        Err(error) => return event_for(&error),
+    };
+    match verified.register_account(None).await {
         Ok(_) => Event::Registered,
+        Err(error) => {
+            if let presage::Error::ServiceError(ServiceError::Locked(lock)) = &error
+                && let Some(login) = &lock.svr2_credentials
+            {
+                *locked = Some(Locked {
+                    verified,
+                    login: login.clone(),
+                });
+            }
+            event_for(&error)
+        }
+    }
+}
+
+/// Restores the locked number's key with `pin` and registers with it, then
+/// keeps registration lock on under the same PIN for the new account key.
+async fn unlock(pin: &Pin, locked: &mut Option<Locked>) -> Event {
+    let Some(Locked { verified, login }) = locked.as_ref() else {
+        return Event::Failed(Failure::Other);
+    };
+    let svr_key = match restore_svr_key(SignalServers::Production, login, pin).await {
+        Ok(svr_key) => svr_key,
+        Err(error) => return unlock_event_for(&error),
+    };
+    match verified.register_account(Some(&svr_key)).await {
+        Ok(mut manager) => {
+            *locked = None;
+            match lock_again(&mut manager, pin).await {
+                Ok(()) => Event::Registered,
+                Err(_) => Event::RegisteredWithoutLock,
+            }
+        }
         Err(error) => event_for(&error),
+    }
+}
+
+/// The restored key only let the registration through: a new account key
+/// is backed up under the PIN, and registration lock turned on with it.
+async fn lock_again(manager: &mut Manager<SqliteStore, Registered>, pin: &Pin) -> Result<(), ()> {
+    let account_key = AccountEntropyPool::generate(&mut rand::rng());
+    manager
+        .store()
+        .store_account_entropy_pool(Some(&account_key))
+        .await
+        .map_err(drop)?;
+    manager.back_up_account_key(pin).await.map_err(drop)?;
+    manager.turn_on_registration_lock().await.map_err(drop)
+}
+
+/// The registration event a failed restore of the key stands for.
+pub fn unlock_event_for(error: &RestoreError) -> Event {
+    match error {
+        RestoreError::WrongPin { tries_left } => Event::WrongPin {
+            tries_left: *tries_left,
+        },
+        RestoreError::NoBackup => Event::NoPinBackup,
+        RestoreError::Other(_) => Event::Failed(Failure::Unreachable),
     }
 }
 
@@ -289,7 +380,15 @@ pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
                 .and_then(|wait| seconds(wait.num_seconds()))
                 .or_else(|| session.next_sms.and_then(|wait| seconds(wait.into()))),
         }),
-        // Signal gives the remaining time in milliseconds.
+        // Signal gives the remaining time in milliseconds, and the PIN
+        // backup's login only if there is a backup.
+        presage::Error::ServiceError(ServiceError::Locked(lock))
+            if lock.svr2_credentials.is_some() =>
+        {
+            Event::Locked {
+                runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),
+            }
+        }
         presage::Error::ServiceError(ServiceError::Locked(lock)) => {
             Event::Failed(Failure::RegistrationLocked {
                 runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),

@@ -1,12 +1,26 @@
 //! Registration flow of the SignalRegister D-Bus service, as a pure state machine.
 
+use presage::pin::Pin;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Idle,
-    Connecting { phone: String },
-    Captcha { phone: String },
+    Connecting {
+        phone: String,
+    },
+    Captcha {
+        phone: String,
+    },
     Code,
     Confirming,
+    /// The number has registration lock: its PIN restores the key to
+    /// register with. The lock runs out in `runs_out_in` seconds if known.
+    Pin {
+        runs_out_in: Option<u64>,
+    },
+    Unlocking {
+        runs_out_in: Option<u64>,
+    },
     Done,
     Failed,
 }
@@ -16,7 +30,12 @@ impl State {
     fn is_waiting(&self) -> bool {
         matches!(
             self,
-            State::Connecting { .. } | State::Captcha { .. } | State::Code | State::Confirming
+            State::Connecting { .. }
+                | State::Captcha { .. }
+                | State::Code
+                | State::Confirming
+                | State::Pin { .. }
+                | State::Unlocking { .. }
         )
     }
 }
@@ -28,6 +47,17 @@ pub enum Event {
     Submit(String),
     CodeSent,
     Registered,
+    /// Registered with the PIN, but the new account key could not be backed
+    /// up under it, so registration lock goes off.
+    RegisteredWithoutLock,
+    /// Signal refused the number as locked and gave the PIN backup's login.
+    Locked {
+        runs_out_in: Option<u64>,
+    },
+    WrongPin {
+        tries_left: u32,
+    },
+    NoPinBackup,
     Failed(Failure),
     Cancel,
 }
@@ -105,6 +135,10 @@ pub enum Backend {
     Confirm {
         code: String,
     },
+    /// Restore the key with the PIN and register with it.
+    Unlock {
+        pin: Pin,
+    },
     Abort,
 }
 
@@ -121,6 +155,7 @@ pub enum Rejected {
     NotExpected,
     /// Registering again would replace this device's Signal identity.
     AlreadyRegistered,
+    NotAPin,
 }
 
 pub fn step(state: State, event: Event) -> Result<(State, Vec<Effect>), Rejected> {
@@ -133,6 +168,8 @@ fn accept(state: &State, event: &Event) -> Result<(), Rejected> {
         (State::Done, Event::Start(_)) => Err(Rejected::AlreadyRegistered),
         (state, Event::Start(_)) if state.is_waiting() => Err(Rejected::Busy),
         (State::Captcha { .. } | State::Code, Event::Submit(_)) => Ok(()),
+        (State::Pin { .. }, Event::Submit(pin)) if Pin::parse(pin).is_some() => Ok(()),
+        (State::Pin { .. }, Event::Submit(_)) => Err(Rejected::NotAPin),
         (_, Event::Submit(_)) => Err(Rejected::NotExpected),
         _ => Ok(()),
     }
@@ -162,14 +199,47 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
                 Effect::Backend(Backend::Confirm { code }),
             ],
         ),
-        (State::Confirming, Event::Registered) => (
+        (State::Confirming | State::Unlocking { .. }, Event::Registered) => (
             State::Done,
             vec![Effect::StateChanged("done", String::new())],
         ),
-        (state, Event::Failed(failure)) if state.is_waiting() => (
-            State::Failed,
-            vec![Effect::StateChanged("failed", failure.detail())],
+        (State::Confirming, Event::Locked { runs_out_in }) => pin(runs_out_in, String::new()),
+        (State::Pin { runs_out_in }, Event::Submit(typed)) => (
+            State::Unlocking { runs_out_in },
+            vec![
+                Effect::StateChanged("connecting", String::new()),
+                Effect::Backend(Backend::Unlock {
+                    pin: Pin::parse(&typed).expect("accepted as a PIN"),
+                }),
+            ],
         ),
+        (State::Unlocking { runs_out_in }, Event::WrongPin { tries_left: 0 }) => failed(format!(
+            "Wrong PIN, and no tries are left: Signal has deleted the PIN backup. {}",
+            wait_for_the_lock(runs_out_in)
+        )),
+        (State::Unlocking { runs_out_in }, Event::WrongPin { tries_left }) => pin(
+            runs_out_in,
+            match tries_left {
+                1 => "Wrong PIN. 1 try left.".into(),
+                tries => format!("Wrong PIN. {tries} tries left."),
+            },
+        ),
+        (State::Unlocking { runs_out_in }, Event::NoPinBackup) => failed(format!(
+            "Signal has no PIN backup for this number. {}",
+            wait_for_the_lock(runs_out_in)
+        )),
+        (State::Unlocking { .. }, Event::RegisteredWithoutLock) => (
+            State::Done,
+            vec![Effect::StateChanged(
+                "done",
+                "Registered, but registration lock is off. Set the PIN again on the account page."
+                    .into(),
+            )],
+        ),
+        (State::Unlocking { runs_out_in }, Event::Failed(Failure::Unreachable)) => {
+            pin(runs_out_in, Failure::Unreachable.detail())
+        }
+        (state, Event::Failed(failure)) if state.is_waiting() => failed(failure.detail()),
         (state, Event::Cancel) if state.is_waiting() => (
             State::Failed,
             vec![
@@ -178,6 +248,27 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
             ],
         ),
         (state, _) => (state, vec![]),
+    }
+}
+
+fn pin(runs_out_in: Option<u64>, detail: String) -> (State, Vec<Effect>) {
+    (
+        State::Pin { runs_out_in },
+        vec![Effect::StateChanged("pin", detail)],
+    )
+}
+
+fn failed(detail: String) -> (State, Vec<Effect>) {
+    (State::Failed, vec![Effect::StateChanged("failed", detail)])
+}
+
+fn wait_for_the_lock(runs_out_in: Option<u64>) -> String {
+    match runs_out_in {
+        Some(seconds) => format!(
+            "Wait about {} for the registration lock to run out, then try again.",
+            wait(seconds)
+        ),
+        None => "Wait for the registration lock to run out, up to a week, then try again.".into(),
     }
 }
 

@@ -1,10 +1,11 @@
 use presage::Error;
 use presage::libsignal_service::push_service::ServiceError;
 use presage::libsignal_service::websocket::registration::{
-    RegistrationLockFailure, RegistrationSessionMetadataResponse,
+    AuthCredentials, RegistrationLockFailure, RegistrationSessionMetadataResponse,
 };
+use presage::manager::RestoreError;
 use signal_register::pin::{PinFailure, pin_failure_for};
-use signal_register::presage_registrar::event_for;
+use signal_register::presage_registrar::{event_for, unlock_event_for};
 use signal_register::registration::{Event, Failure};
 
 type PresageError = Error<std::io::Error>;
@@ -190,5 +191,51 @@ fn a_pin_the_backup_failed_for_fails_generically() {
     assert_eq!(
         pin_failure_for(&PresageError::Svr2("enclave".into())),
         PinFailure::Other
+    );
+}
+
+// Signal gives the PIN backup's login only when the number has a backup.
+#[test]
+fn a_lock_with_a_pin_backup_asks_for_the_pin() {
+    let error = PresageError::ServiceError(ServiceError::Locked(RegistrationLockFailure {
+        length: None,
+        time_remaining: Some(6 * 86_400 * 1000),
+        svr1_credentials: None,
+        svr2_credentials: Some(AuthCredentials {
+            username: "user".into(),
+            password: "password".into(),
+        }),
+    }));
+
+    assert_eq!(
+        event_for(&error),
+        Event::Locked {
+            runs_out_in: Some(6 * 86_400)
+        }
+    );
+}
+
+#[test]
+fn a_wrong_pin_tells_the_tries_left() {
+    assert_eq!(
+        unlock_event_for(&RestoreError::WrongPin { tries_left: 4 }),
+        Event::WrongPin { tries_left: 4 }
+    );
+}
+
+#[test]
+fn a_missing_pin_backup_says_so() {
+    assert_eq!(
+        unlock_event_for(&RestoreError::NoBackup),
+        Event::NoPinBackup
+    );
+}
+
+// Asking the PIN again costs no try: only a wrong PIN does.
+#[test]
+fn other_restore_failures_count_as_signal_unreachable() {
+    assert_eq!(
+        unlock_event_for(&RestoreError::Other("connection reset".into())),
+        Event::Failed(Failure::Unreachable)
     );
 }

@@ -16,6 +16,10 @@ struct WantsCaptcha;
 impl Registrar for WantsCaptcha {
     async fn forget(&self, _phone: String) {}
 
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
     async fn has_pin(&self, _phone: String) -> bool {
         unreachable!("no PIN asked about in this test")
     }
@@ -94,6 +98,10 @@ struct Silent;
 impl Registrar for Silent {
     async fn forget(&self, _phone: String) {}
 
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
     async fn has_pin(&self, _phone: String) -> bool {
         unreachable!("no PIN asked about in this test")
     }
@@ -147,6 +155,10 @@ struct Scripted {
 
 impl Registrar for Scripted {
     async fn forget(&self, _phone: String) {}
+
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
 
     async fn has_pin(&self, _phone: String) -> bool {
         unreachable!("no PIN asked about in this test")
@@ -297,6 +309,10 @@ struct Forgetful {
 }
 
 impl Registrar for Forgetful {
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
     async fn has_pin(&self, _phone: String) -> bool {
         unreachable!("no PIN asked about in this test")
     }
@@ -355,6 +371,10 @@ struct ForgetsWhenTold {
 }
 
 impl Registrar for ForgetsWhenTold {
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
     async fn has_pin(&self, _phone: String) -> bool {
         unreachable!("no PIN asked about in this test")
     }
@@ -423,6 +443,10 @@ impl Registrar for Pins {
     }
 
     async fn forget(&self, _phone: String) {}
+
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
 
     async fn has_pin(&self, _phone: String) -> bool {
         unreachable!("no PIN asked about in this test")
@@ -544,6 +568,10 @@ impl Registrar for KnowsPins {
         unreachable!("no PIN set in this test")
     }
 
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
     async fn has_pin(&self, phone: String) -> bool {
         phone == self.0
     }
@@ -567,4 +595,115 @@ async fn has_pin_says_whether_the_number_has_one() {
         .expect("HasPin answers");
 
     assert_eq!((with, without), (true, false));
+}
+
+/// A locked number: the code leads to the PIN, which registers it.
+#[derive(Clone, Default)]
+struct Locked {
+    unlocked_with: std::sync::Arc<std::sync::Mutex<Vec<Pin>>>,
+}
+
+impl Registrar for Locked {
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        Event::CodeSent
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        Event::Locked { runs_out_in: None }
+    }
+
+    async fn unlock(&self, pin: Pin) -> Event {
+        self.unlocked_with.lock().unwrap().push(pin);
+        Event::Registered
+    }
+
+    async fn forget(&self, _phone: String) {}
+
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN set in this test")
+    }
+
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+}
+
+#[tokio::test]
+async fn a_locked_number_registers_with_its_pin() {
+    let bus = TestBus::start();
+    let registrar = Locked::default();
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+    let mut states = proxy
+        .receive_signal("StateChanged")
+        .await
+        .expect("subscribe");
+    let mut seen = Vec::new();
+
+    let () = proxy
+        .call("Start", &("+447700900123",))
+        .await
+        .expect("Start");
+    seen.push(next_state(&mut states).await.0);
+    let () = proxy
+        .call("Submit", &("captcha-token",))
+        .await
+        .expect("captcha");
+    seen.push(next_state(&mut states).await.0);
+    seen.push(next_state(&mut states).await.0);
+    let () = proxy.call("Submit", &("123456",)).await.expect("code");
+    seen.push(next_state(&mut states).await.0);
+    seen.push(next_state(&mut states).await.0);
+    let () = proxy.call("Submit", &("2580",)).await.expect("PIN");
+    seen.push(next_state(&mut states).await.0);
+    seen.push(next_state(&mut states).await.0);
+
+    assert_eq!(
+        seen,
+        [
+            "captcha",
+            "connecting",
+            "code",
+            "connecting",
+            "pin",
+            "connecting",
+            "done"
+        ]
+    );
+    assert_eq!(
+        *registrar.unlocked_with.lock().unwrap(),
+        vec![Pin::parse("2580").unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn a_pin_of_fewer_than_four_digits_is_refused_in_the_pin_step() {
+    let bus = TestBus::start();
+    let _service = service::serve(bus.connect().await, Locked::default())
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+    let mut states = proxy
+        .receive_signal("StateChanged")
+        .await
+        .expect("subscribe");
+    let () = proxy
+        .call("Start", &("+447700900123",))
+        .await
+        .expect("Start");
+    let () = proxy
+        .call("Submit", &("captcha-token",))
+        .await
+        .expect("captcha");
+    let () = proxy.call("Submit", &("123456",)).await.expect("code");
+    while next_state(&mut states).await.0 != "pin" {}
+
+    let error = proxy
+        .call::<_, _, ()>("Submit", &("258",))
+        .await
+        .expect_err("short PIN refused");
+
+    assert_eq!(failed_with(&error), Some("A PIN has at least four digits"));
 }

@@ -9,7 +9,8 @@
     <method name="Start">
       <arg type="s" name="phone" direction="in"/>
     </method>
-    <!-- value: the captcha token in state "captcha", the SMS code in state "code". -->
+    <!-- value: the captcha token in state "captcha", the SMS code in state
+         "code", the PIN (at least four digits) in state "pin". -->
     <method name="Submit">
       <arg type="s" name="value" direction="in"/>
     </method>
@@ -36,8 +37,11 @@
       <arg type="s" name="phone" direction="in"/>
       <arg type="b" name="set" direction="out"/>
     </method>
-    <!-- state: connecting | captcha | code | done | failed.
-         detail: a user-readable message for "failed", otherwise empty. -->
+    <!-- state: connecting | captcha | code | pin | done | failed.
+         "pin": the number has registration lock; Submit its PIN.
+         detail: a user-readable message for "failed", for "pin" after a
+         wrong or unsent PIN, and for "done" when registration lock did not
+         come back on; otherwise empty. -->
     <signal name="StateChanged">
       <arg type="s" name="state"/>
       <arg type="s" name="detail"/>

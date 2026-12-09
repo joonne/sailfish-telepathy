@@ -251,3 +251,190 @@ fn a_number_already_on_this_phone_says_where_to_remove_it() {
         )]
     );
 }
+
+fn pin(typed: &str) -> presage::pin::Pin {
+    presage::pin::Pin::parse(typed).unwrap()
+}
+
+const SIX_DAYS: Option<u64> = Some(6 * 86_400);
+
+#[test]
+fn a_locked_number_asks_for_its_pin() {
+    let (state, effects) = step(
+        State::Confirming,
+        Event::Locked {
+            runs_out_in: SIX_DAYS,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        state,
+        State::Pin {
+            runs_out_in: SIX_DAYS
+        }
+    );
+    assert_eq!(effects, vec![Effect::StateChanged("pin", String::new())]);
+}
+
+#[test]
+fn a_submitted_pin_unlocks_the_registration() {
+    let (state, effects) = step(
+        State::Pin {
+            runs_out_in: SIX_DAYS,
+        },
+        Event::Submit(" 2580 ".into()),
+    )
+    .unwrap();
+
+    assert_eq!(
+        state,
+        State::Unlocking {
+            runs_out_in: SIX_DAYS
+        }
+    );
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StateChanged("connecting", String::new()),
+            Effect::Backend(Backend::Unlock { pin: pin("2580") }),
+        ]
+    );
+}
+
+#[test]
+fn a_submission_that_is_not_a_pin_is_rejected() {
+    assert_eq!(
+        step(
+            State::Pin { runs_out_in: None },
+            Event::Submit("258".into())
+        ),
+        Err(Rejected::NotAPin)
+    );
+}
+
+#[test]
+fn a_wrong_pin_asks_again_with_the_tries_left() {
+    for (tries_left, detail) in [
+        (3, "Wrong PIN. 3 tries left."),
+        (1, "Wrong PIN. 1 try left."),
+    ] {
+        let (state, effects) = step(
+            State::Unlocking {
+                runs_out_in: SIX_DAYS,
+            },
+            Event::WrongPin { tries_left },
+        )
+        .unwrap();
+
+        assert_eq!(
+            state,
+            State::Pin {
+                runs_out_in: SIX_DAYS
+            }
+        );
+        assert_eq!(effects, vec![Effect::StateChanged("pin", detail.into())]);
+    }
+}
+
+#[test]
+fn a_wrong_pin_with_no_tries_left_says_when_the_lock_runs_out() {
+    let (state, effects) = step(
+        State::Unlocking {
+            runs_out_in: SIX_DAYS,
+        },
+        Event::WrongPin { tries_left: 0 },
+    )
+    .unwrap();
+
+    assert_eq!(state, State::Failed);
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "Wrong PIN, and no tries are left: Signal has deleted the PIN backup. Wait about 6 days for the registration lock to run out, then try again.".into()
+        )]
+    );
+}
+
+#[test]
+fn no_pin_backup_says_to_wait_for_the_lock() {
+    let (state, effects) =
+        step(State::Unlocking { runs_out_in: None }, Event::NoPinBackup).unwrap();
+
+    assert_eq!(state, State::Failed);
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "Signal has no PIN backup for this number. Wait for the registration lock to run out, up to a week, then try again.".into()
+        )]
+    );
+}
+
+// The verified session is kept, so the PIN can be tried again.
+#[test]
+fn an_unreachable_signal_asks_for_the_pin_again() {
+    let (state, effects) = step(
+        State::Unlocking {
+            runs_out_in: SIX_DAYS,
+        },
+        Event::Failed(Failure::Unreachable),
+    )
+    .unwrap();
+
+    assert_eq!(
+        state,
+        State::Pin {
+            runs_out_in: SIX_DAYS
+        }
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "pin",
+            "Could not reach Signal. Check the connection and try again.".into()
+        )]
+    );
+}
+
+#[test]
+fn an_unlocked_registration_is_done() {
+    let (state, effects) = step(State::Unlocking { runs_out_in: None }, Event::Registered).unwrap();
+
+    assert_eq!(state, State::Done);
+    assert_eq!(effects, vec![Effect::StateChanged("done", String::new())]);
+}
+
+#[test]
+fn an_unlocked_registration_without_the_lock_back_on_says_to_set_the_pin() {
+    let (state, effects) = step(
+        State::Unlocking { runs_out_in: None },
+        Event::RegisteredWithoutLock,
+    )
+    .unwrap();
+
+    assert_eq!(state, State::Done);
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "done",
+            "Registered, but registration lock is off. Set the PIN again on the account page."
+                .into()
+        )]
+    );
+}
+
+#[test]
+fn the_pin_step_can_be_cancelled() {
+    let (state, effects) = step(State::Pin { runs_out_in: None }, Event::Cancel).unwrap();
+
+    assert_eq!(state, State::Failed);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::Backend(Backend::Abort),
+            Effect::StateChanged("failed", "Registration cancelled".into()),
+        ]
+    );
+}

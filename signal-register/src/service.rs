@@ -28,6 +28,8 @@ pub trait Registrar: Send + Sync + 'static {
         captcha: Option<String>,
     ) -> impl Future<Output = Event> + Send;
     fn confirm(&self, code: String) -> impl Future<Output = Event> + Send;
+    /// Restores the locked number's key with `pin` and registers with it.
+    fn unlock(&self, pin: SignalPin) -> impl Future<Output = Event> + Send;
     /// Forgets the number's account once it has been removed.
     fn forget(&self, phone: String) -> impl Future<Output = ()> + Send;
     /// Backs the number's account key up under `pin` and turns on
@@ -112,6 +114,7 @@ fn runner<R: Registrar>(registrar: Arc<R>) -> Box<dyn Fn(Backend) -> Option<Repl
             Backend::Confirm { code } => {
                 Some(Box::pin(async move { registrar.confirm(code).await }))
             }
+            Backend::Unlock { pin } => Some(Box::pin(async move { registrar.unlock(pin).await })),
             Backend::Abort => None,
         }
     })
@@ -200,6 +203,7 @@ fn rejected(rejection: Rejected) -> fdo::Error {
             Rejected::Busy => "A registration is already running",
             Rejected::NotExpected => "No captcha or code is expected now",
             Rejected::AlreadyRegistered => "This device is already registered",
+            Rejected::NotAPin => "A PIN has at least four digits",
         }
         .to_owned(),
     )
