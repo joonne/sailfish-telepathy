@@ -19,6 +19,11 @@ DBusInterface {
         typedCall("SetPin", [{ "type": "s", "value": phone }, { "type": "s", "value": pin }],
                   function () { done() }, function (error, message) { failed(message) })
     }
+    // Answers with answer(set): whether a PIN keeps registration lock on.
+    function hasPin(phone, answer) {
+        typedCall("HasPin", [{ "type": "s", "value": phone }],
+                  function (set) { answer(set) }, function () {})
+    }
     // Fire and forget: signal-register waits out Settings' cancel window.
     function forget(phone) { typedCall("Forget", [{ "type": "s", "value": phone }]) }
 

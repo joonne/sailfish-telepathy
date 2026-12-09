@@ -11,6 +11,8 @@ AccountSettingsAgent {
     // Setting the PIN: "" before, then "setting", "set" or "failed".
     property string pinState
     property string pinDetail
+    // A PIN set before, as signal-register knows.
+    property bool hadPin
 
     function _setPin(pin) {
         pinState = "setting"
@@ -101,7 +103,9 @@ AccountSettingsAgent {
                         case "setting": return qsTr("Setting the PIN…")
                         case "set": return qsTr("PIN set. Registration lock is on.")
                         case "failed": return root.pinDetail
-                        default: return qsTr("A PIN lets you register this number again, and keeps others from registering it.")
+                        default: return root.hadPin
+                                 ? qsTr("PIN set. Registration lock is on.")
+                                 : qsTr("A PIN lets you register this number again, and keeps others from registering it.")
                         }
                     }
                 }
@@ -113,7 +117,8 @@ AccountSettingsAgent {
 
                 ButtonLayout {
                     Button {
-                        text: qsTr("Set PIN")
+                        text: root.hadPin || root.pinState === "set"
+                              ? qsTr("Change PIN") : qsTr("Set PIN")
                         enabled: root.pinState !== "setting" && mainSettings.accountUserName !== ""
                         onClicked: {
                             var dialog = pageStack.push(Qt.resolvedUrl("SignalPinDialog.qml"))
@@ -234,6 +239,8 @@ AccountSettingsAgent {
                 mainSettings.accountUserName = account.configurationValue(
                             root.accountProvider.serviceNames[0], "telepathy/param-account")
                 groups.number = mainSettings.accountUserName
+                register.hasPin(mainSettings.accountUserName,
+                                function (set) { root.hadPin = set })
             } else if (status === Account.Synced || status === Account.Error) {
                 root.delayDeletion = false
             }

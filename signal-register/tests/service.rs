@@ -16,6 +16,10 @@ struct WantsCaptcha;
 impl Registrar for WantsCaptcha {
     async fn forget(&self, _phone: String) {}
 
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+
     async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
         unreachable!("no PIN in this test")
     }
@@ -90,6 +94,10 @@ struct Silent;
 impl Registrar for Silent {
     async fn forget(&self, _phone: String) {}
 
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+
     async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
         std::future::pending().await
     }
@@ -139,6 +147,10 @@ struct Scripted {
 
 impl Registrar for Scripted {
     async fn forget(&self, _phone: String) {}
+
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
 
     async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
         unreachable!("no PIN in this test")
@@ -285,6 +297,10 @@ struct Forgetful {
 }
 
 impl Registrar for Forgetful {
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+
     async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
         unreachable!("no PIN in this test")
     }
@@ -339,6 +355,10 @@ struct ForgetsWhenTold {
 }
 
 impl Registrar for ForgetsWhenTold {
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+
     async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
         unreachable!("no PIN in this test")
     }
@@ -403,6 +423,10 @@ impl Registrar for Pins {
     }
 
     async fn forget(&self, _phone: String) {}
+
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
 
     async fn set_pin(&self, phone: String, pin: Pin) -> Result<(), PinFailure> {
         self.set.lock().unwrap().push((phone, pin));
@@ -500,4 +524,47 @@ async fn setting_a_pin_keeps_the_service_running_until_done() {
 
     assert!(settled.is_err(), "settled while a PIN was being set");
     setting.abort();
+}
+
+/// Knows which numbers have a PIN.
+struct KnowsPins(&'static str);
+
+impl Registrar for KnowsPins {
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn forget(&self, _phone: String) {}
+
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN set in this test")
+    }
+
+    async fn has_pin(&self, phone: String) -> bool {
+        phone == self.0
+    }
+}
+
+#[tokio::test]
+async fn has_pin_says_whether_the_number_has_one() {
+    let bus = TestBus::start();
+    let _service = service::serve(bus.connect().await, KnowsPins("+447700900123"))
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+
+    let with: bool = proxy
+        .call("HasPin", &("+447700900123",))
+        .await
+        .expect("HasPin answers");
+    let without: bool = proxy
+        .call("HasPin", &("+447700900456",))
+        .await
+        .expect("HasPin answers");
+
+    assert_eq!((with, without), (true, false));
 }

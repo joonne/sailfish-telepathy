@@ -37,6 +37,8 @@ pub trait Registrar: Send + Sync + 'static {
         phone: String,
         pin: SignalPin,
     ) -> impl Future<Output = Result<(), PinFailure>> + Send;
+    /// Whether a PIN set here keeps registration lock on for the number.
+    fn has_pin(&self, phone: String) -> impl Future<Output = bool> + Send;
 }
 
 type Reply = Pin<Box<dyn Future<Output = Event> + Send>>;
@@ -44,12 +46,15 @@ type Forgetting = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Forgetter = Box<dyn Fn(String) -> Forgetting + Send + Sync>;
 type SettingPin = Pin<Box<dyn Future<Output = Result<(), PinFailure>> + Send>>;
 type PinSetter = Box<dyn Fn(String, SignalPin) -> SettingPin + Send + Sync>;
+type AskingPin = Pin<Box<dyn Future<Output = bool> + Send>>;
+type PinAsker = Box<dyn Fn(String) -> AskingPin + Send + Sync>;
 
 struct Shared {
     state: Mutex<State>,
     run: Box<dyn Fn(Backend) -> Option<Reply> + Send + Sync>,
     forget: Forgetter,
     set_pin: PinSetter,
+    has_pin: PinAsker,
     connection: Connection,
     task: std::sync::Mutex<Option<JoinHandle<()>>>,
     caller_watch: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -85,6 +90,13 @@ fn pin_setter<R: Registrar>(registrar: Arc<R>) -> PinSetter {
     Box::new(move |phone, pin| {
         let registrar = registrar.clone();
         Box::pin(async move { registrar.set_pin(phone, pin).await })
+    })
+}
+
+fn pin_asker<R: Registrar>(registrar: Arc<R>) -> PinAsker {
+    Box::new(move |phone| {
+        let registrar = registrar.clone();
+        Box::pin(async move { registrar.has_pin(phone).await })
     })
 }
 
@@ -235,6 +247,11 @@ impl Service {
             .map_err(|failure| fdo::Error::Failed(failure.detail().to_owned()))
     }
 
+    async fn has_pin(&self, phone: String) -> bool {
+        let _busy = Busy::start(&self.shared.busy);
+        (self.shared.has_pin)(phone).await
+    }
+
     async fn cancel(&self) -> fdo::Result<()> {
         handle(self.shared.clone(), Event::Cancel)
             .await
@@ -286,7 +303,8 @@ pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::
         state: Mutex::new(State::Idle),
         run: runner(registrar.clone()),
         forget: forgetter(registrar.clone()),
-        set_pin: pin_setter(registrar),
+        set_pin: pin_setter(registrar.clone()),
+        has_pin: pin_asker(registrar),
         connection: connection.clone(),
         task: std::sync::Mutex::new(None),
         caller_watch: std::sync::Mutex::new(None),

@@ -62,3 +62,50 @@ async fn a_pin_for_a_number_without_a_store_is_not_registered() {
     assert_eq!(set, Err(signal_register::pin::PinFailure::NotRegistered));
     assert!(!root.path().join("+447700900123").exists());
 }
+
+#[tokio::test]
+async fn a_number_without_a_store_has_no_pin() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    assert!(!registrar.has_pin("+447700900123".into()).await);
+    assert!(!root.path().join("+447700900123").exists());
+}
+
+/// A store for `phone` under `root`, with registration lock on or off.
+async fn store_with_lock(root: &std::path::Path, phone: &str, on: bool) {
+    use presage::store::StateStore;
+    let path = signal_register::presage_registrar::prepare_store(root, phone).expect("store path");
+    let store = presage_store_sqlite::SqliteStore::open_with_passphrase(
+        path.to_str().unwrap(),
+        None,
+        presage::model::identity::OnNewIdentity::Trust,
+    )
+    .await
+    .expect("store opens");
+    store
+        .store_registration_lock(on)
+        .await
+        .expect("lock stored");
+}
+
+#[tokio::test]
+async fn a_number_whose_store_keeps_the_lock_has_a_pin() {
+    let root = tempfile::tempdir().expect("temp dir");
+    store_with_lock(root.path(), "+447700900123", true).await;
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    assert!(registrar.has_pin("+447700900123".into()).await);
+}
+
+#[tokio::test]
+async fn a_number_whose_store_has_no_lock_has_no_pin() {
+    let root = tempfile::tempdir().expect("temp dir");
+    store_with_lock(root.path(), "+447700900123", false).await;
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    assert!(!registrar.has_pin("+447700900123".into()).await);
+}

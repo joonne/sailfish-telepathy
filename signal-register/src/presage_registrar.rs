@@ -10,6 +10,7 @@ use presage::libsignal_service::push_service::ServiceError;
 use presage::manager::{Confirmation, RegistrationOptions};
 use presage::model::identity::OnNewIdentity;
 use presage::pin::Pin;
+use presage::store::StateStore;
 use presage_store_sqlite::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
@@ -41,6 +42,10 @@ enum Request {
         phone: String,
         pin: Pin,
         reply: oneshot::Sender<Result<(), PinFailure>>,
+    },
+    HasPin {
+        phone: String,
+        reply: oneshot::Sender<bool>,
     },
 }
 
@@ -108,6 +113,11 @@ impl Registrar for PresageRegistrar {
         .await
     }
 
+    async fn has_pin(&self, phone: String) -> bool {
+        self.ask(|reply| Request::HasPin { phone, reply }, false)
+            .await
+    }
+
     async fn forget(&self, phone: String) {
         forget_account(&self.connection, &self.root, &phone, SETTINGS).await;
     }
@@ -144,6 +154,9 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
             Request::SetPin { phone, pin, reply } => {
                 let _ = reply.send(set_pin(&root, &phone, &pin).await);
             }
+            Request::HasPin { phone, reply } => {
+                let _ = reply.send(has_pin(&root, &phone).await);
+            }
         }
     }
 }
@@ -158,11 +171,27 @@ async fn open_store(root: &Path, phone: &str) -> Result<SqliteStore, ()> {
         .map_err(|_| ())
 }
 
+/// Whether the number has a store here. Check before opening one for
+/// anything but registering: opening creates it.
+fn has_store(root: &Path, phone: &str) -> bool {
+    root.join(phone).join("store.db3").exists()
+}
+
+/// Whether the number's store keeps registration lock on.
+async fn has_pin(root: &Path, phone: &str) -> bool {
+    if !has_store(root, phone) {
+        return false;
+    }
+    match open_store(root, phone).await {
+        Ok(store) => store.registration_lock().await.unwrap_or(false),
+        Err(()) => false,
+    }
+}
+
 /// Backs the registered number's account key up under `pin`, then turns
 /// registration lock on.
 async fn set_pin(root: &Path, phone: &str, pin: &Pin) -> Result<(), PinFailure> {
-    // Opening would create a store for a number never registered here.
-    if !root.join(phone).join("store.db3").exists() {
+    if !has_store(root, phone) {
         return Err(PinFailure::NotRegistered);
     }
     let store = open_store(root, phone)

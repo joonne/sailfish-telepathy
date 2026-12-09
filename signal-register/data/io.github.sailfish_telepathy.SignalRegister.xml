@@ -30,6 +30,12 @@
       <arg type="s" name="phone" direction="in"/>
       <arg type="s" name="pin" direction="in"/>
     </method>
+    <!-- Whether a PIN set here keeps registration lock on for the number:
+         false for a number not registered here. phone: E.164 number. -->
+    <method name="HasPin">
+      <arg type="s" name="phone" direction="in"/>
+      <arg type="b" name="set" direction="out"/>
+    </method>
     <!-- state: connecting | captcha | code | done | failed.
          detail: a user-readable message for "failed", otherwise empty. -->
     <signal name="StateChanged">
