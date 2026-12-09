@@ -111,6 +111,19 @@ AccountCreationAgent {
         }
     }
 
+    Component {
+        id: unlockComponent
+
+        SignalUnlockDialog {
+            message: register.detail
+            onAccepted: {
+                root._progress = qsTr("Unlocking with the PIN")
+                register.submit(value)
+            }
+            onRejected: register.cancel()
+        }
+    }
+
     SignalRegister {
         id: register
 
@@ -121,6 +134,8 @@ AccountCreationAgent {
                 root._push(captchaComponent)
             } else if (registrationState === "code") {
                 root._push(codeComponent)
+            } else if (registrationState === "pin") {
+                root._push(unlockComponent)
             } else if (registrationState === "done") {
                 root._progress = qsTr("Creating account")
                 root.accountManager.createAccount(root.accountProvider.name)

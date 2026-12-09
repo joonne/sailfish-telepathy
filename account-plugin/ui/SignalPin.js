@@ -1,11 +1,15 @@
 .pragma library
 
+// Whether the text is a Signal PIN: at least four digits. Spaces around it
+// are dropped, as signal-register drops them.
+function isPin(text) {
+    return /^[0-9]{4,}$/.test(text.trim())
+}
+
 // What keeps the two PIN entries from setting a PIN: "notPin" unless the first
-// is at least four digits, "different" unless the second matches it, else "".
-// Spaces around either are dropped, as signal-register drops them.
+// is a PIN, "different" unless the second matches it, else "".
 function problem(pin, again) {
-    var first = pin.trim()
-    if (!/^[0-9]{4,}$/.test(first))
+    if (!isPin(pin))
         return "notPin"
-    return again.trim() === first ? "" : "different"
+    return again.trim() === pin.trim() ? "" : "different"
 }

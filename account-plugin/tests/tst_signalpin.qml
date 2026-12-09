@@ -34,4 +34,22 @@ TestCase {
     function test_problem_not_a_pin_comes_before_different() {
         compare(Pin.problem("258", ""), "notPin")
     }
+
+    function test_isPin_takes_four_or_more_digits_with_spaces_around() {
+        compare(Pin.isPin(" 2580 "), true)
+        compare(Pin.isPin("258011"), true)
+    }
+
+    function test_isPin_refuses_anything_else_data() {
+        return [
+            { tag: "empty", text: "" },
+            { tag: "three digits", text: "258" },
+            { tag: "letters", text: "25a0" },
+            { tag: "space inside", text: "25 80" }
+        ]
+    }
+
+    function test_isPin_refuses_anything_else(data) {
+        compare(Pin.isPin(data.text), false)
+    }
 }
