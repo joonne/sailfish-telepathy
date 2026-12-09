@@ -6,7 +6,7 @@ use presage::libsignal_service::websocket::registration::{
 use presage::manager::RestoreError;
 use signal_register::pin::{PinFailure, pin_failure_for};
 use signal_register::presage_registrar::{event_for, unlock_event_for};
-use signal_register::registration::{Event, Failure};
+use signal_register::registration::{Cause, Event, Failure};
 
 type PresageError = Error<std::io::Error>;
 
@@ -27,10 +27,36 @@ fn wrong_code_is_rejected() {
 }
 
 #[test]
-fn unexpected_errors_fail_generically() {
+fn unexpected_errors_are_named_by_their_type() {
     assert_eq!(
         event_for(&PresageError::NotYetRegisteredError),
-        Event::Failed(Failure::Other)
+        Event::Failed(Failure::Unexpected(Cause::Kind(
+            "NotYetRegisteredError".into()
+        )))
+    );
+}
+
+#[test]
+fn an_unexpected_answer_is_named_by_its_status_only() {
+    let error = PresageError::ServiceError(ServiceError::UnhandledResponseCode {
+        status: http::StatusCode::UNPROCESSABLE_ENTITY,
+        body: "secret".into(),
+    });
+
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::Unexpected(Cause::Status(422)))
+    );
+}
+
+// What an error carries can be private: only the type's name is kept.
+#[test]
+fn an_unexpected_service_error_is_named_by_its_type_only() {
+    let error = PresageError::ServiceError(ServiceError::InvalidFrame { reason: "secret" });
+
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::Unexpected(Cause::Kind("InvalidFrame".into())))
     );
 }
 
@@ -237,5 +263,55 @@ fn other_restore_failures_count_as_signal_unreachable() {
     assert_eq!(
         unlock_event_for(&RestoreError::Other("connection reset".into())),
         Event::Failed(Failure::Unreachable)
+    );
+}
+
+/// Registering wraps Signal's answer in a provisioning error.
+fn while_registering(error: ServiceError) -> PresageError {
+    PresageError::ProvisioningError(
+        presage::libsignal_service::provisioning::ProvisioningError::ServiceError(error),
+    )
+}
+
+#[test]
+fn a_lock_answered_to_registering_asks_for_the_pin() {
+    let error = while_registering(ServiceError::Locked(RegistrationLockFailure {
+        length: None,
+        time_remaining: Some(6 * 86_400 * 1000),
+        svr1_credentials: None,
+        svr2_credentials: Some(AuthCredentials {
+            username: "user".into(),
+            password: "password".into(),
+        }),
+    }));
+
+    assert_eq!(
+        event_for(&error),
+        Event::Locked {
+            runs_out_in: Some(6 * 86_400)
+        }
+    );
+}
+
+#[test]
+fn a_rate_limit_answered_to_registering_asks_to_wait() {
+    let error = while_registering(ServiceError::RateLimitExceeded { retry_after: None });
+
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::RateLimited { retry_after: None })
+    );
+}
+
+#[test]
+fn an_unexpected_answer_to_registering_is_named_by_its_status() {
+    let error = while_registering(ServiceError::UnhandledResponseCode {
+        status: http::StatusCode::UNPROCESSABLE_ENTITY,
+        body: "secret".into(),
+    });
+
+    assert_eq!(
+        event_for(&error),
+        Event::Failed(Failure::Unexpected(Cause::Status(422)))
     );
 }

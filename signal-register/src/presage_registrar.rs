@@ -7,6 +7,7 @@ use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::libsignal_account_keys::AccountEntropyPool;
 use presage::libsignal_service::prelude::phonenumber;
+use presage::libsignal_service::provisioning::ProvisioningError;
 use presage::libsignal_service::push_service::ServiceError;
 use presage::libsignal_service::websocket::registration::AuthCredentials;
 use presage::manager::{
@@ -20,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::forget::{SETTINGS, forget_account, sweep};
 use crate::pin::{PinFailure, pin_failure_for};
-use crate::registration::{Event, Failure};
+use crate::registration::{Cause, Event, Failure};
 use crate::service::Registrar;
 
 /// Registers a new primary device with Signal. Presage's futures are not
@@ -281,7 +282,7 @@ async fn confirm(
     match verified.register_account(None).await {
         Ok(_) => Event::Registered,
         Err(error) => {
-            if let presage::Error::ServiceError(ServiceError::Locked(lock)) = &error
+            if let Some(ServiceError::Locked(lock)) = signal_answer(&error)
                 && let Some(login) = &lock.svr2_credentials
             {
                 *locked = Some(Locked {
@@ -359,6 +360,9 @@ fn seconds(wait: i64) -> Option<u64> {
 
 /// The registration event a Presage error stands for.
 pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
+    if let Some(error) = signal_answer(error) {
+        return answer_event(error);
+    }
     match error {
         presage::Error::CaptchaRequired => Event::CaptchaRequired,
         presage::Error::AlreadyRegisteredError => Event::Failed(Failure::AlreadyOnThisPhone),
@@ -366,42 +370,61 @@ pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
             Event::CaptchaRequired
         }
         presage::Error::UnverifiedRegistrationSession => Event::Failed(Failure::CodeRejected),
-        presage::Error::ServiceError(ServiceError::RateLimitExceeded { retry_after }) => {
-            Event::Failed(Failure::RateLimited {
-                retry_after: retry_after.and_then(|wait| seconds(wait.num_seconds())),
-            })
+        presage::Error::RequestingCodeForbidden(_) | presage::Error::PushChallengeRequired => {
+            Event::Failed(Failure::CodeRefused)
         }
+        error => Event::Failed(Failure::Unexpected(Cause::Kind(type_name(error)))),
+    }
+}
+
+/// Signal's answer in a Presage error: registering wraps it in a
+/// provisioning error.
+fn signal_answer<S: std::error::Error>(error: &presage::Error<S>) -> Option<&ServiceError> {
+    match error {
+        presage::Error::ServiceError(error)
+        | presage::Error::ProvisioningError(ProvisioningError::ServiceError(error)) => Some(error),
+        _ => None,
+    }
+}
+
+/// The registration event an answer from Signal stands for.
+fn answer_event(error: &ServiceError) -> Event {
+    match error {
+        ServiceError::RateLimitExceeded { retry_after } => Event::Failed(Failure::RateLimited {
+            retry_after: retry_after.and_then(|wait| seconds(wait.num_seconds())),
+        }),
         // The session's own countdown stands in when Signal sends no Retry-After.
-        presage::Error::ServiceError(ServiceError::VerificationSessionRateLimited {
+        ServiceError::VerificationSessionRateLimited {
             session,
             retry_after,
-        }) => Event::Failed(Failure::RateLimited {
+        } => Event::Failed(Failure::RateLimited {
             retry_after: retry_after
                 .and_then(|wait| seconds(wait.num_seconds()))
                 .or_else(|| session.next_sms.and_then(|wait| seconds(wait.into()))),
         }),
         // Signal gives the remaining time in milliseconds, and the PIN
         // backup's login only if there is a backup.
-        presage::Error::ServiceError(ServiceError::Locked(lock))
-            if lock.svr2_credentials.is_some() =>
-        {
-            Event::Locked {
-                runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),
-            }
+        ServiceError::Locked(lock) if lock.svr2_credentials.is_some() => Event::Locked {
+            runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),
+        },
+        ServiceError::Locked(lock) => Event::Failed(Failure::RegistrationLocked {
+            runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),
+        }),
+        error if unreachable(error) => Event::Failed(Failure::Unreachable),
+        ServiceError::UnhandledResponseCode { status, .. } => {
+            Event::Failed(Failure::Unexpected(Cause::Status(status.as_u16())))
         }
-        presage::Error::ServiceError(ServiceError::Locked(lock)) => {
-            Event::Failed(Failure::RegistrationLocked {
-                runs_out_in: lock.time_remaining.map(|ms| ms.div_ceil(1000)),
-            })
-        }
-        presage::Error::RequestingCodeForbidden(_) | presage::Error::PushChallengeRequired => {
-            Event::Failed(Failure::CodeRefused)
-        }
-        presage::Error::ServiceError(error) if unreachable(error) => {
-            Event::Failed(Failure::Unreachable)
-        }
-        _ => Event::Failed(Failure::Other),
+        error => Event::Failed(Failure::Unexpected(Cause::Kind(type_name(error)))),
     }
+}
+
+/// The name an enum's debug output starts with; the rest, which can hold
+/// private data, is dropped.
+fn type_name(error: &impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect()
 }
 
 /// Signal could not be reached, rather than refusing.

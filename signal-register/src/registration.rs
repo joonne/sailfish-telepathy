@@ -64,7 +64,7 @@ pub enum Event {
 
 /// Why registration failed. The user-visible detail comes only from this, so it
 /// never carries the phone number, captcha token or code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     CodeRejected,
     /// Signal's wait before the next attempt, in seconds, when it gave one.
@@ -79,7 +79,17 @@ pub enum Failure {
     Unreachable,
     /// The number's store here is registered: its account was not removed.
     AlreadyOnThisPhone,
+    /// An error no other failure stands for, named by its cause.
+    Unexpected(Cause),
     Other,
+}
+
+/// What an unexpected error was: Signal's HTTP status, or the error type's
+/// name. Never a message or an answer's body, which can be private.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    Status(u16),
+    Kind(String),
 }
 
 impl Failure {
@@ -94,6 +104,10 @@ impl Failure {
                 "This number has a Signal registration lock. Turn off the PIN registration lock in Signal on your other phone and try again, or wait about {} for the lock to run out.",
                 wait(seconds)
             ),
+            Failure::Unexpected(Cause::Status(status)) => {
+                format!("Registration failed (HTTP {status})")
+            }
+            Failure::Unexpected(Cause::Kind(kind)) => format!("Registration failed ({kind})"),
             failure => failure.fixed_detail().into(),
         }
     }
@@ -110,7 +124,7 @@ impl Failure {
             Failure::AlreadyOnThisPhone => {
                 "This number already has a Signal account on this phone. Remove it in Settings > Accounts, then try again."
             }
-            Failure::Other => "Registration failed",
+            Failure::Unexpected(_) | Failure::Other => "Registration failed",
         }
     }
 }

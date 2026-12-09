@@ -21,6 +21,8 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 chrono = "0.4"
+# The StatusCode in libsignal-service's errors.
+http = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 zbus_xml = "5"

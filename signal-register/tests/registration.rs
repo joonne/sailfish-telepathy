@@ -1,4 +1,6 @@
-use signal_register::registration::{Backend, Effect, Event, Failure, Rejected, State, step};
+use signal_register::registration::{
+    Backend, Cause, Effect, Event, Failure, Rejected, State, step,
+};
 
 // Each registration call opens a Signal session, and Signal refuses a second
 // one this soon: so the captcha comes first and the phone registers once.
@@ -437,4 +439,20 @@ fn the_pin_step_can_be_cancelled() {
             Effect::StateChanged("failed", "Registration cancelled".into()),
         ]
     );
+}
+
+#[test]
+fn an_unexpected_failure_says_what_it_was() {
+    for (cause, detail) in [
+        (Cause::Status(422), "Registration failed (HTTP 422)"),
+        (
+            Cause::Kind("InvalidFrame".into()),
+            "Registration failed (InvalidFrame)",
+        ),
+    ] {
+        let (_, effects) =
+            step(State::Confirming, Event::Failed(Failure::Unexpected(cause))).unwrap();
+
+        assert_eq!(effects, vec![Effect::StateChanged("failed", detail.into())]);
+    }
 }
