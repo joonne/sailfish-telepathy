@@ -102,6 +102,7 @@ The proper way to change Signal's main device: a PIN backs the account key up to
        - Removing an account leaves its empty rooms behind (only messages are deleted), so a second, stale Signal group conversation showed at the bottom.
      - **Release 54** — telepathy-signal (61723a2) on Presage eac93d7, so its syncs merge contact records with only a binary account ID instead of doubling them. Checked 2026-12-09: connected on the new manager, the Storage Service unchanged at version 4.
 6. **P11-5, change or remove the PIN.**
+   - **P11-5a, remove the PIN** — done 2026-12-09 in Presage (227cecf), not yet used. Registration lock off first, then the PIN backup deleted at SVR2 (Signal Android instead rotates the account key and leaves the backup); the error says whether the lock is still on or only the backup was kept.
 
 Library parts go to the libsignal-service-rs and Presage forks, candidates for upstream. Phone checks re-register a number back and forth, so they want a second Signal number.
 
