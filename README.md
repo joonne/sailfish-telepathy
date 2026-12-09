@@ -54,11 +54,36 @@ Copy the RPMs over, then:
 
 ```sh
 devel-su pkcon -y -p install-local ~/<rpm> ...
-pkill mission-control-5                            # after a first install of Haze or telepathy-signal
-systemctl --user restart jolla-messages.service    # after commhistory or messages updates
 ```
 
-Add the account in Settings → Accounts → Telegram or Signal.
+Then restart what the table below lists, and add the account in Settings → Accounts → Telegram or Signal.
+
+## Restarts after installing or upgrading
+
+TL;DR: for a first install of everything, or several components at once, reboot. For a single upgrade, restart only what the table lists; telepathy-signal needs nothing.
+
+Running processes keep the old code until they restart. Run the commands as the normal user, not with `devel-su`.
+
+| Package | Restart after install or upgrade | Done by the package |
+| --- | --- | --- |
+| telepathy-signal | first install: Mission Control; upgrade: telepathy-signal | yes (release 51 and later) |
+| telepathy-haze | first install: Mission Control; upgrade: Haze | no |
+| tdlib-purple, libpurple | Haze | no |
+| libcommhistory-qt5 (and `-declarative`) | commhistoryd and Messages | no |
+| commhistory-daemon | commhistoryd | no |
+| nemo-qml-plugin-messages-internal-qt5 | Messages | no |
+| sailfish-account-telegram, sailfish-account-signal, telegram-tdlib-login, signal-register, sailfish-share-signal | nothing; the helpers are started over D-Bus and exit when idle | – |
+
+`tdlib`, `rust`, `llvm`, `rust-cross` and `cross-aarch64-glibc` are build-only and not installed on the phone.
+
+```sh
+pkill -f /usr/libexec/mission-control-5                   # Mission Control: rereads the connection managers
+pkill -f /usr/libexec/telepathy-haze                      # Haze: Mission Control starts the new one
+systemctl --user restart commhistoryd                     # commhistoryd
+systemctl --user restart jolla-messages.service           # Messages: runs prestarted, closing the window is not enough
+```
+
+D-Bus starts Mission Control again when needed, and Mission Control starts the connection managers. After a telepathy-signal upgrade the account reconnects within about 20 s. If an account stays offline after a manager restart, see the device workflow in [docs/messages-integration.md](docs/messages-integration.md#device-workflow-xperia-10-iii-sailfish-os-52022).
 
 ## Docs
 
