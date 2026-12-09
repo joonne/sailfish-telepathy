@@ -100,6 +100,7 @@ The proper way to change Signal's main device: a PIN backs the account key up to
      - **P11-4f-d, phone check** — passed 2026-12-09. After removing the account (store deleted) and re-registering with the PIN, the store held 1 group and 11 contacts again from the Storage Service, which read back at version 4 under the new key with the same counts; the account connected. Known cosmetic gaps, not fixed:
        - A restored group's Messages conversation has no messages yet, so libcommhistory gives it time 0: it sits at the bottom of the list dated 1970 until its first message moves it up. A fix would date empty conversations by the group's `lastModified` in the libcommhistory fork.
        - Removing an account leaves its empty rooms behind (only messages are deleted), so a second, stale Signal group conversation showed at the bottom.
+     - **Release 54** — telepathy-signal (61723a2) on Presage eac93d7, so its syncs merge contact records with only a binary account ID instead of doubling them. Checked 2026-12-09: connected on the new manager, the Storage Service unchanged at version 4.
 6. **P11-5, change or remove the PIN.**
 
 Library parts go to the libsignal-service-rs and Presage forks, candidates for upstream. Phone checks re-register a number back and forth, so they want a second Signal number.
