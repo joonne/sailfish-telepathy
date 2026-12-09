@@ -8,6 +8,20 @@ import "SignalGroups.js" as Groups
 AccountSettingsAgent {
     id: root
 
+    // Setting the PIN: "" before, then "setting", "set" or "failed".
+    property string pinState
+    property string pinDetail
+
+    function _setPin(pin) {
+        pinState = "setting"
+        register.setPin(mainSettings.accountUserName, pin,
+                        function () { root.pinState = "set" },
+                        function (message) {
+                            root.pinDetail = message
+                            root.pinState = "failed"
+                        })
+    }
+
     function _save(blocking) {
         account.enabled = mainSettings.accountEnabled
         account.displayName = mainSettings.accountDisplayName
@@ -33,8 +47,8 @@ AccountSettingsAgent {
 
         SilicaFlickable {
             anchors.fill: parent
-            contentHeight: header.height + mainSettings.height + groupsColumn.height
-                           + Theme.paddingLarge
+            contentHeight: header.height + mainSettings.height + pinColumn.height
+                           + groupsColumn.height + Theme.paddingLarge
 
             StandardAccountSettingsPullDownMenu {
                 allowSync: false
@@ -70,11 +84,51 @@ AccountSettingsAgent {
             }
 
             Column {
+                id: pinColumn
+
+                anchors.top: mainSettings.bottom
+                width: parent.width
+
+                SectionHeader { text: qsTr("PIN") }
+
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * Theme.horizontalPageMargin
+                    wrapMode: Text.Wrap
+                    color: root.pinState === "failed" ? Theme.errorColor : Theme.highlightColor
+                    text: {
+                        switch (root.pinState) {
+                        case "setting": return qsTr("Setting the PIN…")
+                        case "set": return qsTr("PIN set. Registration lock is on.")
+                        case "failed": return root.pinDetail
+                        default: return qsTr("A PIN lets you register this number again, and keeps others from registering it.")
+                        }
+                    }
+                }
+
+                Item {
+                    width: 1
+                    height: Theme.paddingLarge
+                }
+
+                ButtonLayout {
+                    Button {
+                        text: qsTr("Set PIN")
+                        enabled: root.pinState !== "setting" && mainSettings.accountUserName !== ""
+                        onClicked: {
+                            var dialog = pageStack.push(Qt.resolvedUrl("SignalPinDialog.qml"))
+                            dialog.accepted.connect(function () { root._setPin(dialog.pin) })
+                        }
+                    }
+                }
+            }
+
+            Column {
                 id: groupsColumn
 
                 property var sections: Groups.sections(groups.entries)
 
-                anchors.top: mainSettings.bottom
+                anchors.top: pinColumn.bottom
                 width: parent.width
 
                 SectionHeader { text: qsTr("Signal groups") }
