@@ -104,6 +104,8 @@ The proper way to change Signal's main device: a PIN backs the account key up to
 6. **P11-5, change or remove the PIN.**
    - **P11-5a, remove the PIN** — done 2026-12-09 in Presage (227cecf), not yet used. Registration lock off first, then the PIN backup deleted at SVR2 (Signal Android instead rotates the account key and leaves the backup); the error says whether the lock is still on or only the backup was kept.
    - **P11-5b, `RemovePin`** — done 2026-12-09 in signal-register (release 12). Failures name what is left: nothing changed (Signal unreachable), or the lock off with the backup kept, which calling again deletes. Kept for parity with Signal's apps (Android's PIN opt-out); Whisperfish (main of 2026-12-08) has no PIN support at all.
+   - **P11-5c, account page** — done 2026-12-09, account plugin release 19. "Remove PIN" beside "Change PIN" while a PIN is set, behind a confirmation saying what goes with it; after a failure it can be tried again.
+   - **P11-5d, phone check** — passed 2026-12-09 with signal-register 12 and plugin 19: the PIN removed, the page showing "Set PIN" after reopening Settings, a PIN set again; the account stayed connected. **P11 is done.**
 
 Library parts go to the libsignal-service-rs and Presage forks, candidates for upstream. Phone checks re-register a number back and forth, so they want a second Signal number.
 
