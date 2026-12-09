@@ -52,4 +52,44 @@ TestCase {
     function test_isPin_refuses_anything_else(data) {
         compare(Pin.isPin(data.text), false)
     }
+
+    // hadPin: what signal-register said when the page opened; state: what
+    // was done since ("", "setting", "set", "failed", "removing", "removed",
+    // "removeFailed").
+    function test_hasPin_follows_the_page_data() {
+        return [
+            { tag: "had one", hadPin: true, state: "", has: true },
+            { tag: "had none", hadPin: false, state: "", has: false },
+            { tag: "set since", hadPin: false, state: "set", has: true },
+            { tag: "removed since", hadPin: true, state: "removed", has: false },
+            { tag: "setting failed", hadPin: false, state: "failed", has: false },
+            // Signal may have turned the lock off: it can be removed again.
+            { tag: "removing failed", hadPin: true, state: "removeFailed", has: true }
+        ]
+    }
+
+    function test_hasPin_follows_the_page(data) {
+        compare(Pin.hasPin(data.hadPin, data.state), data.has)
+    }
+
+    function test_busy_while_setting_or_removing() {
+        compare(Pin.busy("setting"), true)
+        compare(Pin.busy("removing"), true)
+        compare(Pin.busy("set"), false)
+        compare(Pin.busy("removeFailed"), false)
+        compare(Pin.busy(""), false)
+    }
+
+    function test_canRemove_with_a_pin_and_nothing_under_way() {
+        compare(Pin.canRemove(true, ""), true)
+        compare(Pin.canRemove(false, "set"), true)
+        compare(Pin.canRemove(true, "removeFailed"), true)
+    }
+
+    function test_canRemove_not_without_a_pin_or_while_busy() {
+        compare(Pin.canRemove(false, ""), false)
+        compare(Pin.canRemove(true, "removed"), false)
+        compare(Pin.canRemove(true, "removing"), false)
+        compare(Pin.canRemove(true, "setting"), false)
+    }
 }

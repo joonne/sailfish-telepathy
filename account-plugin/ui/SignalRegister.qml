@@ -24,6 +24,10 @@ DBusInterface {
         typedCall("HasPin", [{ "type": "s", "value": phone }],
                   function (set) { answer(set) }, function () {})
     }
+    function removePin(phone, done, failed) {
+        typedCall("RemovePin", [{ "type": "s", "value": phone }],
+                  function () { done() }, function (error, message) { failed(message) })
+    }
     // Fire and forget: signal-register waits out Settings' cancel window.
     function forget(phone) { typedCall("Forget", [{ "type": "s", "value": phone }]) }
 

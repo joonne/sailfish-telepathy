@@ -4,11 +4,13 @@ import Sailfish.Accounts 1.0
 import Nemo.DBus 2.0
 import com.jolla.settings.accounts 1.0
 import "SignalGroups.js" as Groups
+import "SignalPin.js" as Pin
 
 AccountSettingsAgent {
     id: root
 
-    // Setting the PIN: "" before, then "setting", "set" or "failed".
+    // The PIN since the page opened: "" before, then "setting", "set" or
+    // "failed", or "removing", "removed" or "removeFailed".
     property string pinState
     property string pinDetail
     // A PIN set before, as signal-register knows.
@@ -22,6 +24,16 @@ AccountSettingsAgent {
                             root.pinDetail = message
                             root.pinState = "failed"
                         })
+    }
+
+    function _removePin() {
+        pinState = "removing"
+        register.removePin(mainSettings.accountUserName,
+                           function () { root.pinState = "removed" },
+                           function (message) {
+                               root.pinDetail = message
+                               root.pinState = "removeFailed"
+                           })
     }
 
     function _save(blocking) {
@@ -97,12 +109,16 @@ AccountSettingsAgent {
                     x: Theme.horizontalPageMargin
                     width: parent.width - 2 * Theme.horizontalPageMargin
                     wrapMode: Text.Wrap
-                    color: root.pinState === "failed" ? Theme.errorColor : Theme.highlightColor
+                    color: root.pinState === "failed" || root.pinState === "removeFailed"
+                           ? Theme.errorColor : Theme.highlightColor
                     text: {
                         switch (root.pinState) {
                         case "setting": return qsTr("Setting the PIN…")
                         case "set": return qsTr("PIN set. Registration lock is on.")
                         case "failed": return root.pinDetail
+                        case "removing": return qsTr("Removing the PIN…")
+                        case "removed": return qsTr("PIN removed. Registration lock is off.")
+                        case "removeFailed": return root.pinDetail
                         default: return root.hadPin
                                  ? qsTr("PIN set. Registration lock is on.")
                                  : qsTr("A PIN lets you register this number again, and keeps others from registering it.")
@@ -117,12 +133,23 @@ AccountSettingsAgent {
 
                 ButtonLayout {
                     Button {
-                        text: root.hadPin || root.pinState === "set"
+                        text: Pin.hasPin(root.hadPin, root.pinState)
                               ? qsTr("Change PIN") : qsTr("Set PIN")
-                        enabled: root.pinState !== "setting" && mainSettings.accountUserName !== ""
+                        enabled: !Pin.busy(root.pinState) && mainSettings.accountUserName !== ""
                         onClicked: {
                             var dialog = pageStack.push(Qt.resolvedUrl("SignalPinDialog.qml"))
                             dialog.accepted.connect(function () { root._setPin(dialog.pin) })
+                        }
+                    }
+
+                    Button {
+                        visible: Pin.hasPin(root.hadPin, root.pinState)
+                        text: qsTr("Remove PIN")
+                        enabled: Pin.canRemove(root.hadPin, root.pinState)
+                                 && mainSettings.accountUserName !== ""
+                        onClicked: {
+                            var dialog = pageStack.push(Qt.resolvedUrl("SignalRemovePinDialog.qml"))
+                            dialog.accepted.connect(root._removePin)
                         }
                     }
                 }

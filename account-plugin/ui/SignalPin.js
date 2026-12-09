@@ -13,3 +13,24 @@ function problem(pin, again) {
         return "notPin"
     return again.trim() === pin.trim() ? "" : "different"
 }
+
+// Whether a PIN keeps registration lock on, from what signal-register said
+// when the page opened (hadPin) and what the page has done since (state).
+// After a failed removal the lock may be off, but the PIN can be removed again.
+function hasPin(hadPin, state) {
+    if (state === "set")
+        return true
+    if (state === "removed")
+        return false
+    return hadPin
+}
+
+// Whether setting or removing a PIN is under way.
+function busy(state) {
+    return state === "setting" || state === "removing"
+}
+
+// Whether "Remove PIN" is offered.
+function canRemove(hadPin, state) {
+    return hasPin(hadPin, state) && !busy(state)
+}
