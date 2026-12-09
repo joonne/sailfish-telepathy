@@ -84,6 +84,7 @@ The proper way to change Signal's main device: a PIN backs the account key up to
 4. **P11-3, keep the Storage Service current:** profile, contacts and groups, for a re-registration with the PIN to bring back.
 5. **P11-4, re-register with the PIN on Sailfish:** a locked refusal asks for the PIN, restores the key from SVR2, registers with it, and restores from the Storage Service.
    - **P11-4a, restore the key with the PIN** — done 2026-12-09 in Presage (e417e0b), not yet used. With the SVR2 login a locked refusal gives, the backup is fetched from the attested enclave and opened with the PIN to the account's SVR key, whose registration lock token lets the registration through. A wrong PIN reports the tries left (SVR2 deletes the backup at none); a missing backup says so. The enclave itself is first reached in the P11-4e phone check.
+   - **P11-4b, finish a locked registration** — done 2026-12-09 in Presage (ed21737), not yet used. Confirming is split into submitting the code and registering; a registration refused as locked can be sent again from the same verified session with the restored key, and then carries the lock the PIN set. The registration is saved only once Signal accepts it.
 6. **P11-5, change or remove the PIN.**
 
 Library parts go to the libsignal-service-rs and Presage forks, candidates for upstream. Phone checks re-register a number back and forth, so they want a second Signal number.
