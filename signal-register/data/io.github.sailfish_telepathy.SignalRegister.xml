@@ -21,6 +21,15 @@
     <method name="Forget">
       <arg type="s" name="phone" direction="in"/>
     </method>
+    <!-- Backs the account key up to Signal under the PIN and turns on
+         registration lock, so only the PIN registers the number elsewhere.
+         Returns once done; fails with a user-readable message. The PIN is
+         never stored. phone: E.164 number of a registered account;
+         pin: at least four digits. -->
+    <method name="SetPin">
+      <arg type="s" name="phone" direction="in"/>
+      <arg type="s" name="pin" direction="in"/>
+    </method>
     <!-- state: connecting | captcha | code | done | failed.
          detail: a user-readable message for "failed", otherwise empty. -->
     <signal name="StateChanged">

@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
+use presage::pin::Pin as SignalPin;
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use zbus::message::Header;
@@ -13,6 +14,7 @@ use zbus::names::{BusName, UniqueName};
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface};
 
+use crate::pin::PinFailure;
 use crate::registration::{Backend, Effect, Event, Rejected, State, step};
 
 pub const NAME: &str = "io.github.sailfish_telepathy.SignalRegister";
@@ -28,28 +30,61 @@ pub trait Registrar: Send + Sync + 'static {
     fn confirm(&self, code: String) -> impl Future<Output = Event> + Send;
     /// Forgets the number's account once it has been removed.
     fn forget(&self, phone: String) -> impl Future<Output = ()> + Send;
+    /// Backs the number's account key up under `pin` and turns on
+    /// registration lock.
+    fn set_pin(
+        &self,
+        phone: String,
+        pin: SignalPin,
+    ) -> impl Future<Output = Result<(), PinFailure>> + Send;
 }
 
 type Reply = Pin<Box<dyn Future<Output = Event> + Send>>;
 type Forgetting = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Forgetter = Box<dyn Fn(String) -> Forgetting + Send + Sync>;
+type SettingPin = Pin<Box<dyn Future<Output = Result<(), PinFailure>> + Send>>;
+type PinSetter = Box<dyn Fn(String, SignalPin) -> SettingPin + Send + Sync>;
 
 struct Shared {
     state: Mutex<State>,
     run: Box<dyn Fn(Backend) -> Option<Reply> + Send + Sync>,
     forget: Forgetter,
+    set_pin: PinSetter,
     connection: Connection,
     task: std::sync::Mutex<Option<JoinHandle<()>>>,
     caller_watch: std::sync::Mutex<Option<JoinHandle<()>>>,
     states: watch::Sender<State>,
-    /// How many forgettings are under way.
-    forgetting: watch::Sender<usize>,
+    /// How many forgettings and PIN settings are under way.
+    busy: watch::Sender<usize>,
+}
+
+/// Counts as busy while held.
+struct Busy(watch::Sender<usize>);
+
+impl Busy {
+    fn start(busy: &watch::Sender<usize>) -> Self {
+        busy.send_modify(|count| *count += 1);
+        Busy(busy.clone())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
 }
 
 fn forgetter<R: Registrar>(registrar: Arc<R>) -> Forgetter {
     Box::new(move |phone| {
         let registrar = registrar.clone();
         Box::pin(async move { registrar.forget(phone).await })
+    })
+}
+
+fn pin_setter<R: Registrar>(registrar: Arc<R>) -> PinSetter {
+    Box::new(move |phone, pin| {
+        let registrar = registrar.clone();
+        Box::pin(async move { registrar.set_pin(phone, pin).await })
     })
 }
 
@@ -183,12 +218,21 @@ impl Service {
     /// Answers at once; Settings deletes the account only after this.
     async fn forget(&self, phone: String) {
         let forgetting = (self.shared.forget)(phone);
-        self.shared.forgetting.send_modify(|count| *count += 1);
-        let shared = self.shared.clone();
+        let busy = Busy::start(&self.shared.busy);
         tokio::spawn(async move {
             forgetting.await;
-            shared.forgetting.send_modify(|count| *count -= 1);
+            drop(busy);
         });
+    }
+
+    /// Answers once the PIN is set; the PIN is not kept.
+    async fn set_pin(&self, phone: String, pin: String) -> fdo::Result<()> {
+        let pin = SignalPin::parse(&pin)
+            .ok_or_else(|| fdo::Error::Failed("A PIN has at least four digits".to_owned()))?;
+        let _busy = Busy::start(&self.shared.busy);
+        (self.shared.set_pin)(phone, pin)
+            .await
+            .map_err(|failure| fdo::Error::Failed(failure.detail().to_owned()))
     }
 
     async fn cancel(&self) -> fdo::Result<()> {
@@ -210,7 +254,7 @@ impl Service {
 pub struct Served {
     pub connection: Connection,
     states: watch::Receiver<State>,
-    forgetting: watch::Receiver<usize>,
+    busy: watch::Receiver<usize>,
 }
 
 impl Served {
@@ -222,9 +266,9 @@ impl Served {
             .await;
     }
 
-    /// Resolves once no account is being forgotten.
-    pub async fn forgotten(&mut self) {
-        let _ = self.forgetting.wait_for(|count| *count == 0).await;
+    /// Resolves once no account is being forgotten and no PIN being set.
+    pub async fn settled(&mut self) {
+        let _ = self.busy.wait_for(|count| *count == 0).await;
     }
 
     /// No registration has been started yet.
@@ -236,17 +280,18 @@ impl Served {
 /// Exports the service on `connection` and claims its bus name.
 pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::Result<Served> {
     let (states, state_changes) = watch::channel(State::Idle);
-    let (forgetting, forgetting_changes) = watch::channel(0);
+    let (busy, busy_changes) = watch::channel(0);
     let registrar = Arc::new(registrar);
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Idle),
         run: runner(registrar.clone()),
-        forget: forgetter(registrar),
+        forget: forgetter(registrar.clone()),
+        set_pin: pin_setter(registrar),
         connection: connection.clone(),
         task: std::sync::Mutex::new(None),
         caller_watch: std::sync::Mutex::new(None),
         states,
-        forgetting,
+        busy,
     });
     connection
         .object_server()
@@ -256,6 +301,6 @@ pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::
     Ok(Served {
         connection,
         states: state_changes,
-        forgetting: forgetting_changes,
+        busy: busy_changes,
     })
 }

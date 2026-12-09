@@ -2,6 +2,8 @@ mod common;
 
 use common::TestBus;
 use futures_util::StreamExt;
+use presage::pin::Pin;
+use signal_register::pin::PinFailure;
 use signal_register::registration::Event;
 use signal_register::service::{self, Registrar};
 
@@ -13,6 +15,10 @@ struct WantsCaptcha;
 
 impl Registrar for WantsCaptcha {
     async fn forget(&self, _phone: String) {}
+
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN in this test")
+    }
 
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         Event::CaptchaRequired
@@ -84,6 +90,10 @@ struct Silent;
 impl Registrar for Silent {
     async fn forget(&self, _phone: String) {}
 
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        std::future::pending().await
+    }
+
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         std::future::pending().await
     }
@@ -129,6 +139,10 @@ struct Scripted {
 
 impl Registrar for Scripted {
     async fn forget(&self, _phone: String) {}
+
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN in this test")
+    }
 
     async fn register(&self, _phone: String, captcha: Option<String>) -> Event {
         match captcha {
@@ -271,6 +285,10 @@ struct Forgetful {
 }
 
 impl Registrar for Forgetful {
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN in this test")
+    }
+
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         unreachable!("no registration in this test")
     }
@@ -321,6 +339,10 @@ struct ForgetsWhenTold {
 }
 
 impl Registrar for ForgetsWhenTold {
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN in this test")
+    }
+
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         unreachable!("no registration in this test")
     }
@@ -347,11 +369,135 @@ async fn forgetting_keeps_the_service_running_until_done() {
         .await
         .expect("Forget accepted");
 
-    let early =
-        tokio::time::timeout(std::time::Duration::from_millis(200), served.forgotten()).await;
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), served.settled()).await;
     registrar.told.notify_one();
-    let done = tokio::time::timeout(std::time::Duration::from_secs(5), served.forgotten()).await;
+    let done = tokio::time::timeout(std::time::Duration::from_secs(5), served.settled()).await;
 
     assert!(early.is_err(), "done before forgetting ended");
     assert!(done.is_ok(), "not done within 5 s of forgetting ending");
+}
+
+/// Sets PINs with the given outcome, and records for which number and PIN.
+#[derive(Clone)]
+struct Pins {
+    outcome: Result<(), PinFailure>,
+    set: std::sync::Arc<std::sync::Mutex<Vec<(String, Pin)>>>,
+}
+
+impl Pins {
+    fn answering(outcome: Result<(), PinFailure>) -> Self {
+        Pins {
+            outcome,
+            set: Default::default(),
+        }
+    }
+}
+
+impl Registrar for Pins {
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn forget(&self, _phone: String) {}
+
+    async fn set_pin(&self, phone: String, pin: Pin) -> Result<(), PinFailure> {
+        self.set.lock().unwrap().push((phone, pin));
+        self.outcome
+    }
+}
+
+fn failed_with(error: &zbus::Error) -> Option<&str> {
+    match error {
+        zbus::Error::MethodError(name, text, _)
+            if name.as_str() == "org.freedesktop.DBus.Error.Failed" =>
+        {
+            text.as_deref()
+        }
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn set_pin_sets_the_numbers_pin_with_signal() {
+    let bus = TestBus::start();
+    let registrar = Pins::answering(Ok(()));
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+
+    let () = client(&bus)
+        .await
+        .call("SetPin", &("+447700900123", " 2580 "))
+        .await
+        .expect("SetPin succeeds");
+
+    assert_eq!(
+        *registrar.set.lock().unwrap(),
+        vec![("+447700900123".to_owned(), Pin::parse("2580").unwrap())]
+    );
+}
+
+#[tokio::test]
+async fn a_pin_of_fewer_than_four_digits_is_refused_before_signal() {
+    let bus = TestBus::start();
+    let registrar = Pins::answering(Ok(()));
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+
+    let error = client(&bus)
+        .await
+        .call::<_, _, ()>("SetPin", &("+447700900123", "258"))
+        .await
+        .expect_err("SetPin refused");
+
+    assert_eq!(failed_with(&error), Some("A PIN has at least four digits"));
+    assert!(registrar.set.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_pin_signal_could_not_be_reached_for_says_so() {
+    let bus = TestBus::start();
+    let _service = service::serve(
+        bus.connect().await,
+        Pins::answering(Err(PinFailure::Unreachable)),
+    )
+    .await
+    .expect("service starts");
+
+    let error = client(&bus)
+        .await
+        .call::<_, _, ()>("SetPin", &("+447700900123", "2580"))
+        .await
+        .expect_err("SetPin fails");
+
+    assert_eq!(
+        failed_with(&error),
+        Some("Could not reach Signal. Check the connection and try again.")
+    );
+}
+
+#[tokio::test]
+async fn setting_a_pin_keeps_the_service_running_until_done() {
+    let bus = TestBus::start();
+    let mut served = service::serve(bus.connect().await, Silent)
+        .await
+        .expect("service starts");
+    let caller = client(&bus).await;
+    let setting = tokio::spawn(async move {
+        let _ = caller
+            .call::<_, _, ()>("SetPin", &("+447700900123", "2580"))
+            .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let settled =
+        tokio::time::timeout(std::time::Duration::from_millis(200), served.settled()).await;
+
+    assert!(settled.is_err(), "settled while a PIN was being set");
+    setting.abort();
 }

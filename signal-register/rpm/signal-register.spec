@@ -1,10 +1,11 @@
 Name:       signal-register
 Summary:    D-Bus service that registers Sailfish OS as the primary Signal device
 Version:    0.1.0
-Release:    5
+Release:    6
 License:    AGPL-3.0-or-later
 Source0:    %{name}-%{version}.tar.gz
 # vendor/ and vendor-config.toml come from ./vendor.sh, run before sfdk build.
+BuildRequires:  cmake
 BuildRequires:  rust >= 1.95
 BuildRequires:  rust-std-static
 BuildRequires:  cargo >= 1.95
@@ -23,7 +24,8 @@ BuildRequires:  pkgconfig(openssl)
 Registers this device with Signal as the primary device for a phone number:
 captcha, SMS code and confirmation, driven over D-Bus by the Signal account in
 Settings. Stores the registration with Presage for the Signal connection
-manager.
+manager. Sets the account's PIN: backs the account key up to Signal and turns
+on registration lock.
 
 %prep
 %setup -q -n %{name}-%{version}
@@ -54,6 +56,9 @@ export CC_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-gcc
 export CXX_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-g++
 export AR_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-ar
 export PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu=1
+# No libclang for boring-sys's bindgen here: bindings made on a PC
+# (boring-bindings/README.md).
+export BORING_BSSL_PREGENERATED_BINDINGS="$PWD/boring-bindings/%{cargo_triple}.rs"
 %endif
 cargo build --release --offline --locked --bin signal-register
 

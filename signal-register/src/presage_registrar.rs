@@ -9,10 +9,12 @@ use presage::libsignal_service::prelude::phonenumber;
 use presage::libsignal_service::push_service::ServiceError;
 use presage::manager::{Confirmation, RegistrationOptions};
 use presage::model::identity::OnNewIdentity;
+use presage::pin::Pin;
 use presage_store_sqlite::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::forget::{SETTINGS, forget_account, sweep};
+use crate::pin::{PinFailure, pin_failure_for};
 use crate::registration::{Event, Failure};
 use crate::service::Registrar;
 
@@ -34,6 +36,11 @@ enum Request {
     Confirm {
         code: String,
         reply: oneshot::Sender<Event>,
+    },
+    SetPin {
+        phone: String,
+        pin: Pin,
+        reply: oneshot::Sender<Result<(), PinFailure>>,
     },
 }
 
@@ -59,12 +66,13 @@ impl PresageRegistrar {
         }
     }
 
-    async fn ask(&self, request: impl FnOnce(oneshot::Sender<Event>) -> Request) -> Event {
+    /// Hands `request` to the Presage thread; `lost` if it never answers.
+    async fn ask<T>(&self, request: impl FnOnce(oneshot::Sender<T>) -> Request, lost: T) -> T {
         let (reply, answer) = oneshot::channel();
         if self.requests.send(request(reply)).is_err() {
-            return Event::Failed(Failure::Other);
+            return lost;
         }
-        answer.await.unwrap_or(Event::Failed(Failure::Other))
+        answer.await.unwrap_or(lost)
     }
 }
 
@@ -73,16 +81,31 @@ impl Registrar for PresageRegistrar {
         // A store left by an account removed from Settings' list would refuse
         // the registration as already registered.
         sweep(&self.connection, &self.root).await;
-        self.ask(|reply| Request::Register {
-            phone,
-            captcha,
-            reply,
-        })
+        self.ask(
+            |reply| Request::Register {
+                phone,
+                captcha,
+                reply,
+            },
+            Event::Failed(Failure::Other),
+        )
         .await
     }
 
     async fn confirm(&self, code: String) -> Event {
-        self.ask(|reply| Request::Confirm { code, reply }).await
+        self.ask(
+            |reply| Request::Confirm { code, reply },
+            Event::Failed(Failure::Other),
+        )
+        .await
+    }
+
+    async fn set_pin(&self, phone: String, pin: Pin) -> Result<(), PinFailure> {
+        self.ask(
+            |reply| Request::SetPin { phone, pin, reply },
+            Err(PinFailure::Other),
+        )
+        .await
     }
 
     async fn forget(&self, phone: String) {
@@ -117,6 +140,10 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
                     () = reply.closed() => {}
                 }
             }
+            // Runs to the end: a backup cut short is left half done.
+            Request::SetPin { phone, pin, reply } => {
+                let _ = reply.send(set_pin(&root, &phone, &pin).await);
+            }
         }
     }
 }
@@ -129,6 +156,29 @@ async fn open_store(root: &Path, phone: &str) -> Result<SqliteStore, ()> {
     SqliteStore::open_with_passphrase(path, None, OnNewIdentity::Trust)
         .await
         .map_err(|_| ())
+}
+
+/// Backs the registered number's account key up under `pin`, then turns
+/// registration lock on.
+async fn set_pin(root: &Path, phone: &str, pin: &Pin) -> Result<(), PinFailure> {
+    // Opening would create a store for a number never registered here.
+    if !root.join(phone).join("store.db3").exists() {
+        return Err(PinFailure::NotRegistered);
+    }
+    let store = open_store(root, phone)
+        .await
+        .map_err(|()| PinFailure::Other)?;
+    let mut manager = Manager::load_registered(store)
+        .await
+        .map_err(|error| pin_failure_for(&error))?;
+    manager
+        .back_up_account_key(pin)
+        .await
+        .map_err(|error| pin_failure_for(&error))?;
+    manager
+        .turn_on_registration_lock()
+        .await
+        .map_err(|error| pin_failure_for(&error))
 }
 
 async fn register(
@@ -219,13 +269,21 @@ pub fn event_for<S: std::error::Error>(error: &presage::Error<S>) -> Event {
         presage::Error::RequestingCodeForbidden(_) | presage::Error::PushChallengeRequired => {
             Event::Failed(Failure::CodeRefused)
         }
-        presage::Error::ServiceError(
-            ServiceError::Timeout { .. }
+        presage::Error::ServiceError(error) if unreachable(error) => {
+            Event::Failed(Failure::Unreachable)
+        }
+        _ => Event::Failed(Failure::Other),
+    }
+}
+
+/// Signal could not be reached, rather than refusing.
+pub(crate) fn unreachable(error: &ServiceError) -> bool {
+    matches!(
+        error,
+        ServiceError::Timeout { .. }
             | ServiceError::SendError { .. }
             | ServiceError::WsError(_)
             | ServiceError::WsClosing { .. }
-            | ServiceError::IO(_),
-        ) => Event::Failed(Failure::Unreachable),
-        _ => Event::Failed(Failure::Other),
-    }
+            | ServiceError::IO(_)
+    )
 }

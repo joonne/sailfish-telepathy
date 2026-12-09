@@ -45,3 +45,20 @@ async fn forgetting_deletes_a_removed_accounts_store() {
 
     assert!(!root.path().join("+447700900123").exists());
 }
+
+#[tokio::test]
+async fn a_pin_for_a_number_without_a_store_is_not_registered() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    let set = registrar
+        .set_pin(
+            "+447700900123".into(),
+            presage::pin::Pin::parse("2580").unwrap(),
+        )
+        .await;
+
+    assert_eq!(set, Err(signal_register::pin::PinFailure::NotRegistered));
+    assert!(!root.path().join("+447700900123").exists());
+}

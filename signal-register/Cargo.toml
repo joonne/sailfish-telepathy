@@ -6,8 +6,13 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dependencies]
-presage = { git = "https://github.com/whisperfish/presage", rev = "c16d00bba8679aa2f1f694b6496fd5e897b44991" }
-presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "c16d00bba8679aa2f1f694b6496fd5e897b44991" }
+# Presage with our changes on branch sailfish (based on whisperfish/presage
+# c16d00b), the same as telepathy-signal. cdsi brings the SVR2 backup of the
+# account key under a PIN.
+presage = { git = "https://github.com/joonne/presage", rev = "318d212b73c54dc56b7cb2142453765ce3b4b42c", features = ["cdsi"] }
+# cdsi brings BoringSSL, whose symbols clash with the OpenSSL that SQLCipher
+# uses by default: the cdsi store uses SQLCipher's Rust crypto provider.
+presage-store-sqlite = { git = "https://github.com/joonne/presage", rev = "318d212b73c54dc56b7cb2142453765ce3b4b42c", default-features = false, features = ["cdsi"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
@@ -20,7 +25,13 @@ zbus_xml = "5"
 
 # Presage's own workspace patch; [patch] does not carry over from dependencies.
 [patch.crates-io]
-libsqlite3-sys = { version = "0.36.0", git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+# joonne fork: whisperfish rev 2a42b33 + c_char in the custom crypto callbacks (aarch64).
+libsqlite3-sys = { version = "0.36.0", git = "https://github.com/joonne/rusqlite", rev = "b959f465229ee821f05e32c84e4bd5cb93dd54aa" }
+
+# boring-sys that takes bindings generated beforehand (boring-bindings/), as
+# the SDK has no libclang for bindgen.
+[patch."https://github.com/signalapp/boring"]
+boring-sys = { git = "https://github.com/joonne/boring", rev = "2d48f311befd302bd64ac90bf5992ce5dde8cd9e" }
 
 # Unoptimized ML-KEM can overflow the stack (as in Presage's workspace).
 [profile.dev.package.libcrux-ml-kem]

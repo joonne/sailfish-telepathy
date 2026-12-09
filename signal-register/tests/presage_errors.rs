@@ -3,6 +3,7 @@ use presage::libsignal_service::push_service::ServiceError;
 use presage::libsignal_service::websocket::registration::{
     RegistrationLockFailure, RegistrationSessionMetadataResponse,
 };
+use signal_register::pin::{PinFailure, pin_failure_for};
 use signal_register::presage_registrar::event_for;
 use signal_register::registration::{Event, Failure};
 
@@ -164,5 +165,30 @@ fn a_store_already_registered_is_its_own_failure() {
     assert_eq!(
         event_for(&PresageError::AlreadyRegisteredError),
         Event::Failed(Failure::AlreadyOnThisPhone)
+    );
+}
+
+#[test]
+fn a_pin_for_an_unregistered_number_says_so() {
+    assert_eq!(
+        pin_failure_for(&PresageError::NotYetRegisteredError),
+        PinFailure::NotRegistered
+    );
+}
+
+#[test]
+fn a_pin_without_a_connection_asks_to_check_it() {
+    let error = PresageError::ServiceError(ServiceError::Timeout {
+        reason: "no network",
+    });
+
+    assert_eq!(pin_failure_for(&error), PinFailure::Unreachable);
+}
+
+#[test]
+fn a_pin_the_backup_failed_for_fails_generically() {
+    assert_eq!(
+        pin_failure_for(&PresageError::Svr2("enclave".into())),
+        PinFailure::Other
     );
 }

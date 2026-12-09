@@ -14,7 +14,7 @@ use signal_register::service;
 /// Lets the final StateChanged signal reach the account plugin.
 const FINISH_DELAY: Duration = Duration::from_secs(2);
 /// Exit if activated but never started, as the Telegram helper does, once
-/// any account asked to be forgotten has been.
+/// any account asked to be forgotten has been and any PIN asked for is set.
 const IDLE_EXIT: Duration = Duration::from_secs(60);
 
 #[tokio::main]
@@ -47,11 +47,11 @@ async fn main() -> ExitCode {
         .is_err()
         && served.is_idle()
     {
-        served.forgotten().await;
+        served.settled().await;
         return ExitCode::SUCCESS;
     }
     served.finished().await;
     tokio::time::sleep(FINISH_DELAY).await;
-    served.forgotten().await;
+    served.settled().await;
     ExitCode::SUCCESS
 }
