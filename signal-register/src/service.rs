@@ -14,7 +14,7 @@ use zbus::names::{BusName, UniqueName};
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, fdo, interface};
 
-use crate::pin::PinFailure;
+use crate::pin::{PinFailure, RemovalFailure};
 use crate::registration::{Backend, Effect, Event, Rejected, State, step};
 
 pub const NAME: &str = "io.github.sailfish_telepathy.SignalRegister";
@@ -41,6 +41,8 @@ pub trait Registrar: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), PinFailure>> + Send;
     /// Whether a PIN set here keeps registration lock on for the number.
     fn has_pin(&self, phone: String) -> impl Future<Output = bool> + Send;
+    /// Turns the number's registration lock off and deletes its PIN backup.
+    fn remove_pin(&self, phone: String) -> impl Future<Output = Result<(), RemovalFailure>> + Send;
 }
 
 type Reply = Pin<Box<dyn Future<Output = Event> + Send>>;
@@ -50,6 +52,8 @@ type SettingPin = Pin<Box<dyn Future<Output = Result<(), PinFailure>> + Send>>;
 type PinSetter = Box<dyn Fn(String, SignalPin) -> SettingPin + Send + Sync>;
 type AskingPin = Pin<Box<dyn Future<Output = bool> + Send>>;
 type PinAsker = Box<dyn Fn(String) -> AskingPin + Send + Sync>;
+type RemovingPin = Pin<Box<dyn Future<Output = Result<(), RemovalFailure>> + Send>>;
+type PinRemover = Box<dyn Fn(String) -> RemovingPin + Send + Sync>;
 
 struct Shared {
     state: Mutex<State>,
@@ -57,11 +61,12 @@ struct Shared {
     forget: Forgetter,
     set_pin: PinSetter,
     has_pin: PinAsker,
+    remove_pin: PinRemover,
     connection: Connection,
     task: std::sync::Mutex<Option<JoinHandle<()>>>,
     caller_watch: std::sync::Mutex<Option<JoinHandle<()>>>,
     states: watch::Sender<State>,
-    /// How many forgettings and PIN settings are under way.
+    /// How many forgettings and PIN changes are under way.
     busy: watch::Sender<usize>,
 }
 
@@ -99,6 +104,13 @@ fn pin_asker<R: Registrar>(registrar: Arc<R>) -> PinAsker {
     Box::new(move |phone| {
         let registrar = registrar.clone();
         Box::pin(async move { registrar.has_pin(phone).await })
+    })
+}
+
+fn pin_remover<R: Registrar>(registrar: Arc<R>) -> PinRemover {
+    Box::new(move |phone| {
+        let registrar = registrar.clone();
+        Box::pin(async move { registrar.remove_pin(phone).await })
     })
 }
 
@@ -256,6 +268,13 @@ impl Service {
         (self.shared.has_pin)(phone).await
     }
 
+    async fn remove_pin(&self, phone: String) -> fdo::Result<()> {
+        let _busy = Busy::start(&self.shared.busy);
+        (self.shared.remove_pin)(phone)
+            .await
+            .map_err(|failure| fdo::Error::Failed(failure.detail().to_owned()))
+    }
+
     async fn cancel(&self) -> fdo::Result<()> {
         handle(self.shared.clone(), Event::Cancel)
             .await
@@ -287,7 +306,7 @@ impl Served {
             .await;
     }
 
-    /// Resolves once no account is being forgotten and no PIN being set.
+    /// Resolves once no account is being forgotten and no PIN being changed.
     pub async fn settled(&mut self) {
         let _ = self.busy.wait_for(|count| *count == 0).await;
     }
@@ -308,7 +327,8 @@ pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::
         run: runner(registrar.clone()),
         forget: forgetter(registrar.clone()),
         set_pin: pin_setter(registrar.clone()),
-        has_pin: pin_asker(registrar),
+        has_pin: pin_asker(registrar.clone()),
+        remove_pin: pin_remover(registrar),
         connection: connection.clone(),
         task: std::sync::Mutex::new(None),
         caller_watch: std::sync::Mutex::new(None),

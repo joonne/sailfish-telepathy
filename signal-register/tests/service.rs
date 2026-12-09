@@ -3,7 +3,7 @@ mod common;
 use common::TestBus;
 use futures_util::StreamExt;
 use presage::pin::Pin;
-use signal_register::pin::PinFailure;
+use signal_register::pin::{PinFailure, RemovalFailure};
 use signal_register::registration::Event;
 use signal_register::service::{self, Registrar};
 
@@ -14,6 +14,9 @@ const PATH: &str = "/io/github/sailfish_telepathy/SignalRegister";
 struct WantsCaptcha;
 
 impl Registrar for WantsCaptcha {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn forget(&self, _phone: String) {}
 
     async fn unlock(&self, _pin: Pin) -> Event {
@@ -96,6 +99,9 @@ async fn submit_before_start_is_refused() {
 struct Silent;
 
 impl Registrar for Silent {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        std::future::pending().await
+    }
     async fn forget(&self, _phone: String) {}
 
     async fn unlock(&self, _pin: Pin) -> Event {
@@ -154,6 +160,9 @@ struct Scripted {
 }
 
 impl Registrar for Scripted {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn forget(&self, _phone: String) {}
 
     async fn unlock(&self, _pin: Pin) -> Event {
@@ -309,6 +318,9 @@ struct Forgetful {
 }
 
 impl Registrar for Forgetful {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn unlock(&self, _pin: Pin) -> Event {
         unreachable!("no locked number in this test")
     }
@@ -371,6 +383,9 @@ struct ForgetsWhenTold {
 }
 
 impl Registrar for ForgetsWhenTold {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn unlock(&self, _pin: Pin) -> Event {
         unreachable!("no locked number in this test")
     }
@@ -434,6 +449,9 @@ impl Pins {
 }
 
 impl Registrar for Pins {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         unreachable!("no registration in this test")
     }
@@ -554,6 +572,9 @@ async fn setting_a_pin_keeps_the_service_running_until_done() {
 struct KnowsPins(&'static str);
 
 impl Registrar for KnowsPins {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         unreachable!("no registration in this test")
     }
@@ -604,6 +625,9 @@ struct Locked {
 }
 
 impl Registrar for Locked {
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         Event::CodeSent
     }
@@ -706,4 +730,115 @@ async fn a_pin_of_fewer_than_four_digits_is_refused_in_the_pin_step() {
         .expect_err("short PIN refused");
 
     assert_eq!(failed_with(&error), Some("A PIN has at least four digits"));
+}
+
+/// Removes PINs with an outcome, keeping the numbers.
+#[derive(Clone)]
+struct Removes {
+    outcome: Result<(), RemovalFailure>,
+    removed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Removes {
+    fn answering(outcome: Result<(), RemovalFailure>) -> Self {
+        Removes {
+            outcome,
+            removed: Default::default(),
+        }
+    }
+}
+
+impl Registrar for Removes {
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn forget(&self, _phone: String) {}
+
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN set in this test")
+    }
+
+    async fn remove_pin(&self, phone: String) -> Result<(), RemovalFailure> {
+        self.removed.lock().unwrap().push(phone);
+        self.outcome
+    }
+}
+
+#[tokio::test]
+async fn remove_pin_removes_the_numbers_pin_with_signal() {
+    let bus = TestBus::start();
+    let registrar = Removes::answering(Ok(()));
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+
+    let () = client(&bus)
+        .await
+        .call("RemovePin", &("+447700900123",))
+        .await
+        .expect("RemovePin succeeds");
+
+    assert_eq!(
+        *registrar.removed.lock().unwrap(),
+        vec!["+447700900123".to_owned()]
+    );
+}
+
+// The lock is off; only the backup at Signal is left to delete.
+#[tokio::test]
+async fn a_kept_backup_says_the_lock_is_off_and_to_try_again() {
+    let bus = TestBus::start();
+    let _service = service::serve(
+        bus.connect().await,
+        Removes::answering(Err(RemovalFailure::BackupKept)),
+    )
+    .await
+    .expect("service starts");
+
+    let error = client(&bus)
+        .await
+        .call::<_, _, ()>("RemovePin", &("+447700900123",))
+        .await
+        .expect_err("RemovePin fails");
+
+    assert_eq!(
+        failed_with(&error),
+        Some(
+            "Registration lock is off, but Signal still keeps the PIN backup. Try again to delete it."
+        )
+    );
+}
+
+#[tokio::test]
+async fn removing_a_pin_keeps_the_service_running_until_done() {
+    let bus = TestBus::start();
+    let mut served = service::serve(bus.connect().await, Silent)
+        .await
+        .expect("service starts");
+    let caller = client(&bus).await;
+    let removing = tokio::spawn(async move {
+        let _ = caller
+            .call::<_, _, ()>("RemovePin", &("+447700900123",))
+            .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let settled =
+        tokio::time::timeout(std::time::Duration::from_millis(200), served.settled()).await;
+
+    assert!(settled.is_err(), "settled while a PIN was being removed");
+    removing.abort();
 }

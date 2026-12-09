@@ -11,7 +11,8 @@ use presage::libsignal_service::provisioning::ProvisioningError;
 use presage::libsignal_service::push_service::ServiceError;
 use presage::libsignal_service::websocket::registration::AuthCredentials;
 use presage::manager::{
-    Confirmation, Registered, RegistrationOptions, RestoreError, Verified, restore_svr_key,
+    Confirmation, PinRemovalError, Registered, RegistrationOptions, RestoreError, Verified,
+    restore_svr_key,
 };
 use presage::model::identity::OnNewIdentity;
 use presage::pin::Pin;
@@ -20,7 +21,7 @@ use presage_store_sqlite::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::forget::{SETTINGS, forget_account, sweep};
-use crate::pin::{PinFailure, pin_failure_for};
+use crate::pin::{PinFailure, RemovalFailure, pin_failure_for, removal_failure_for};
 use crate::registration::{Cause, Event, Failure};
 use crate::service::Registrar;
 
@@ -55,6 +56,10 @@ enum Request {
     HasPin {
         phone: String,
         reply: oneshot::Sender<bool>,
+    },
+    RemovePin {
+        phone: String,
+        reply: oneshot::Sender<Result<(), RemovalFailure>>,
     },
 }
 
@@ -135,6 +140,14 @@ impl Registrar for PresageRegistrar {
             .await
     }
 
+    async fn remove_pin(&self, phone: String) -> Result<(), RemovalFailure> {
+        self.ask(
+            |reply| Request::RemovePin { phone, reply },
+            Err(RemovalFailure::Other),
+        )
+        .await
+    }
+
     async fn forget(&self, phone: String) {
         forget_account(&self.connection, &self.root, &phone, SETTINGS).await;
     }
@@ -180,6 +193,10 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
             }
             Request::HasPin { phone, reply } => {
                 let _ = reply.send(has_pin(&root, &phone).await);
+            }
+            // Runs to the end, as setting does.
+            Request::RemovePin { phone, reply } => {
+                let _ = reply.send(remove_pin(&root, &phone).await);
             }
         }
     }
@@ -232,6 +249,24 @@ async fn set_pin(root: &Path, phone: &str, pin: &Pin) -> Result<(), PinFailure> 
         .turn_on_registration_lock()
         .await
         .map_err(|error| pin_failure_for(&error))
+}
+
+/// Turns the registered number's registration lock off, then deletes the
+/// backup under its PIN.
+async fn remove_pin(root: &Path, phone: &str) -> Result<(), RemovalFailure> {
+    if !has_store(root, phone) {
+        return Err(RemovalFailure::NotRegistered);
+    }
+    let store = open_store(root, phone)
+        .await
+        .map_err(|()| RemovalFailure::Other)?;
+    let mut manager = Manager::load_registered(store)
+        .await
+        .map_err(|error| removal_failure_for(&PinRemovalError::LockStillOn(error)))?;
+    manager
+        .remove_pin()
+        .await
+        .map_err(|error| removal_failure_for(&error))
 }
 
 async fn register(

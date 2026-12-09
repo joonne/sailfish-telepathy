@@ -3,8 +3,9 @@ use presage::libsignal_service::push_service::ServiceError;
 use presage::libsignal_service::websocket::registration::{
     AuthCredentials, RegistrationLockFailure, RegistrationSessionMetadataResponse,
 };
+use presage::manager::PinRemovalError;
 use presage::manager::RestoreError;
-use signal_register::pin::{PinFailure, pin_failure_for};
+use signal_register::pin::{PinFailure, RemovalFailure, pin_failure_for, removal_failure_for};
 use signal_register::presage_registrar::{event_for, unlock_event_for};
 use signal_register::registration::{Cause, Event, Failure};
 
@@ -314,4 +315,34 @@ fn an_unexpected_answer_to_registering_is_named_by_its_status() {
         event_for(&error),
         Event::Failed(Failure::Unexpected(Cause::Status(422)))
     );
+}
+
+#[test]
+fn a_pin_removal_without_a_connection_asks_to_check_it() {
+    let error = PinRemovalError::LockStillOn(PresageError::ServiceError(ServiceError::Timeout {
+        reason: "no network",
+    }));
+
+    assert_eq!(removal_failure_for(&error), RemovalFailure::Unreachable);
+}
+
+#[test]
+fn a_pin_removal_for_a_number_not_registered_says_so() {
+    let error = PinRemovalError::LockStillOn(PresageError::NotYetRegisteredError);
+
+    assert_eq!(removal_failure_for(&error), RemovalFailure::NotRegistered);
+}
+
+#[test]
+fn a_backup_not_deleted_is_kept_whatever_the_cause() {
+    let error = PinRemovalError::BackupKept(PresageError::Svr2("enclave".into()));
+
+    assert_eq!(removal_failure_for(&error), RemovalFailure::BackupKept);
+}
+
+#[test]
+fn a_lock_not_turned_off_otherwise_fails_generically() {
+    let error = PinRemovalError::LockStillOn(PresageError::Svr2("enclave".into()));
+
+    assert_eq!(removal_failure_for(&error), RemovalFailure::Other);
 }

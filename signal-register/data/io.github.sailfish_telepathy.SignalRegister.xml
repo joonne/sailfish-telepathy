@@ -37,6 +37,13 @@
       <arg type="s" name="phone" direction="in"/>
       <arg type="b" name="set" direction="out"/>
     </method>
+    <!-- Turns the number's registration lock off, then deletes the backup
+         of its account key under the PIN. Fails with a user-readable
+         message; after one saying the backup was kept, the lock is off and
+         calling again deletes it. phone: E.164 number. -->
+    <method name="RemovePin">
+      <arg type="s" name="phone" direction="in"/>
+    </method>
     <!-- state: connecting | captcha | code | pin | done | failed.
          "pin": the number has registration lock; Submit its PIN.
          detail: a user-readable message for "failed", for "pin" after a
