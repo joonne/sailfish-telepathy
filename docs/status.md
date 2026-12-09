@@ -96,6 +96,10 @@ The proper way to change Signal's main device: a PIN backs the account key up to
    - **P11-4f, restore from the Storage Service** (after P11-3): right after a PIN re-registration, read the Storage Service with the restored key, so groups and contacts appear at once, then write it again under the new account key.
      - **P11-4f-a, restore** — done 2026-12-09 in Presage (816d3d608), not yet used. Read under the PIN-restored key: groups fetched and saved (left ones marked left), contacts other than the account saved unless stored. Contact records with only a binary account ID are recognised, in the P11-3c merge too.
      - **P11-4f-b, rewrite** — done 2026-12-09 in Presage (eac93d7), not yet used. What was read, merged with what this device knows, is written in one replacing write (clear_all) at the next version under the new key; a conflict is reported, not retried.
+     - **P11-4f-c, in the PIN step** — done 2026-12-09 in signal-register (release 11): register, restore, lock again under a new account key, rewrite. The rewrite happens only if the restore read the contents and the lock is on again.
+     - **P11-4f-d, phone check** — passed 2026-12-09. After removing the account (store deleted) and re-registering with the PIN, the store held 1 group and 11 contacts again from the Storage Service, which read back at version 4 under the new key with the same counts; the account connected. Known cosmetic gaps, not fixed:
+       - A restored group's Messages conversation has no messages yet, so libcommhistory gives it time 0: it sits at the bottom of the list dated 1970 until its first message moves it up. A fix would date empty conversations by the group's `lastModified` in the libcommhistory fork.
+       - Removing an account leaves its empty rooms behind (only messages are deleted), so a second, stale Signal group conversation showed at the bottom.
 6. **P11-5, change or remove the PIN.**
 
 Library parts go to the libsignal-service-rs and Presage forks, candidates for upstream. Phone checks re-register a number back and forth, so they want a second Signal number.
