@@ -308,9 +308,17 @@ async fn unlock(pin: &Pin, locked: &mut Option<Locked>) -> Event {
     match verified.register_account(Some(&svr_key)).await {
         Ok(mut manager) => {
             *locked = None;
-            match lock_again(&mut manager, pin).await {
-                Ok(()) => Event::Registered,
-                Err(_) => Event::RegisteredWithoutLock,
+            // Groups and contacts come back before the new key replaces the old.
+            let restored = manager.restore_from_storage(&svr_key).await.map_err(drop);
+            let locked_again = lock_again(&mut manager, pin).await.is_ok();
+            if let Some(previous) = to_rewrite(restored, locked_again) {
+                // Failing here costs only the Storage Service, not the registration.
+                let _ = manager.rewrite_storage(previous.as_ref()).await;
+            }
+            if locked_again {
+                Event::Registered
+            } else {
+                Event::RegisteredWithoutLock
             }
         }
         Err(error) => event_for(&error),
@@ -328,6 +336,14 @@ async fn lock_again(manager: &mut Manager<SqliteStore, Registered>, pin: &Pin) -
         .map_err(drop)?;
     manager.back_up_account_key(pin).await.map_err(drop)?;
     manager.turn_on_registration_lock().await.map_err(drop)
+}
+
+/// What to write to the Storage Service under the new account key after a
+/// re-registration with the PIN: what was restored, once it was read and
+/// the new key is backed up under the PIN. Otherwise nothing, so unread
+/// contents stay, and none end up under a key no PIN restores.
+pub fn to_rewrite<T>(restored: Result<Option<T>, ()>, locked_again: bool) -> Option<Option<T>> {
+    restored.ok().filter(|_| locked_again)
 }
 
 /// The registration event a failed restore of the key stands for.

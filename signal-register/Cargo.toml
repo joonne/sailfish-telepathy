@@ -9,10 +9,10 @@ publish = false
 # Presage with our changes on branch sailfish (based on whisperfish/presage
 # c16d00b), the same as telepathy-signal. cdsi brings the SVR2 backup of the
 # account key under a PIN.
-presage = { git = "https://github.com/joonne/presage", rev = "ed2173749d5efe9096d8738882c7ea0731cb1d35", features = ["cdsi"] }
+presage = { git = "https://github.com/joonne/presage", rev = "eac93d78ba83d0b97e59be9193b292897b0335f0", features = ["cdsi"] }
 # cdsi brings BoringSSL, whose symbols clash with the OpenSSL that SQLCipher
 # uses by default: the cdsi store uses SQLCipher's Rust crypto provider.
-presage-store-sqlite = { git = "https://github.com/joonne/presage", rev = "ed2173749d5efe9096d8738882c7ea0731cb1d35", default-features = false, features = ["cdsi"] }
+presage-store-sqlite = { git = "https://github.com/joonne/presage", rev = "eac93d78ba83d0b97e59be9193b292897b0335f0", default-features = false, features = ["cdsi"] }
 futures-util = "0.3"
 # The same rand as Presage, for a new account key.
 rand = "0.9"
