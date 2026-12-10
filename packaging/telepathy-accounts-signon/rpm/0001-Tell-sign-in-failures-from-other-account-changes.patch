@@ -1,0 +1,251 @@
+From 1a12af60d71db9b0cf551445548f263ae423402b Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 10 Dec 2026 13:45:25 +0200
+Subject: [PATCH] Tell sign-in failures from other account changes
+
+Pure helpers for the accounts plugin: whether an AccountPropertyChanged
+payload says the account was disconnected because authentication
+failed, which Mission Control does not retry, and the Telepathy account
+name of an account object path. With a GLib test program the RPM build
+runs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../mcp-account-manager-uoa.pro               |   6 +-
+ mcp-account-manager-uoa/sign-in-failure.c     |  27 ++++
+ mcp-account-manager-uoa/sign-in-failure.h     |  15 +++
+ telepathy-accounts-signon.pro                 |   3 +-
+ tests/tests.pro                               |  12 ++
+ tests/tst_sign_in_failure.c                   | 115 ++++++++++++++++++
+ 6 files changed, 175 insertions(+), 3 deletions(-)
+ create mode 100644 mcp-account-manager-uoa/sign-in-failure.c
+ create mode 100644 mcp-account-manager-uoa/sign-in-failure.h
+ create mode 100644 tests/tests.pro
+ create mode 100644 tests/tst_sign_in_failure.c
+
+diff --git a/mcp-account-manager-uoa/mcp-account-manager-uoa.pro b/mcp-account-manager-uoa/mcp-account-manager-uoa.pro
+index 7098c5c..4fbfdc8 100644
+--- a/mcp-account-manager-uoa/mcp-account-manager-uoa.pro
++++ b/mcp-account-manager-uoa/mcp-account-manager-uoa.pro
+@@ -7,10 +7,12 @@ PKGCONFIG += mission-control-plugins libaccounts-glib libsignon-glib
+ 
+ SOURCES = empathy-webcredentials-monitor.c \
+         mcp-account-manager-uoa.c \
+-        mission-control-plugin.c
++        mission-control-plugin.c \
++        sign-in-failure.c
+ 
+ HEADERS = mcp-account-manager-uoa.h\
+-        empathy-webcredentials-monitor.h
++        empathy-webcredentials-monitor.h \
++        sign-in-failure.h
+ 
+ target.path = $$system(pkg-config --variable=plugindir mission-control-plugins)
+ INSTALLS += target
+diff --git a/mcp-account-manager-uoa/sign-in-failure.c b/mcp-account-manager-uoa/sign-in-failure.c
+new file mode 100644
+index 0000000..64b6934
+--- /dev/null
++++ b/mcp-account-manager-uoa/sign-in-failure.c
+@@ -0,0 +1,27 @@
++#include "sign-in-failure.h"
++
++#include <string.h>
++
++#include <telepathy-glib/telepathy-glib.h>
++
++gboolean
++sign_in_failed (GVariant *changed)
++{
++  guint32 status, reason;
++
++  return g_variant_lookup (changed, "ConnectionStatus", "u", &status) &&
++      g_variant_lookup (changed, "ConnectionStatusReason", "u", &reason) &&
++      status == TP_CONNECTION_STATUS_DISCONNECTED &&
++      reason == TP_CONNECTION_STATUS_REASON_AUTHENTICATION_FAILED;
++}
++
++gchar *
++account_name_from_path (const gchar *path)
++{
++  if (path == NULL ||
++      !g_str_has_prefix (path, TP_ACCOUNT_OBJECT_PATH_BASE) ||
++      path[strlen (TP_ACCOUNT_OBJECT_PATH_BASE)] == '\0')
++    return NULL;
++
++  return g_strdup (path + strlen (TP_ACCOUNT_OBJECT_PATH_BASE));
++}
+diff --git a/mcp-account-manager-uoa/sign-in-failure.h b/mcp-account-manager-uoa/sign-in-failure.h
+new file mode 100644
+index 0000000..63f34d5
+--- /dev/null
++++ b/mcp-account-manager-uoa/sign-in-failure.h
+@@ -0,0 +1,15 @@
++#ifndef SIGN_IN_FAILURE_H
++#define SIGN_IN_FAILURE_H
++
++#include <glib.h>
++
++/* Whether an AccountPropertyChanged payload (a{sv}) says the account was
++ * disconnected because authentication failed, which Mission Control does
++ * not retry: the user has to sign in again. */
++gboolean sign_in_failed (GVariant *changed);
++
++/* The Telepathy account name ("cm/protocol/account") of an account object
++ * path, or NULL for a path outside the account tree. */
++gchar *account_name_from_path (const gchar *path);
++
++#endif
+diff --git a/telepathy-accounts-signon.pro b/telepathy-accounts-signon.pro
+index b1581dd..1e6ff1e 100644
+--- a/telepathy-accounts-signon.pro
++++ b/telepathy-accounts-signon.pro
+@@ -1,4 +1,5 @@
+ TEMPLATE = subdirs
+ 
+ SUBDIRS += mcp-account-manager-uoa \
+-    telepathy-sasl-signon
++    telepathy-sasl-signon \
++    tests
+diff --git a/tests/tests.pro b/tests/tests.pro
+new file mode 100644
+index 0000000..8f6fdcd
+--- /dev/null
++++ b/tests/tests.pro
+@@ -0,0 +1,12 @@
++TEMPLATE = app
++TARGET = tst_sign_in_failure
++
++CONFIG += link_pkgconfig use_c_linker
++CONFIG -= qt app_bundle
++PKGCONFIG += glib-2.0 telepathy-glib
++
++INCLUDEPATH += ../mcp-account-manager-uoa
++SOURCES = tst_sign_in_failure.c \
++        ../mcp-account-manager-uoa/sign-in-failure.c
++
++# Run by the RPM build's %check; not installed.
+diff --git a/tests/tst_sign_in_failure.c b/tests/tst_sign_in_failure.c
+new file mode 100644
+index 0000000..d2084d8
+--- /dev/null
++++ b/tests/tst_sign_in_failure.c
+@@ -0,0 +1,115 @@
++#include <telepathy-glib/telepathy-glib.h>
++
++#include "sign-in-failure.h"
++
++static GVariant *
++changed (guint status, guint reason)
++{
++  GVariantBuilder b;
++
++  g_variant_builder_init (&b, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&b, "{sv}", "ConnectionStatus", g_variant_new_uint32 (status));
++  g_variant_builder_add (&b, "{sv}", "ConnectionStatusReason", g_variant_new_uint32 (reason));
++  return g_variant_ref_sink (g_variant_builder_end (&b));
++}
++
++static void
++test_authentication_failure_is_a_sign_in_failure (void)
++{
++  GVariant *v = changed (TP_CONNECTION_STATUS_DISCONNECTED,
++      TP_CONNECTION_STATUS_REASON_AUTHENTICATION_FAILED);
++
++  g_assert_true (sign_in_failed (v));
++  g_variant_unref (v);
++}
++
++static void
++test_other_disconnects_are_not (void)
++{
++  GVariant *requested = changed (TP_CONNECTION_STATUS_DISCONNECTED,
++      TP_CONNECTION_STATUS_REASON_REQUESTED);
++  GVariant *network = changed (TP_CONNECTION_STATUS_DISCONNECTED,
++      TP_CONNECTION_STATUS_REASON_NETWORK_ERROR);
++
++  g_assert_false (sign_in_failed (requested));
++  g_assert_false (sign_in_failed (network));
++  g_variant_unref (requested);
++  g_variant_unref (network);
++}
++
++static void
++test_connecting_is_not (void)
++{
++  /* The reason stays AuthenticationFailed while the user reconnects */
++  GVariant *v = changed (TP_CONNECTION_STATUS_CONNECTING,
++      TP_CONNECTION_STATUS_REASON_AUTHENTICATION_FAILED);
++
++  g_assert_false (sign_in_failed (v));
++  g_variant_unref (v);
++}
++
++static void
++test_changes_without_the_status_are_not (void)
++{
++  GVariantBuilder b;
++  GVariant *v;
++
++  g_variant_builder_init (&b, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&b, "{sv}", "ConnectionStatusReason",
++      g_variant_new_uint32 (TP_CONNECTION_STATUS_REASON_AUTHENTICATION_FAILED));
++  g_variant_builder_add (&b, "{sv}", "Nickname", g_variant_new_string ("x"));
++  v = g_variant_ref_sink (g_variant_builder_end (&b));
++
++  g_assert_false (sign_in_failed (v));
++  g_variant_unref (v);
++}
++
++static void
++test_ill_typed_values_are_not (void)
++{
++  GVariantBuilder b;
++  GVariant *v;
++
++  g_variant_builder_init (&b, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&b, "{sv}", "ConnectionStatus", g_variant_new_string ("2"));
++  g_variant_builder_add (&b, "{sv}", "ConnectionStatusReason", g_variant_new_string ("3"));
++  v = g_variant_ref_sink (g_variant_builder_end (&b));
++
++  g_assert_false (sign_in_failed (v));
++  g_variant_unref (v);
++}
++
++static void
++test_account_name_is_the_path_below_the_account_tree (void)
++{
++  gchar *name = account_name_from_path (
++      "/org/freedesktop/Telepathy/Account/haze/telegram_tdlib/telegram_20");
++
++  g_assert_cmpstr (name, ==, "haze/telegram_tdlib/telegram_20");
++  g_free (name);
++}
++
++static void
++test_paths_outside_the_account_tree_have_no_name (void)
++{
++  g_assert_null (account_name_from_path ("/org/freedesktop/Telepathy/AccountManager"));
++  g_assert_null (account_name_from_path ("/org/freedesktop/Telepathy/Account/"));
++  g_assert_null (account_name_from_path (NULL));
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/sign-in-failure/authentication-failure",
++      test_authentication_failure_is_a_sign_in_failure);
++  g_test_add_func ("/sign-in-failure/other-disconnects", test_other_disconnects_are_not);
++  g_test_add_func ("/sign-in-failure/connecting", test_connecting_is_not);
++  g_test_add_func ("/sign-in-failure/without-status", test_changes_without_the_status_are_not);
++  g_test_add_func ("/sign-in-failure/ill-typed", test_ill_typed_values_are_not);
++  g_test_add_func ("/account-name/below-the-tree",
++      test_account_name_is_the_path_below_the_account_tree);
++  g_test_add_func ("/account-name/outside-the-tree",
++      test_paths_outside_the_account_tree_have_no_name);
++  return g_test_run ();
++}
+-- 
+2.56.1
+

@@ -4,12 +4,13 @@ Name:       telepathy-accounts-signon
 Summary:    Telepathy providers for libaccounts/libsignon
 Version:    0.1.30
 # Above Jolla's 0.1.30-1.8.4.jolla so it replaces the installed build.
-Release:    1.8.4.1
+Release:    1.8.4.2
 License:    GPLv2+ and LGPLv2+
 URL:        https://github.com/sailfishos/telepathy-accounts-signon
 # Sailfish OS upstream, tag 0.1.30.
 Source0:    https://github.com/sailfishos/telepathy-accounts-signon/archive/%{commit}.tar.gz
 # Sailfish fork (~/code/projects/telepathy-accounts-signon, branch sailfish).
+Patch0:     0001-Tell-sign-in-failures-from-other-account-changes.patch
 BuildRequires:  qt5-qmake
 BuildRequires:  pkgconfig(glib-2.0)
 BuildRequires:  pkgconfig(gobject-2.0)
@@ -29,6 +30,9 @@ Requires:   mapplauncherd
 %build
 %qmake5
 %make_build
+
+%check
+./tests/tst_sign_in_failure
 
 %install
 %qmake5_install
