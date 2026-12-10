@@ -28,10 +28,10 @@
 | Disappearing messages | ◐ | ◐ auto-delete follows from P4 deletes (P5) |
 | Other devices (Desktop) | ✗ the phone is the only device | ✔ |
 | Older history | — impossible as the only device | ✗ only gaps are fetched |
-| Recovery | ✗ no PIN or registration lock; store backup undocumented | ✗ a revoked session stays connecting |
+| Recovery | ✔ a PIN backs the account key up and turns registration lock on; registering again with it keeps the account and brings back groups and contacts (P11) | ✔ when Telegram ends the session, Settings marks the account at once and signs it in again (P10) |
 | Calls | ✗ | ✗ see [calls.md](calls.md) |
 
-Signal is ahead on ticks, in-place edits and deletes, groups and disappearing messages. Telegram is ahead on starting chats, other devices and (probably) avatars.
+Signal is ahead on ticks (groups too) and group invitations. Telegram is ahead on starting chats, other devices and received media. Both show account pictures in notifications only.
 
 **Stock Messages behaviour, not a gap:** New Message finds Telegram and Signal contacts by name (contactsd's chat accounts on the contact card), but, as for SMS, it shows no earlier messages until the first one is sent: it is a composer (checked 2026-12-03).
 
@@ -144,4 +144,4 @@ The phone checklist over every feature on a fresh install is part of R8.
 
 ## Order
 
-P1–P3 first: small and seen daily. Then P4 and P5 together, P6, P7, P8, P9 and P10. A device check round for the ◐ rows can go alongside. Milestone A comes before R1.
+P1–P11 and Milestone A are done (2026-12-10); known gaps stay noted under their increments (e.g. restored empty Signal groups dated 1970, P11-4f; the first Telegram re-sign-in after a session ended offline, P10b-3) and go in the release notes. Next are the release increments R1–R9 ([release.md](release.md)); the ◐ rows and open device checks (P3, P5, P8c-2c, P8c-2f, the Telegram new-account page after P10d) are covered by R8's run of [device-checks.md](device-checks.md) on a fresh install.

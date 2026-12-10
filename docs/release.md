@@ -1,6 +1,6 @@
 # Releases: sharing the work as an RPM set
 
-**Status:** plan, 2026-12-03. Nothing is published. **[A]** marks an assumption not yet checked against a source or the phone. Not legal advice.
+**Status:** plan, 2026-12-03, updated 2026-12-10. Nothing is published. **[A]** marks an assumption not yet checked against a source or the phone. Not legal advice.
 
 ## What a release is
 
@@ -10,15 +10,15 @@
 
 | Group | Packages |
 |---|---|
-| Replace Jolla's (open source, tied to one OS release) | `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5` |
+| Replace Jolla's (open source, tied to one OS release) | Messages: `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5`. Sign-in recovery (P10): `telepathy-accounts-signon`, `sailfish-components-accounts-qt5` and `sailfish-components-accounts-qt5-tools` |
 | Telegram | `libpurple`, `tdlib-purple` (tdlib linked in), `telepathy-haze`, `telegram-tdlib-login`, `sailfish-account-telegram` |
 | Signal | `signal-register`, `telepathy-signal`, `sailfish-account-signal`, `sailfish-share-signal` |
 
-Not shipped: `-devel`, `-tests`, `-tools`, debuginfo, and the SDK toolchain (llvm, rust, rust-cross, cross-aarch64-glibc).
+Not shipped: `-devel`, `-tests`, `-tools` (except `sailfish-components-accounts-qt5-tools`: Jolla's is installed and pins the library to its own version), debuginfo, and the SDK toolchain (llvm, rust, rust-cross, cross-aarch64-glibc).
 
 **Meta-packages:** `sailfish-telepathy-messages` (the replaced packages), `-telegram` and `-signal`, so that users can take one network.
 - They pin our packages exactly (`Requires: pkg = version-release`).
-- Our rebuilt Jolla packages also `Provide: sailfish-telepathy-commhistory`, which the meta-packages require. After an OS upgrade puts Jolla's versions back, the package manager then reports a conflict instead of things running unpatched without a word. How the Sailfish updater reacts to that **[A]** needs checking on the phone.
+- Our rebuilt Jolla packages also `Provide: sailfish-telepathy-rebuilt`, which the meta-packages require. After an OS upgrade puts Jolla's versions back, the package manager then reports a conflict instead of things running unpatched without a word. How the Sailfish updater reacts to that **[A]** needs checking on the phone.
 
 ## Where to publish
 
@@ -26,7 +26,7 @@ Not shipped: `-devel`, `-tests`, `-tools`, debuginfo, and the SDK toolchain (llv
 |---|---|---|---|---|
 | **GitHub Releases** on joonne/sailfish-telepathy | allowed | download, `pkcon install-local` | by hand | **now** |
 | **Own zypper repository** (static, createrepo, e.g. GitHub Pages; one path per OS release and architecture) | allowed | `ssu ar` once, then `pkcon install` | `pkcon update` | **later**, from the same release script |
-| SailfishOS:Chum | **not allowed:** its README asks that packages "not interfere with any software distributed by Jolla" | Chum app | automatic | only the non-replacing packages, once the commhistory and Messages patches are upstream |
+| SailfishOS:Chum | **not allowed:** its README asks that packages "not interfere with any software distributed by Jolla" | Chum app | automatic | only the non-replacing packages, once the patches to Jolla's packages are upstream |
 | OpenRepos | tolerated historically **[A]** | Storeman | per package | poor fit for a pinned set |
 | Jolla Harbour | not allowed for system integration **[A]** | — | — | excluded |
 
@@ -47,7 +47,7 @@ Not shipped: `-devel`, `-tests`, `-tools`, debuginfo, and the SDK toolchain (llv
 ### Licences and sources
 
 - **Neither repo has a LICENSE file.** The specs declare GPLv2+ (account plugins, login helper), LGPLv2+ (share plugin) and AGPL-3.0-or-later (signal-register, telepathy-signal). Add the matching licence files.
-- The shipped set also contains GPLv2+ (libpurple, tdlib-purple, telepathy-haze), LGPLv2 (libcommhistory, commhistory-daemon), BSD (nemo-qml-plugin-messages), BSL-1.0 (tdlib) and AGPL-3.0 (Presage, libsignal).
+- The shipped set also contains GPLv2+ (libpurple, tdlib-purple, telepathy-haze), LGPLv2 (libcommhistory, commhistory-daemon), GPLv2+ and LGPLv2+ (telepathy-accounts-signon), BSD (nemo-qml-plugin-messages, sailfish-components-accounts), BSL-1.0 (tdlib) and AGPL-3.0 (Presage, libsignal).
 - **Rust crates are build-time inputs, but not only that.** The RPMs contain no crate sources, yet Rust links statically: Presage, libsignal and every crate in `vendor/` are compiled into `telepathy-signal` and `signal-register`. Shipping those binaries therefore means:
   - **copyleft crates** (AGPL Presage and libsignal): offer their corresponding source, the exact vendored crates (`Cargo.lock` pins them);
   - **permissive crates** (MIT, Apache-2.0, BSD): no source obligation, but their copyright and licence notices must come with the binary — a third-party licences file installed by the RPM (e.g. from `cargo about`).
@@ -64,7 +64,7 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
   - Haze and telepathy-signal are started on demand over D-Bus, so the install scripts can stop the old processes.
   - commhistoryd and Messages are *user* services, and install scripts run as root. Restarting them from a script **[A]** needs checking; otherwise the release notes give `systemctl --user restart commhistoryd jolla-messages.service`, and a reboot always works.
 - **Revert:** an `uninstall.sh` that removes our packages and reinstalls Jolla's exact versions of the replaced ones (`zypper in --oldpackage …`, or `version --dup` **[A]**), tested on the phone. Accounts are removed in Settings first.
-- **OS upgrade:** it replaces our rebuilt Jolla packages, so the Messages patches are lost, and our other packages may break against the new libraries. The release notes say to install the matching set for the new OS release.
+- **OS upgrade:** it replaces our rebuilt Jolla packages, so their patches are lost (Messages integration; Settings asking to sign in again after a failed sign-in), and our other packages may break against the new libraries. The release notes say to install the matching set for the new OS release.
 - **Other versions:** only 5.2.0.22 aarch64 is built. The account plugins are architecture-independent; nothing else is. armv7hl would need its own SDK target and Rust standard library.
 
 ## Release build
@@ -74,7 +74,7 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
 1. Refuse if any repo has uncommitted changes, or if the Telegram key is the personal one (the release key comes from its own file).
 2. Check that the `SailfishOS-5.2.0.22-aarch64-rust` target exists. The toolchain is a prerequisite, not rebuilt.
 3. Build in order:
-   1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5;
+   1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5, telepathy-accounts-signon, sailfish-components-accounts-qt5;
    2. login-helper;
    3. signal-register;
    4. the account plugins;
@@ -93,14 +93,14 @@ Milestone A ([status.md](status.md)), the acceptance check, comes first.
 1. **R1, licence files** in both repos, matching the spec tags; a third-party licences file for the Rust crates in the telepathy-signal and signal-register RPMs.
 2. **R2, Telegram key at run time:** a tdlib-purple patch with a compiled fallback; the release build refuses the personal key.
 3. **R3, Telegram terms:** "Unofficial" naming in the account provider, the API disclosure, and a decision on P5.
-4. **R4, meta-packages** with exact pins and the `sailfish-telepathy-commhistory` capability. Phone check: install, then simulate a revert and see the conflict.
+4. **R4, meta-packages** with exact pins and the `sailfish-telepathy-rebuilt` capability. Phone check: install, then simulate a revert and see the conflict.
 5. **R5, install scripts** that restart Haze and telepathy-signal safely, and commhistoryd and Messages if possible (else a notice). Phone check on a fresh install.
 6. **R6, revert script** `uninstall.sh`. Phone check: back to stock, Messages works.
 7. **R7, release script** `packaging/release.sh`: clean build, manifest, checksums, sources; dry run only.
 8. **R8, install test from the release files alone:** remove our packages from the phone, install from the release, run [device-checks.md](device-checks.md).
 9. **R9, first GitHub Release,** 0.1.0 for 5.2.0.22 aarch64: release notes covering scope, install, restarts, revert, the OS-upgrade warning, that removing a Signal account deletes its Messages history (set a PIN to get groups and contacts back after registering again), "Unofficial", licences and sources. The user publishes it.
 10. **Later, R10:** the static zypper repository on GitHub Pages, generated by `release.sh`.
-11. **Later, R11:** Chum, for the packages that replace nothing, once the commhistory and Messages patches are upstream.
+11. **Later, R11:** Chum, for the packages that replace nothing, once the patches to Jolla's packages are upstream.
 
 ## Open questions
 
