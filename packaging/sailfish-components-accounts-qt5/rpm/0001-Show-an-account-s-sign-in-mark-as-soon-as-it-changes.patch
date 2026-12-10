@@ -1,0 +1,166 @@
+From e983ae13f13fde33009fded63147eaeaf9b03deb Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 10 Dec 2026 19:09:58 +0200
+Subject: [PATCH] Show an account's sign-in mark as soon as it changes
+
+AccountModel's accountError role is read from the account's
+CredentialsNeedUpdate key, but the model redrew a row only on the
+manager's accountUpdated, which libaccounts-glib emits only to managers
+made for a service type; the model's has none. When another process
+marked an account as needing sign-in, such as on a failed sign-in, the
+Accounts list kept showing it as signed in until the model was made
+again, and likewise after signing in.
+
+Each row now watches the key on its account and updates when it
+changes. The row owns the watch, as the account outlives the model in
+the shared manager.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/lib/accountmodel.cpp                    | 10 ++-
+ tests/tst_accountmodel/tst_accountmodel.cpp | 81 +++++++++++++++++++++
+ 2 files changed, 90 insertions(+), 1 deletion(-)
+
+diff --git a/src/lib/accountmodel.cpp b/src/lib/accountmodel.cpp
+index 217ed3c..75251a5 100644
+--- a/src/lib/accountmodel.cpp
++++ b/src/lib/accountmodel.cpp
+@@ -16,6 +16,7 @@
+ //Qt
+ #include <QtDebug>
+ #include <QTimer>
++#include <QPointer>
+ 
+ //libaccounts-qt
+ #include <Accounts/Manager>
+@@ -41,7 +42,7 @@ class DisplayData : public QObject
+     Q_OBJECT
+ public:
+     DisplayData(AccountModel *parent, Accounts::Account *acct);
+-    ~DisplayData() { } // note: pre-libaccounts-qt version 1.7, would need to delete account; here.
++    ~DisplayData() { delete credentialsWatch; } // note: pre-libaccounts-qt version 1.7, would need to delete account; here.
+ 
+     bool matchesFilter(AccountModel::FilterType filterType, const QString &filter, bool filterByEnabled) const;
+     QString displayName();
+@@ -61,6 +62,7 @@ public:
+     QList<CachedService> serviceCache;
+     AccountModel *q;
+     Accounts::Account *account;
++    QPointer<Accounts::Watch> credentialsWatch; // a child of account
+     QTimer *m_delayedReloadTimer;
+     QString providerName;
+     QString providerDisplayName;
+@@ -103,6 +105,12 @@ DisplayData::DisplayData(AccountModel *parent, Accounts::Account *acct)
+         serviceCache.append(cached);
+     }
+     account->selectService(Accounts::Service());
++
++    // The manager reports changes from other processes only to managers made
++    // for a service type, so watch the key the account's error is read from
++    credentialsWatch = account->watchKey(AccountCredentialsNeedUpdateKey);
++    connect(credentialsWatch, &Accounts::Watch::notify,
++            this, [this]() { q->accountUpdated(account->id()); });
+ }
+ 
+ bool DisplayData::matchesFilter(AccountModel::FilterType filterType, const QString &filter, bool filterByEnabled) const
+diff --git a/tests/tst_accountmodel/tst_accountmodel.cpp b/tests/tst_accountmodel/tst_accountmodel.cpp
+index ab5a900..2b7e0e0 100644
+--- a/tests/tst_accountmodel/tst_accountmodel.cpp
++++ b/tests/tst_accountmodel/tst_accountmodel.cpp
+@@ -22,6 +22,8 @@ private slots:
+     void addAccount();
+     void removeAccount();
+     void updateAccount();
++    void markedForSignInElsewhere();
++    void accountOutlivesModel();
+ };
+ 
+ Q_DECLARE_METATYPE(QModelIndex)
+@@ -141,5 +143,84 @@ void tst_AccountModel::updateAccount()
+     account->remove();
+ }
+ 
++static int rowOf(const AccountModel &model, Accounts::AccountId id)
++{
++    for (int row = 0; row < model.rowCount(); row++) {
++        if (model.data(model.index(row), AccountModel::AccountIdRole).toUInt() == id)
++            return row;
++    }
++    return -1;
++}
++
++void tst_AccountModel::markedForSignInElsewhere()
++{
++    AccountModel model;
++
++    // Another manager stands for another process, such as one whose sign-in
++    // failed: its changes reach the model's manager over D-Bus
++    Accounts::Manager manager;
++    QScopedPointer<Accounts::Account> newA(manager.createAccount("test-provider"));
++    QSignalSpy newASyncedSpy(newA.data(), SIGNAL(synced()));
++    newA->setDisplayName("test");
++    newA->sync();
++    QTRY_COMPARE(newASyncedSpy.count(), 1);
++    QTRY_VERIFY(rowOf(model, newA->id()) >= 0);
++    const int row = rowOf(model, newA->id());
++    QCOMPARE(model.data(model.index(row), AccountModel::AccountErrorRole).toInt(),
++             int(AccountModel::NoAccountError));
++
++    QSignalSpy spyDataChanged(&model, SIGNAL(dataChanged(QModelIndex,QModelIndex)));
++    newA->selectService(Accounts::Service());
++    newA->setValue(QStringLiteral("CredentialsNeedUpdate"), true);
++    newA->sync();
++    QTRY_COMPARE(newASyncedSpy.count(), 2);
++
++    QTRY_COMPARE(spyDataChanged.count(), 1);
++    QCOMPARE(spyDataChanged.first().at(0).value<QModelIndex>().row(), row);
++    QCOMPARE(model.data(model.index(row), AccountModel::AccountErrorRole).toInt(),
++             int(AccountModel::AccountNotSignedInError));
++
++    // Signed in again
++    newA->setValue(QStringLiteral("CredentialsNeedUpdate"), false);
++    newA->sync();
++    QTRY_COMPARE(newASyncedSpy.count(), 3);
++    QTRY_COMPARE(spyDataChanged.count(), 2);
++    QCOMPARE(model.data(model.index(row), AccountModel::AccountErrorRole).toInt(),
++             int(AccountModel::NoAccountError));
++
++    newA->remove();
++    newA->sync();
++}
++
++void tst_AccountModel::accountOutlivesModel()
++{
++    Accounts::Manager manager;
++    QScopedPointer<Accounts::Account> newA(manager.createAccount("test-provider"));
++    QSignalSpy newASyncedSpy(newA.data(), SIGNAL(synced()));
++    newA->setDisplayName("test");
++    newA->sync();
++    QTRY_COMPARE(newASyncedSpy.count(), 1);
++    {
++        AccountModel gone;
++        gone.componentComplete();
++        QTRY_VERIFY(rowOf(gone, newA->id()) >= 0);
++    }
++
++    // The account outlives the first model in the shared manager; a later
++    // change still reaches the live one
++    AccountModel model;
++    model.componentComplete();
++    QTRY_VERIFY(rowOf(model, newA->id()) >= 0);
++    QSignalSpy spyDataChanged(&model, SIGNAL(dataChanged(QModelIndex,QModelIndex)));
++    newA->selectService(Accounts::Service());
++    newA->setValue(QStringLiteral("CredentialsNeedUpdate"), true);
++    newA->sync();
++    QTRY_COMPARE(newASyncedSpy.count(), 2);
++    QTRY_COMPARE(spyDataChanged.count(), 1);
++
++    newA->remove();
++    newA->sync();
++}
++
+ #include "tst_accountmodel.moc"
+ QTEST_MAIN(tst_AccountModel)
+-- 
+2.56.1
+
