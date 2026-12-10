@@ -27,3 +27,5 @@ cross-aarch64-glibc 7d68dcb47b9a8a9eb60dc905fa6d65c080dd1653a82ca5ee8e0feac2679a
 # rust-cross: sailfishos/rust-cross 1.0+git3, repackages the std RPMs from rust
 # for the aarch64 target.
 rust-cross 741c8f7ea75830c622cac7e65d533d4fe38e169e6bb25fe37e3c8c23352f0f29 https://github.com/sailfishos/rust-cross/archive/ffcbd47ef4bd4951ecbcc558d5ac7ca4366cfb92.tar.gz
+# telepathy-accounts-signon: Sailfish OS upstream, tag 0.1.30 (as installed on 5.2).
+telepathy-accounts-signon 71a66d629aa4a072d698159c8eb0c22b9733995ce5d4da8625fc9b6f48d9207a https://github.com/sailfishos/telepathy-accounts-signon/archive/6d1ba0e3d5759ddf7d259fe29ce76f61ccd9373e.tar.gz
