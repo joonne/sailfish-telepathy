@@ -1,0 +1,180 @@
+From ab572a0d9061dc203da30c380285f1e0d33ef8e2 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 10 Dec 2026 09:36:04 +0200
+Subject: [PATCH] Fail sign-in when the UI cannot ask the user
+
+When Telegram ends the session, TDLib asks for the phone number again
+and the plugin sent it at once, so Telegram sent a login code on every
+connect, then waited on a code prompt. A UI without input requests
+(telepathy-haze) never shows that prompt, and purple_request_input's
+NULL went unnoticed, so the account hung connecting.
+
+Without input requests, a login step now fails the connection as an
+authentication error, which the UI can turn into "sign in again".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt           |  1 +
+ login-step.cpp           | 17 +++++++++++++++++
+ login-step.h             | 12 ++++++++++++
+ td-client.cpp            | 16 ++++++++++++++++
+ test/CMakeLists.txt      | 10 ++++++++++
+ test/login-step-test.cpp | 32 ++++++++++++++++++++++++++++++++
+ 6 files changed, 88 insertions(+)
+ create mode 100644 login-step.cpp
+ create mode 100644 login-step.h
+ create mode 100644 test/login-step-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f9ecbed..3876b4e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -71,6 +71,7 @@ add_library(telegram-tdlib SHARED
+     message-token.cpp
+     message-revision.cpp
+     message-edit.cpp
++    login-step.cpp
+     message-reaction.cpp
+     outgoing-tokens.cpp
+     message-token-signal.cpp
+diff --git a/login-step.cpp b/login-step.cpp
+new file mode 100644
+index 0000000..42778ee
+--- /dev/null
++++ b/login-step.cpp
+@@ -0,0 +1,17 @@
++#include "login-step.h"
++
++bool needsSignIn(std::int32_t authorizationStateId, bool canAskUser)
++{
++    switch (authorizationStateId) {
++    case td::td_api::authorizationStateWaitPhoneNumber::ID:
++    case td::td_api::authorizationStateWaitCode::ID:
++    case td::td_api::authorizationStateWaitPassword::ID:
++    case td::td_api::authorizationStateWaitRegistration::ID:
++    case td::td_api::authorizationStateWaitEmailAddress::ID:
++    case td::td_api::authorizationStateWaitEmailCode::ID:
++    case td::td_api::authorizationStateWaitOtherDeviceConfirmation::ID:
++        return !canAskUser;
++    default:
++        return false;
++    }
++}
+diff --git a/login-step.h b/login-step.h
+new file mode 100644
+index 0000000..8a3a99b
+--- /dev/null
++++ b/login-step.h
+@@ -0,0 +1,12 @@
++#ifndef _LOGIN_STEP_H
++#define _LOGIN_STEP_H
++
++#include <td/telegram/td_api.h>
++
++// Whether an authorization state needs the user, who can only be asked when
++// the UI implements input requests (telepathy-haze does not): without them
++// an ended session must fail as an authentication error instead of having
++// Telegram send login codes nobody can enter.
++bool needsSignIn(std::int32_t authorizationStateId, bool canAskUser);
++
++#endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 352ddc3..18c1820 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -10,6 +10,7 @@
+ #include "message-revision.h"
+ #include "message-edit.h"
+ #include "message-token.h"
++#include "login-step.h"
+ #include "receiving.h"
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -272,8 +273,23 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+     }
+ }
+ 
++static bool canAskUser()
++{
++    PurpleRequestUiOps *ops = purple_request_get_ui_ops();
++    return ops && ops->request_input;
++}
++
+ void PurpleTdClient::processAuthorizationState(td::td_api::AuthorizationState &authState)
+ {
++    if (needsSignIn(authState.get_id(), canAskUser())) {
++        purple_debug_misc(config::pluginId, "Authorization state update: sign-in needed, but the UI cannot ask\n");
++        purple_connection_error_reason(purple_account_get_connection(m_account),
++                                       PURPLE_CONNECTION_ERROR_AUTHENTICATION_FAILED,
++                                       // TRANSLATOR: Connection error when the UI cannot show login dialogs.
++                                       _("Telegram needs you to sign in again"));
++        return;
++    }
++
+     switch (authState.get_id()) {
+     case td::td_api::authorizationStateWaitEmailAddress::ID:
+         purple_debug_misc(config::pluginId, "Authorization email requested\n");
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 07b7925..8e79127 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -109,8 +109,18 @@ set_property(TARGET message-edit-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(message-edit-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(message-edit-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests message-edit-tests)
++# Whether a login step needs a user the UI cannot ask.
++add_executable(login-step-tests EXCLUDE_FROM_ALL
++    login-step-test.cpp
++    ../login-step.cpp
++)
++set_property(TARGET login-step-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(login-step-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(login-step-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests login-step-tests)
+ 
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/login-step-tests
+     DEPENDS unit-tests)
+diff --git a/test/login-step-test.cpp b/test/login-step-test.cpp
+new file mode 100644
+index 0000000..ece4cbc
+--- /dev/null
++++ b/test/login-step-test.cpp
+@@ -0,0 +1,32 @@
++#include "login-step.h"
++#include <gtest/gtest.h>
++
++using namespace td::td_api;
++
++TEST(LoginStep, EndedSessionNeedsSignInWhenTheUserCannotBeAsked)
++{
++    // Sending the phone number would have Telegram send a code on every connect
++    EXPECT_TRUE(needsSignIn(authorizationStateWaitPhoneNumber::ID, false));
++}
++
++TEST(LoginStep, EveryUserStepNeedsSignInWhenTheUserCannotBeAsked)
++{
++    for (std::int32_t id: {authorizationStateWaitCode::ID, authorizationStateWaitPassword::ID,
++                           authorizationStateWaitRegistration::ID, authorizationStateWaitEmailAddress::ID,
++                           authorizationStateWaitEmailCode::ID,
++                           authorizationStateWaitOtherDeviceConfirmation::ID})
++        EXPECT_TRUE(needsSignIn(id, false)) << id;
++}
++
++TEST(LoginStep, UserStepsProceedWhenTheUserCanBeAsked)
++{
++    EXPECT_FALSE(needsSignIn(authorizationStateWaitPhoneNumber::ID, true));
++    EXPECT_FALSE(needsSignIn(authorizationStateWaitCode::ID, true));
++}
++
++TEST(LoginStep, StepsWithoutTheUserProceed)
++{
++    EXPECT_FALSE(needsSignIn(authorizationStateWaitTdlibParameters::ID, false));
++    EXPECT_FALSE(needsSignIn(authorizationStateReady::ID, false));
++    EXPECT_FALSE(needsSignIn(authorizationStateClosed::ID, false));
++}
+-- 
+2.56.1
+
