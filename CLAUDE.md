@@ -25,3 +25,11 @@ Get a Telegram message displayed in the stock Sailfish Messages app through Tele
 - Do not modify proprietary Sailfish components unless licensing and availability permit.
 - Prefer upstream-maintained components; document maintenance risks.
 - Make claims about current upstream support only after checking sources.
+
+## Fix things where they belong
+- Fix a defect or add a feature in the component that owns that responsibility, even when that means a fork (ours or a new one of an open-source Sailfish or upstream package). Shipping our builds of such packages is fine.
+- No workarounds: don't make another layer hide a bug, or take over a job that belongs elsewhere (e.g. granting a helper privileges to do another component's work).
+- Make each change correct for that component's interface in general, not just for our stack, so upstream could accept it.
+- When existing code sits in the wrong place, moving it is part of the work.
+- When proposing an increment, name the component that owns the change and why; call out anything that would be a workaround and ask first.
+- Proprietary components remain off-limits: there, document the gap instead.
