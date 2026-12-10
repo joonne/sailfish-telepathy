@@ -2,7 +2,7 @@ Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
 Release:    19
-License:    GPLv2+
+License:    GPL-2.0-or-later
 BuildArch:  noarch
 # For running the QML tests
 BuildRequires:  qt5-qtdeclarative-devel-tools
@@ -46,6 +46,7 @@ if [ "$1" -eq 0 ]; then
 fi
 
 %files
+%license LICENSE
 %{_datadir}/accounts/providers/signal.provider
 %{_datadir}/accounts/services/signal.service
 %{_datadir}/accounts/ui/signal.qml

@@ -2,7 +2,7 @@ Name:       sailfish-share-signal
 Version:    0.1.0
 Release:    3
 Summary:    Share files to Signal and Telegram chats from Gallery, Camera and Files
-License:    LGPLv2+
+License:    LGPL-2.1-or-later
 Source0:    %{name}-%{version}.tar.bz2
 BuildRequires:  cmake
 BuildRequires:  pkgconfig(Qt5Core)
@@ -32,6 +32,7 @@ ctest --test-dir build --output-on-failure
 DESTDIR=%{buildroot} %make_install -C build
 
 %files
+%license LICENSE
 %{_libdir}/nemo-transferengine/plugins/sharing/libsignalshareplugin.so
 %{_datadir}/nemo-transferengine/plugins/sharing/ChatShare.qml
 %{_datadir}/nemo-transferengine/plugins/sharing/ChatShare.js

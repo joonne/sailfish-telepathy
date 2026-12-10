@@ -40,7 +40,7 @@ Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and to
    T="-c target=SailfishOS-5.2.0.22-aarch64-rust -c no-snapshot"
    R="-c target=SailfishOS-5.2.0.22-aarch64 -c no-vcs-apply -c output-dir=$PWD/packaging/RPMS -c search-output-dir"
    (cd login-helper && sfdk $R build)
-   (cd signal-register && ./vendor.sh && sfdk $T build)
+   (cd signal-register && ./vendor.sh && sfdk $T build)   # vendor.sh needs cargo-about: cargo install --locked --features cli cargo-about
    (cd account-plugin && sfdk $T -c specfile=rpm/sailfish-account-telegram.spec build \
                       && sfdk $T -c specfile=rpm/sailfish-account-signal.spec build)
    (cd share-plugin && sfdk $T build)
@@ -88,3 +88,16 @@ D-Bus starts Mission Control again when needed, and Mission Control starts the c
 ## Docs
 
 [docs/status.md](docs/status.md): where Signal and Telegram stand and the next increments. [docs/](docs/): architecture decisions, the Messages integration contract, media, rich messages, the calls plan, the release plan, and the device checks still to do.
+
+## Licence
+
+Each component carries its own licence, in its directory's `LICENSE`:
+
+| Component | Licence |
+|---|---|
+| `account-plugin/` (Telegram and Signal accounts in Settings) | GPL-2.0-or-later |
+| `login-helper/` (`telegram-tdlib-login`) | GPL-2.0-or-later |
+| `share-plugin/` (Share → Signal) | LGPL-2.1-or-later |
+| `signal-register/` | AGPL-3.0-or-later |
+
+The patches in `packaging/` are under the licence of the package they patch.

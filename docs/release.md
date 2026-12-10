@@ -46,11 +46,11 @@ Not shipped: `-devel`, `-tests`, `-tools` (except `sailfish-components-accounts-
 
 ### Licences and sources
 
-- **Neither repo has a LICENSE file.** The specs declare GPLv2+ (account plugins, login helper), LGPLv2+ (share plugin) and AGPL-3.0-or-later (signal-register, telepathy-signal). Add the matching licence files.
+- **Licence files** — done in R1 (2026-12-10): each component has its `LICENSE` (GPL-2.0-or-later for the account plugins and login helper, LGPL-2.1-or-later for the share plugin, AGPL-3.0-or-later for signal-register and telepathy-signal), installed by its RPM.
 - The shipped set also contains GPLv2+ (libpurple, tdlib-purple, telepathy-haze), LGPLv2 (libcommhistory, commhistory-daemon), GPLv2+ and LGPLv2+ (telepathy-accounts-signon), BSD (nemo-qml-plugin-messages, sailfish-components-accounts), BSL-1.0 (tdlib) and AGPL-3.0 (Presage, libsignal).
 - **Rust crates are build-time inputs, but not only that.** The RPMs contain no crate sources, yet Rust links statically: Presage, libsignal and every crate in `vendor/` are compiled into `telepathy-signal` and `signal-register`. Shipping those binaries therefore means:
   - **copyleft crates** (AGPL Presage and libsignal): offer their corresponding source, the exact vendored crates (`Cargo.lock` pins them);
-  - **permissive crates** (MIT, Apache-2.0, BSD): no source obligation, but their copyright and licence notices must come with the binary — a third-party licences file installed by the RPM (e.g. from `cargo about`).
+  - **permissive crates** (MIT, Apache-2.0, BSD): no source obligation, but their copyright and licence notices must come with the binary. Done in R1: `vendor.sh` writes `THIRD-PARTY-LICENSES` with cargo-about from the vendored crates (only those linked for aarch64; licences outside an AGPL-compatible list fail it), and the RPMs install it; the specs refuse to build without it. 16 crates ship no licence file and get the standard text; for the two MIT ones (`mac`, `oncemutex`) no copyright line exists to copy.
 - **Offer the source next to the binaries.** GPLv2 §3 counts source offered "from the same place" as distributed; links to third-party tarballs are weaker. So each release attaches, for every shipped package, its SRPM or upstream tarball + patches + spec, and for the Rust components a `git archive` plus the vendored crates. The tdlib-purple source documents how to supply a key and contains none.
 
 ### Privacy
@@ -90,7 +90,7 @@ Each one is tested, on the phone where it says so, and approved before the next.
 
 Milestone A ([status.md](status.md)), the acceptance check, comes first.
 
-1. **R1, licence files** in both repos, matching the spec tags; a third-party licences file for the Rust crates in the telepathy-signal and signal-register RPMs.
+1. **R1, licence files** — done 2026-12-10. A `LICENSE` per component, matching the spec tags (now SPDX); `THIRD-PARTY-LICENSES` for the Rust crates in the telepathy-signal and signal-register RPMs, checked against `cargo tree` (382 and 362 crates, none missing). The one crate without a declared licence, `sqlcipher-crypto-provider`, got it in our rusqlite fork (323b1bd).
 2. **R2, Telegram key at run time:** a tdlib-purple patch with a compiled fallback; the release build refuses the personal key.
 3. **R3, Telegram terms:** "Unofficial" naming in the account provider, the API disclosure, and a decision on P5.
 4. **R4, meta-packages** with exact pins and the `sailfish-telepathy-rebuilt` capability. Phone check: install, then simulate a revert and see the conflict.

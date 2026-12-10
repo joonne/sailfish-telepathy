@@ -4,7 +4,8 @@ Version:    0.1.0
 Release:    12
 License:    AGPL-3.0-or-later
 Source0:    %{name}-%{version}.tar.gz
-# vendor/ and vendor-config.toml come from ./vendor.sh, run before sfdk build.
+# vendor/, vendor-config.toml and THIRD-PARTY-LICENSES come from ./vendor.sh,
+# run before sfdk build.
 BuildRequires:  cmake
 BuildRequires:  rust >= 1.95
 BuildRequires:  rust-std-static
@@ -32,6 +33,7 @@ on registration lock.
 
 %build
 test -f vendor-config.toml || { echo "run ./vendor.sh before building" >&2; exit 1; }
+test -f THIRD-PARTY-LICENSES || { echo "run ./vendor.sh before building" >&2; exit 1; }
 # Keep cargo's cache, configuration and output apart from host builds in the tree.
 export CARGO_HOME="$PWD/.cargo-rpm"
 export CARGO_TARGET_DIR="$PWD/target-rpm"
@@ -69,5 +71,6 @@ install -D -m 755 %{cargo_out}/signal-register %{buildroot}%{_libexecdir}/signal
 install -D -m 644 -t %{buildroot}%{_datadir}/dbus-1/services data/io.github.sailfish_telepathy.SignalRegister.service
 
 %files
+%license LICENSE THIRD-PARTY-LICENSES
 %{_libexecdir}/signal-register
 %{_datadir}/dbus-1/services/io.github.sailfish_telepathy.SignalRegister.service
