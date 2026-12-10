@@ -1,0 +1,159 @@
+From 273594c2f52177f49c25d48169865d429852c44a Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 10 Dec 2026 13:50:23 +0200
+Subject: [PATCH] Ask the user to sign in again when an account's sign-in fails
+
+Mission Control does not retry an account whose connection failed
+authentication, and nothing told Settings: the account stayed offline
+without a word. The accounts plugin now watches its accounts'
+AccountPropertyChanged and, on a disconnect with reason
+AuthenticationFailed, sets CredentialsNeedUpdate as Settings'
+AccountCredentialsUpdater does (global and per service), so Settings
+shows the account as needing sign-in and offers to update it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../mcp-account-manager-uoa.c                 | 99 +++++++++++++++++++
+ 1 file changed, 99 insertions(+)
+
+diff --git a/mcp-account-manager-uoa/mcp-account-manager-uoa.c b/mcp-account-manager-uoa/mcp-account-manager-uoa.c
+index c3b209e..0ee555f 100644
+--- a/mcp-account-manager-uoa/mcp-account-manager-uoa.c
++++ b/mcp-account-manager-uoa/mcp-account-manager-uoa.c
+@@ -31,6 +31,7 @@
+ #include <ctype.h>
+ 
+ #include "empathy-webcredentials-monitor.h"
++#include "sign-in-failure.h"
+ 
+ #define EMPATHY_UOA_PROVIDER "im.telepathy.Account.Storage.UOA"
+ 
+@@ -77,6 +78,10 @@ struct _McpAccountManagerUoaPrivate
+ 
+   gboolean loaded;
+   gboolean ready;
++
++  /* Watches our accounts for sign-in failures */
++  GDBusConnection *bus;
++  guint sign_in_failure_watch;
+ };
+ 
+ typedef enum {
+@@ -536,6 +541,11 @@ mcp_account_manager_uoa_dispose (GObject *object)
+   tp_clear_object (&self->priv->manager);
+   tp_clear_pointer (&self->priv->accounts, g_hash_table_unref);
+   tp_clear_object (&self->priv->monitor);
++  if (self->priv->sign_in_failure_watch != 0)
++    g_dbus_connection_signal_unsubscribe (self->priv->bus,
++        self->priv->sign_in_failure_watch);
++  self->priv->sign_in_failure_watch = 0;
++  tp_clear_object (&self->priv->bus);
+ 
+   g_list_free_full (self->priv->pending_accounts, g_object_unref);
+   self->priv->pending_accounts = NULL;
+@@ -870,6 +880,93 @@ failure_removed_cb (EmpathyWebcredentialsMonitor *monitor,
+     }
+ }
+ 
++static void
++_credentials_flag_stored_cb (GObject *source,
++    GAsyncResult *res,
++    gpointer user_data)
++{
++  AgAccount *account = AG_ACCOUNT (source);
++  GError *error = NULL;
++
++  if (!ag_account_store_finish (account, res, &error))
++    {
++      DEBUG ("Error setting CredentialsNeedUpdate on account %u: %s",
++          account->id, error->message);
++      g_error_free (error);
++    }
++}
++
++/* As Settings' AccountCredentialsUpdater: Settings reads the flag from the
++ * global settings, signon-ui from the service's. */
++static void
++_mark_credentials_need_update (AgAccountService *service)
++{
++  AgAccount *account = ag_account_service_get_account (service);
++
++  ag_account_select_service (account, NULL);
++  ag_account_set_variant (account, "CredentialsNeedUpdate",
++      g_variant_new_boolean (TRUE));
++  ag_account_select_service (account,
++      ag_account_service_get_service (service));
++  ag_account_set_variant (account, "CredentialsNeedUpdate",
++      g_variant_new_boolean (TRUE));
++  ag_account_set_variant (account, "CredentialsNeedUpdateFrom",
++      g_variant_new_string ("mcp-account-manager-uoa"));
++  ag_account_store_async (account, NULL, _credentials_flag_stored_cb, NULL);
++}
++
++static void
++_account_property_changed_cb (GDBusConnection *bus,
++    const gchar *sender,
++    const gchar *path,
++    const gchar *interface,
++    const gchar *signal,
++    GVariant *parameters,
++    gpointer user_data)
++{
++  McpAccountManagerUoa *self = user_data;
++  GVariant *changed;
++  gchar *account_name;
++  AgAccountService *service;
++
++  if (!g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(a{sv})")))
++    return;
++
++  changed = g_variant_get_child_value (parameters, 0);
++  account_name = sign_in_failed (changed) ? account_name_from_path (path) : NULL;
++  service = account_name != NULL ?
++      g_hash_table_lookup (self->priv->accounts, account_name) : NULL;
++
++  if (service != NULL)
++    {
++      DEBUG ("Sign-in failed on %s, asking the user to sign in again",
++          account_name);
++      _mark_credentials_need_update (service);
++    }
++
++  g_free (account_name);
++  g_variant_unref (changed);
++}
++
++static void
++_watch_sign_in_failures (McpAccountManagerUoa *self)
++{
++  GError *error = NULL;
++
++  self->priv->bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
++  if (self->priv->bus == NULL)
++    {
++      DEBUG ("Not watching sign-in failures: %s", error->message);
++      g_error_free (error);
++      return;
++    }
++
++  self->priv->sign_in_failure_watch = g_dbus_connection_signal_subscribe (
++      self->priv->bus, TP_ACCOUNT_MANAGER_BUS_NAME, TP_IFACE_ACCOUNT,
++      "AccountPropertyChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
++      _account_property_changed_cb, self, NULL);
++}
++
+ static void
+ account_manager_uoa_ready (const McpAccountStorage *storage,
+     const McpAccountManager *am)
+@@ -909,6 +1006,8 @@ account_manager_uoa_ready (const McpAccountStorage *storage,
+ 
+   g_signal_connect (self->priv->monitor, "failure-removed",
+       G_CALLBACK (failure_removed_cb), self);
++
++  _watch_sign_in_failures (self);
+ }
+ 
+ static void
+-- 
+2.56.1
+
