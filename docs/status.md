@@ -111,7 +111,8 @@ Library parts go to the libsignal-service-rs and Presage forks, candidates for u
 
 ### Telegram recovery
 
-10. **P10, re-login after a revoked session.** A Haze patch turns an unanswered login prompt during connect into an authentication failure, so Settings asks to sign in again ([telepathy-architecture.md](telepathy-architecture.md)).
+10. **P10, re-login after a revoked session.** When Telegram ends the session, Settings marks the account and offers to sign in again ([telepathy-architecture.md](telepathy-architecture.md)).
+    - **P10a, checks** — done 2026-12-10, nothing changed on the phone. Settings shows an account as needing sign-in only from its `CredentialsNeedUpdate` flag (red line in the list, tap opens `<provider>-update.qml`), which only privileged processes can write. On a revoked session tdlib-purple sends the phone number at once, so every connect has Telegram send a new code, then waits on a prompt Haze cannot show (it ignores `request_input` returning NULL). Haze already maps libpurple's authentication failure to Telepathy's `AuthenticationFailed`. Sailfish's open-source `telepathy-accounts-signon` is what sets the flag for Telepathy accounts, but only for password-channel failures. Plan: P10b fixes tdlib-purple to fail sign-in instead; P10c forks `telepathy-accounts-signon` to set the flag on `AuthenticationFailed`; P10d adds `telegram-update.qml`; P10e is the phone check.
 
 ### Larger, after parity
 
