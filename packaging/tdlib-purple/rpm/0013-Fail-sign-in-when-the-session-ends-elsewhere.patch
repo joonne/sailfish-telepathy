@@ -1,0 +1,256 @@
+From bafe7e564d992ff96ab449301b6ce5ff65f9cb62 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 10 Dec 2026 15:52:04 +0200
+Subject: [PATCH] Fail sign-in when the session ends elsewhere
+
+When the session is ended from another device, TDLib logs out, deletes
+the session and closes. The plugin ignored this: the poll thread
+swallowed the final Closed update, so the account stayed "connected"
+with a dead client until the next connect.
+
+The poll thread now delivers the last update before it stops, and a
+Closed update that reaches the plugin fails the connection as an
+authentication error, whatever the UI: the plugin closes TDLib only
+after detaching from it, so such a close is TDLib's own. A UI that can
+ask for the code does so when the user reconnects.
+
+Logging out itself proceeds: TDLib deletes the session only on reaching
+Closed, and closing it before that would leave it logging out again at
+every start.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt            |  1 +
+ last-update.cpp           | 10 ++++++++++
+ last-update.h             | 10 ++++++++++
+ login-step.cpp            |  4 ++++
+ login-step.h              |  9 +++++----
+ td-client.cpp             |  4 ++--
+ test/CMakeLists.txt       | 10 ++++++++++
+ test/last-update-test.cpp | 18 ++++++++++++++++++
+ test/login-step-test.cpp  | 19 ++++++++++++++++++-
+ transceiver.cpp           | 12 ++++--------
+ 10 files changed, 82 insertions(+), 15 deletions(-)
+ create mode 100644 last-update.cpp
+ create mode 100644 last-update.h
+ create mode 100644 test/last-update-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3876b4e..90ef88e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -72,6 +72,7 @@ add_library(telegram-tdlib SHARED
+     message-revision.cpp
+     message-edit.cpp
+     login-step.cpp
++    last-update.cpp
+     message-reaction.cpp
+     outgoing-tokens.cpp
+     message-token-signal.cpp
+diff --git a/last-update.cpp b/last-update.cpp
+new file mode 100644
+index 0000000..1321c50
+--- /dev/null
++++ b/last-update.cpp
+@@ -0,0 +1,10 @@
++#include "last-update.h"
++
++bool isLastUpdate(const td::td_api::Object &update)
++{
++    if (update.get_id() != td::td_api::updateAuthorizationState::ID)
++        return false;
++    auto &authState = static_cast<const td::td_api::updateAuthorizationState &>(update);
++    return authState.authorization_state_ &&
++           (authState.authorization_state_->get_id() == td::td_api::authorizationStateClosed::ID);
++}
+diff --git a/last-update.h b/last-update.h
+new file mode 100644
+index 0000000..198cca9
+--- /dev/null
++++ b/last-update.h
+@@ -0,0 +1,10 @@
++#ifndef _LAST_UPDATE_H
++#define _LAST_UPDATE_H
++
++#include <td/telegram/td_api.h>
++
++// Whether TDLib sends nothing after this update: the client has closed. It is
++// still delivered, as a close the plugin did not ask for ended the session.
++bool isLastUpdate(const td::td_api::Object &update);
++
++#endif
+diff --git a/login-step.cpp b/login-step.cpp
+index 42778ee..8b54dd6 100644
+--- a/login-step.cpp
++++ b/login-step.cpp
+@@ -11,6 +11,10 @@ bool needsSignIn(std::int32_t authorizationStateId, bool canAskUser)
+     case td::td_api::authorizationStateWaitEmailCode::ID:
+     case td::td_api::authorizationStateWaitOtherDeviceConfirmation::ID:
+         return !canAskUser;
++    // The plugin closes TDLib only after detaching from it: a close that reaches
++    // it ended a session that was logged out elsewhere, whatever the UI
++    case td::td_api::authorizationStateClosed::ID:
++        return true;
+     default:
+         return false;
+     }
+diff --git a/login-step.h b/login-step.h
+index 8a3a99b..a4e4b68 100644
+--- a/login-step.h
++++ b/login-step.h
+@@ -3,10 +3,11 @@
+ 
+ #include <td/telegram/td_api.h>
+ 
+-// Whether an authorization state needs the user, who can only be asked when
+-// the UI implements input requests (telepathy-haze does not): without them
+-// an ended session must fail as an authentication error instead of having
+-// Telegram send login codes nobody can enter.
++// Whether an authorization state must fail the connection as an
++// authentication error: a session ended elsewhere always, once TDLib has
++// closed and deleted it, and a login step when the UI does not implement input
++// requests (telepathy-haze), instead of having Telegram send login codes
++// nobody can enter.
+ bool needsSignIn(std::int32_t authorizationStateId, bool canAskUser);
+ 
+ #endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 18c1820..abbaf64 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -282,10 +282,10 @@ static bool canAskUser()
+ void PurpleTdClient::processAuthorizationState(td::td_api::AuthorizationState &authState)
+ {
+     if (needsSignIn(authState.get_id(), canAskUser())) {
+-        purple_debug_misc(config::pluginId, "Authorization state update: sign-in needed, but the UI cannot ask\n");
++        purple_debug_misc(config::pluginId, "Authorization state update: the user must sign in again\n");
+         purple_connection_error_reason(purple_account_get_connection(m_account),
+                                        PURPLE_CONNECTION_ERROR_AUTHENTICATION_FAILED,
+-                                       // TRANSLATOR: Connection error when the UI cannot show login dialogs.
++                                       // TRANSLATOR: Connection error when the session ended or the UI cannot show login dialogs.
+                                        _("Telegram needs you to sign in again"));
+         return;
+     }
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 8e79127..3e5cdb7 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -118,9 +118,19 @@ set_property(TARGET login-step-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(login-step-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(login-step-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests login-step-tests)
++# Which TDLib update is the last one the poll thread receives.
++add_executable(last-update-tests EXCLUDE_FROM_ALL
++    last-update-test.cpp
++    ../last-update.cpp
++)
++set_property(TARGET last-update-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(last-update-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(last-update-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests last-update-tests)
+ 
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/login-step-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/last-update-tests
+     DEPENDS unit-tests)
+diff --git a/test/last-update-test.cpp b/test/last-update-test.cpp
+new file mode 100644
+index 0000000..8f5ee83
+--- /dev/null
++++ b/test/last-update-test.cpp
+@@ -0,0 +1,18 @@
++#include "last-update.h"
++#include <gtest/gtest.h>
++
++using namespace td::td_api;
++
++TEST(LastUpdate, ClosedIsLast)
++{
++    EXPECT_TRUE(isLastUpdate(updateAuthorizationState(make_object<authorizationStateClosed>())));
++}
++
++TEST(LastUpdate, EarlierUpdatesAreNotLast)
++{
++    // TDLib deletes an ended session between these and Closed
++    EXPECT_FALSE(isLastUpdate(updateAuthorizationState(make_object<authorizationStateLoggingOut>())));
++    EXPECT_FALSE(isLastUpdate(updateAuthorizationState(make_object<authorizationStateClosing>())));
++    EXPECT_FALSE(isLastUpdate(updateAuthorizationState()));
++    EXPECT_FALSE(isLastUpdate(updateConnectionState(make_object<connectionStateReady>())));
++}
+diff --git a/test/login-step-test.cpp b/test/login-step-test.cpp
+index ece4cbc..e698200 100644
+--- a/test/login-step-test.cpp
++++ b/test/login-step-test.cpp
+@@ -9,6 +9,24 @@ TEST(LoginStep, EndedSessionNeedsSignInWhenTheUserCannotBeAsked)
+     EXPECT_TRUE(needsSignIn(authorizationStateWaitPhoneNumber::ID, false));
+ }
+ 
++TEST(LoginStep, SessionEndedElsewhereNeedsSignIn)
++{
++    // The plugin closes TDLib only after detaching from it, so a close that
++    // reaches it was TDLib's own, after the session ended elsewhere. A fact
++    // about the account, not the UI: one that can ask is told as well, and
++    // asks for the code when the user reconnects.
++    EXPECT_TRUE(needsSignIn(authorizationStateClosed::ID, false));
++    EXPECT_TRUE(needsSignIn(authorizationStateClosed::ID, true));
++}
++
++TEST(LoginStep, LoggingOutProceeds)
++{
++    // TDLib deletes the ended session only on reaching Closed; closing it
++    // before that leaves it logging out again at every start.
++    EXPECT_FALSE(needsSignIn(authorizationStateLoggingOut::ID, false));
++    EXPECT_FALSE(needsSignIn(authorizationStateLoggingOut::ID, true));
++}
++
+ TEST(LoginStep, EveryUserStepNeedsSignInWhenTheUserCannotBeAsked)
+ {
+     for (std::int32_t id: {authorizationStateWaitCode::ID, authorizationStateWaitPassword::ID,
+@@ -28,5 +46,4 @@ TEST(LoginStep, StepsWithoutTheUserProceed)
+ {
+     EXPECT_FALSE(needsSignIn(authorizationStateWaitTdlibParameters::ID, false));
+     EXPECT_FALSE(needsSignIn(authorizationStateReady::ID, false));
+-    EXPECT_FALSE(needsSignIn(authorizationStateClosed::ID, false));
+ }
+diff --git a/transceiver.cpp b/transceiver.cpp
+index 73aeb69..0c0eaa6 100644
+--- a/transceiver.cpp
++++ b/transceiver.cpp
+@@ -1,6 +1,7 @@
+ #include "transceiver.h"
+ #include "config.h"
+ #include "purple-info.h"
++#include "last-update.h"
+ #include <algorithm>
+ #include <assert.h>
+ 
+@@ -135,14 +136,7 @@ void TdTransceiver::pollThreadLoop()
+         td::Client::Response response = m_impl->m_client->receive(1);
+ 
+         if (response.object) {
+-            if (response.object->get_id() == td::td_api::updateAuthorizationState::ID) {
+-                auto &authState = static_cast<const td::td_api::updateAuthorizationState &>(*response.object);
+-                if (authState.authorization_state_ && (authState.authorization_state_->get_id() ==
+-                    td::td_api::authorizationStateClosed::ID))
+-                {
+-                    break;
+-                }
+-            }
++            const bool last = isLastUpdate(*response.object);
+             // Passing shared pointer through glib event queue using pointer to pointer seems funky,
+             // but it works
+             void *implRef;
+@@ -151,6 +145,8 @@ void TdTransceiver::pollThreadLoop()
+                 implRef = queueResponse(std::move(response));
+             }
+             g_idle_add(TdTransceiverImpl::rxCallback, implRef);
++            if (last)
++                break;
+         }
+     }
+ }
+-- 
+2.56.1
+
