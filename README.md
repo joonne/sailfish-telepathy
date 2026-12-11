@@ -52,6 +52,14 @@ Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and to
 
 5. **telepathy-signal**: see [its README](https://github.com/joonne/telepathy-signal#build).
 
+6. **Meta-packages** (`sailfish-telepathy-messages`, `-telegram`, `-signal`), pinned
+   to the exact builds above; after changing a component's version or release,
+   update the pins with `meta/pins.sh --write`:
+
+   ```sh
+   (cd meta && ./pins.sh --check && sfdk -c target=SailfishOS-5.2.0.22-aarch64 -c specfile=rpm/sailfish-telepathy.spec build)
+   ```
+
 ## Install on the phone
 
 Copy the RPMs over, then:
@@ -101,6 +109,7 @@ Each component carries its own licence, in its directory's `LICENSE`:
 |---|---|
 | `account-plugin/` (Telegram and Signal accounts in Settings) | GPL-2.0-or-later |
 | `login-helper/` (`telegram-tdlib-login`) | GPL-2.0-or-later |
+| `meta/` (meta-packages) | GPL-2.0-or-later |
 | `share-plugin/` (Share → Signal) | LGPL-2.1-or-later |
 | `signal-register/` | AGPL-3.0-or-later |
 

@@ -10,15 +10,17 @@
 
 | Group | Packages |
 |---|---|
-| Replace Jolla's (open source, tied to one OS release) | Messages: `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5`. Sign-in recovery (P10): `telepathy-accounts-signon`, `sailfish-components-accounts-qt5` and `sailfish-components-accounts-qt5-tools` |
+| Replace Jolla's (open source, tied to one OS release) | Messages: `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `libcommhistory-qt5-tools`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5`. Sign-in recovery (P10): `telepathy-accounts-signon`, `sailfish-components-accounts-qt5` and `sailfish-components-accounts-qt5-tools` |
 | Telegram | `libpurple`, `tdlib-purple` (tdlib linked in), `telepathy-haze`, `telegram-tdlib-login`, `sailfish-account-telegram` |
 | Signal | `signal-register`, `telepathy-signal`, `sailfish-account-signal`, `sailfish-share-signal` |
 
-Not shipped: `-devel`, `-tests`, `-tools` (except `sailfish-components-accounts-qt5-tools`: Jolla's is installed and pins the library to its own version), debuginfo, and the SDK toolchain (llvm, rust, rust-cross, cross-aarch64-glibc).
+Not shipped: `-devel`, `-tests`, `-tools` (except `libcommhistory-qt5-tools` and `sailfish-components-accounts-qt5-tools`: Jolla's are installed, required by jolla-messages and voicecall-ui-jolla in the first case, and pin the library to their own version), debuginfo, and the SDK toolchain (llvm, rust, rust-cross, cross-aarch64-glibc).
 
 **Meta-packages:** `sailfish-telepathy-messages` (the replaced packages), `-telegram` and `-signal`, so that users can take one network.
-- They pin our packages exactly (`Requires: pkg = version-release`).
-- Our rebuilt Jolla packages also `Provide: sailfish-telepathy-rebuilt`, which the meta-packages require. After an OS upgrade puts Jolla's versions back, the package manager then reports a conflict instead of things running unpatched without a word. How the Sailfish updater reacts to that **[A]** needs checking on the phone.
+- They pin our packages exactly (`Requires: pkg = version-release`), written into `meta/rpm/sailfish-telepathy.spec` by `meta/pins.sh` from the component specs listed in `meta/pins.txt`; `pins.sh --check` fails on stale pins.
+- They make an install a consistent set: pkcon refuses a mismatched mix.
+- **An OS upgrade** (`zypper dup`) puts Jolla's versions of the rebuilt packages back and removes the meta-packages, without asking; our add-ons, accounts, the Signal store and the history stay **[V]** dry run on the phone, 2026-12-11. Nothing to build for it: installing the release for the new OS version brings everything back; the release notes say so, and that the add-ons run against the new OS until then.
+- No shared `sailfish-telepathy-rebuilt` capability (decided 2026-12-11): nothing can make an OS upgrade stop for it, and the meta-packages' removal already marks the set as gone.
 
 ## Where to publish
 
@@ -83,7 +85,7 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
    4. the account plugins;
    5. the share plugin;
    6. telepathy-signal;
-   7. then the meta-packages.
+   7. then the meta-packages, after `meta/pins.sh --check`.
 4. Write the manifest, `SHA256SUMS` and the sources. The manifest generator is a pure function with unit tests.
 5. Print the tag commands; the user tags, pushes and publishes.
 
@@ -96,7 +98,7 @@ Milestone A ([status.md](status.md)), the acceptance check, comes first.
 1. **R1, licence files** — done 2026-12-10. A `LICENSE` per component, matching the spec tags (now SPDX); `THIRD-PARTY-LICENSES` for the Rust crates in the telepathy-signal and signal-register RPMs, checked against `cargo tree` (382 and 362 crates, none missing). The one crate without a declared licence, `sqlcipher-crypto-provider`, got it in our rusqlite fork (323b1bd).
 2. **R2, the Telegram key** — decided 2026-12-11, nothing to build: the release ships the user's existing key, the app renamed "Sailfish Telepathy" on my.telegram.org (the user); a key at run time already exists through the account's `api-id` and `api-hash` parameters.
 3. **R3, Telegram terms:** the account type in Settings stays "Telegram" (§2.3 restricts only the app's title; decided 2026-12-11), the API disclosure, and P5's auto-delete device check run alongside, not blocking. Also how the app presents itself to Telegram — **R3a done 2026-12-11**, tdlib-purple release 19 (patch 0014): sessions report the device (hw-release `NAME`, else DMI product name, else device-tree model), the system (os-release `NAME` and `VERSION_ID`) and the plugin version, keeping the old values when nothing can be read; checked on the device, Telegram's active-sessions list shows "Sailfish Telepathy 0.8.1", the phone's model and Sailfish OS 5.2.0.22, updated on the next connection without signing in again. **R3b done 2026-12-11**, sailfish-account-telegram release 7: the sign-in page says the app brings Telegram chats to Messages through the Telegram API and is not an official Telegram app (§2.2's in-app intro; checked on the device), and so do the provider description and the README.
-4. **R4, meta-packages** with exact pins and the `sailfish-telepathy-rebuilt` capability. Phone check: install, then simulate a revert and see the conflict.
+4. **R4, meta-packages** with exact pins. **R4a done 2026-12-11:** `meta/` builds `sailfish-telepathy-messages`, `-telegram` and `-signal` (0.1.0-1, noarch, no files); 16 pins written by `meta/pins.sh` (7 tests, run by `run-host-tests.sh` with `--check`), matching the packages installed on the phone. **R4b done 2026-12-11:** installed on the phone with nothing to fetch; a `zypper dup --dry-run` reverts the rebuilt packages and removes the meta-packages, as above. It also showed that Jolla's `libcommhistory-qt5-tools` (required by jolla-messages and voicecall-ui-jolla) pins the library exactly, so ours is shipped and pinned too (meta release 2, 17 pins).
 5. **R5, install scripts** that restart Haze and telepathy-signal safely, and commhistoryd and Messages if possible (else a notice). Phone check on a fresh install.
 6. **R6, revert script** `uninstall.sh`. Phone check: back to stock, Messages works.
 7. **R7, release script** `packaging/release.sh`: clean build, manifest, checksums, sources; dry run only.

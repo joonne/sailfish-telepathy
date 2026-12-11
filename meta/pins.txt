@@ -1,0 +1,15 @@
+# group  spec (from the sailfish-telepathy root)  packages built from it
+messages packaging/libcommhistory-qt5/rpm/libcommhistory-qt5.spec libcommhistory-qt5 libcommhistory-qt5-declarative libcommhistory-qt5-tools
+messages packaging/commhistory-daemon/rpm/commhistory-daemon.spec commhistory-daemon
+messages packaging/nemo-qml-plugin-messages-internal-qt5/rpm/nemo-qml-plugin-messages-internal-qt5.spec nemo-qml-plugin-messages-internal-qt5
+messages packaging/telepathy-accounts-signon/rpm/telepathy-accounts-signon.spec telepathy-accounts-signon
+messages packaging/sailfish-components-accounts-qt5/rpm/sailfish-components-accounts-qt5.spec sailfish-components-accounts-qt5 sailfish-components-accounts-qt5-tools
+telegram packaging/libpurple/rpm/libpurple.spec libpurple
+telegram packaging/tdlib-purple/rpm/tdlib-purple.spec tdlib-purple
+telegram packaging/telepathy-haze/rpm/telepathy-haze.spec telepathy-haze
+telegram login-helper/rpm/telegram-tdlib-login.spec telegram-tdlib-login
+telegram account-plugin/rpm/sailfish-account-telegram.spec sailfish-account-telegram
+signal ../telepathy-signal/rpm/telepathy-signal.spec telepathy-signal
+signal signal-register/rpm/signal-register.spec signal-register
+signal account-plugin/rpm/sailfish-account-signal.spec sailfish-account-signal
+signal share-plugin/rpm/sailfish-share-signal.spec sailfish-share-signal
