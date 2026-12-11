@@ -1,7 +1,7 @@
 Name:       libpurple
 Summary:    libpurple library for IM clients like Pidgin and Finch
 Version:    2.14.14
-Release:    1
+Release:    2
 License:    GPLv2+ and GPLv2 and MIT
 URL:        https://pidgin.im/
 Source0:    https://downloads.sourceforge.net/project/pidgin/Pidgin/%{version}/pidgin-%{version}.tar.bz2
@@ -55,7 +55,12 @@ libpurple-based clients such as telepathy-haze.
 find %{buildroot} -name '*.la' -delete
 rm -rf %{buildroot}%{_datadir}/locale
 
-%post -p /sbin/ldconfig
+%post
+/sbin/ldconfig
+# Haze loads its plugins and libpurple when it starts: stop it so Mission
+# Control starts the new code and reconnects. Busybox pkill -x sees only the
+# first 15 characters of the name.
+pkill -f "^/usr/libexec/telepathy-haze$" || :
 
 %postun -p /sbin/ldconfig
 

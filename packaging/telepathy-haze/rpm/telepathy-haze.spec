@@ -3,7 +3,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.1
-Release:    13
+Release:    14
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
 # Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
@@ -56,6 +56,17 @@ make -C tests check
 
 %install
 %make_install
+
+%post
+if [ "$1" -eq 1 ]; then
+    # Mission Control reads the managers only when it starts, and skips
+    # accounts of a manager it does not know. D-Bus starts it again.
+    pkill -f "^/usr/libexec/mission-control-5" || :
+else
+    # A running Haze keeps the old code; Mission Control starts the new one
+    # and reconnects at once.
+    pkill -f "^/usr/libexec/telepathy-haze$" || :
+fi
 
 %files
 %license COPYING

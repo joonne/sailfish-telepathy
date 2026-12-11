@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    19
+Release:    20
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -65,6 +65,12 @@ make run-unit-tests
 cd build
 %make_install
 %find_lang %{name}
+
+%post
+# Haze loads its plugins and libpurple when it starts: stop it so Mission
+# Control starts the new code and reconnects. Busybox pkill -x sees only the
+# first 15 characters of the name.
+pkill -f "^/usr/libexec/telepathy-haze$" || :
 
 %files -f build/%{name}.lang
 %license LICENSE
