@@ -38,7 +38,7 @@ command -v shellcheck > /dev/null || { echo "error: needs shellcheck: uv tool in
 echo "== release manifest"
 command -v ruff > /dev/null || { echo "error: needs ruff: uv tool install ruff" >&2; exit 1; }
 (cd "$here" && ruff check packaging && ruff format --check packaging)
-(cd "$here/packaging" && python3 -m unittest --quiet tests/test_manifest.py)
+(cd "$here/packaging" && python3 -m unittest --quiet tests/test_manifest.py tests/test_release_facts.py)
 
 echo "== release preflight"
 "$here/packaging/tests/test-preflight.sh"

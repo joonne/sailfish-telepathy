@@ -6,3 +6,4 @@
 /packaging/*/upstream/
 /packaging/*/defines.local
 __pycache__/
+/release/

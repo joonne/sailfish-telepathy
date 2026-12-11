@@ -1,0 +1,104 @@
+#!/bin/sh
+
+# Builds a release from what is committed and pushed: after preflight.sh,
+# fresh worktrees of sailfish-telepathy and telepathy-signal at HEAD are built
+# in the documented order, and the shipped RPMs (the pinned packages and the
+# meta-packages) are copied into release/<version>/ with manifest.json and
+# SHA256SUMS. The build's output goes to release/<version>/build.log. Nothing
+# is tagged or published: the tag commands are printed at the end.
+#
+# Usage: packaging/release.sh <version>
+
+set -eu
+
+[ "$#" -eq 1 ] || { printf 'usage: %s <version>\n' "$0" >&2; exit 2; }
+version=$1
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+signal_repo=$(cd "${SIGNAL_REPO:-$root/../telepathy-signal}" && pwd)
+os_release=5.2.0.22
+arch=aarch64
+plain=SailfishOS-$os_release-$arch
+rust=$plain-rust
+# Built from tarballs and patches with build.sh; tdlib is linked into
+# tdlib-purple, not shipped.
+built="libpurple tdlib tdlib-purple telepathy-haze libcommhistory-qt5 commhistory-daemon"
+built="$built nemo-qml-plugin-messages-internal-qt5 telepathy-accounts-signon sailfish-components-accounts-qt5"
+
+"$here/preflight.sh"
+
+out=$root/release/$version
+[ ! -e "$out" ] || { printf 'error: %s exists\n' "$out" >&2; exit 1; }
+src=$out/src
+st=$src/sailfish-telepathy
+ts=$src/telepathy-signal
+log=$out/build.log
+mkdir -p "$src"
+
+cleanup() {
+    git -C "$root" worktree remove --force "$st" 2> /dev/null || :
+    git -C "$signal_repo" worktree remove --force "$ts" 2> /dev/null || :
+    rmdir "$src" 2> /dev/null || :
+}
+trap cleanup EXIT
+
+git -C "$root" worktree add --quiet --detach "$st" HEAD
+git -C "$signal_repo" worktree add --quiet --detach "$ts" HEAD
+
+# The untracked inputs: the Telegram key (kept private, removed with the
+# worktree) and the pinned tarballs, which fetch-sources.sh verifies.
+(umask 077 && cp "$root/packaging/tdlib-purple/defines.local" "$st/packaging/tdlib-purple/")
+(cd "$root/packaging" && find . -path './*/rpm/*' \( -name '*.tar.*' -o -name '*.rpm' \) \
+    -exec cp --parents {} "$st/packaging/" \;)
+"$st/packaging/fetch-sources.sh" > /dev/null
+
+# step <description> <command...>: runs a build step into the log, showing
+# the log's end if it fails.
+step() {
+    printf '== %s\n' "$1"
+    shift
+    printf '\n== %s\n' "$*" >> "$log"
+    "$@" >> "$log" 2>&1 || {
+        printf 'error: failed; the end of %s:\n' "$log" >&2
+        tail -n 30 "$log" >&2
+        exit 1
+    }
+}
+
+for package in $built; do
+    step "$package" "$st/packaging/build.sh" "$package"
+done
+cd "$st/login-helper"
+step telegram-tdlib-login sfdk -c target="$plain" -c no-vcs-apply \
+    -c output-dir="$st/packaging/RPMS" -c search-output-dir build
+cd "$st/signal-register"
+step "signal-register crates" ./vendor.sh
+step signal-register sfdk -c target="$rust" -c no-snapshot build
+cd "$st/account-plugin"
+step sailfish-account-telegram sfdk -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-telegram.spec build
+step sailfish-account-signal sfdk -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-signal.spec build
+cd "$st/share-plugin"
+step sailfish-share-signal sfdk -c target="$rust" -c no-snapshot build
+cd "$ts"
+step "telepathy-signal crates" backend/vendor.sh
+step telepathy-signal sfdk -c target="$rust" -c no-snapshot build
+cd "$st/meta"
+step "meta-package pins" ./pins.sh --check
+step meta-packages sfdk -c target="$plain" -c specfile=rpm/sailfish-telepathy.spec build
+cd "$root"
+
+echo "== manifest"
+python3 "$here/release_facts.py" "$st" "$ts" "$version" "$os_release" "$arch" "$out" \
+    "$(printf '%s' "$built" | tr ' ' ',')" -- \
+    "$st/packaging/RPMS" "$st/signal-register/RPMS" "$st/account-plugin/RPMS" \
+    "$st/share-plugin/RPMS" "$st/meta/RPMS" "$ts/RPMS"
+python3 "$here/manifest.py" "$out/facts.json" "$out"
+rm "$out/facts.json"
+(cd "$out" && sha256sum -c --quiet SHA256SUMS)
+
+printf '\nBuilt %s in %s. To publish, tag what it was built from:\n' "$version" "$out"
+printf '  git -C %s tag -a v%s %s -m "Sailfish Telepathy %s"\n' \
+    "$root" "$version" "$(git -C "$root" rev-parse HEAD)" "$version"
+printf '  git -C %s tag -a v%s %s -m "Sailfish Telepathy %s"\n' \
+    "$signal_repo" "$version" "$(git -C "$signal_repo" rev-parse HEAD)" "$version"
+printf '  git -C %s push origin v%s && git -C %s push origin v%s\n' "$root" "$version" "$signal_repo" "$version"
