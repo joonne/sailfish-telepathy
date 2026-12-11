@@ -34,10 +34,13 @@ Not shipped: `-devel`, `-tests`, `-tools` (except `sailfish-components-accounts-
 
 ### Telegram API key
 
-- tdlib-purple compiles in the API ID and hash from the git-ignored `packaging/tdlib-purple/defines.local`; today that is the user's personal key.
-- **Never publish it.** Anyone can extract it from the RPM. Abuse gets it revoked, which breaks every installed copy including the user's own, and Telegram's violation notices go to the account that owns the key (Telegram API terms §4.1).
-- Telegram requires each published app to have its own key ("You must obtain your own api_id for your application", terms §2.1). Maemo Leste appears to ship tdlib-purple's public sample ID, which Telegram throttles **[A]**.
-- **Plan:** a separate project key on a dedicated Telegram account, and a tdlib-purple patch that reads the key at run time (falling back to the compiled one), so it can be replaced without a rebuild.
+- tdlib-purple compiles in the API ID and hash from the git-ignored `packaging/tdlib-purple/defines.local`: the key of the user's app on my.telegram.org, renamed for the release to **Sailfish Telepathy** (short name `sailfishtelepathy`; no "Telegram" in the title, so §2.3's "Unofficial" rule does not apply).
+- Telegram requires each published app to have its own key ("You must obtain your own api_id for your application", terms §2.1), not the sample one from Telegram's code, which gives users `API_ID_PUBLISHED_FLOOD`. Each phone number can hold only one api_id; nothing requires a separate account for it. Maemo Leste appears to ship tdlib-purple's sample ID **[A]**.
+- **The key is no secret and gives no access to any account:** it names the app, and anyone can read it from the RPM. Signing in still takes the account's number, code and 2FA password.
+- **What publishing it ties to the user's account:** Telegram sends notices about the app's breaches of the terms to the account that registered it, and cuts the app's API access if they are not fixed within 10 days (§4.1–4.2); that would also stop the user's own phone until a new key ships.
+- **How others do it** (checked 2026-12-10): the Sailfish Telegram clients compile their project key in. Fernschreiber reads it from a git-ignored `src/tdlibsecrets.h`, and its GitHub release builds from Actions secrets; Yottagram from qmake `DEFINES`. Whisperfish has no app key (Signal has none).
+- **A key at run time already exists:** tdlib-purple's account options `api-id` and `api-hash` override the compiled key, and Haze offers them as the Telegram account's Telepathy parameters `api-id` and `api-hash` (checked on the phone). A user can switch keys without a rebuild by setting those; no patch is needed.
+- **Decided 2026-12-11:** ship the user's existing key, the app renamed as above; no separate account.
 - **Other terms** for a public build:
   - The name must start with "Unofficial" if it contains "Telegram" (§2.3).
   - Users must be told the app uses the Telegram API (§2.2).
@@ -71,7 +74,7 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
 
 `packaging/release.sh <version>` on a clean checkout:
 
-1. Refuse if any repo has uncommitted changes, or if the Telegram key is the personal one (the release key comes from its own file).
+1. Refuse if any repo has uncommitted changes, or if `packaging/tdlib-purple/defines.local` is missing or holds tdlib-purple's sample key.
 2. Check that the `SailfishOS-5.2.0.22-aarch64-rust` target exists. The toolchain is a prerequisite, not rebuilt.
 3. Build in order:
    1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5, telepathy-accounts-signon, sailfish-components-accounts-qt5;
@@ -91,8 +94,8 @@ Each one is tested, on the phone where it says so, and approved before the next.
 Milestone A ([status.md](status.md)), the acceptance check, comes first.
 
 1. **R1, licence files** — done 2026-12-10. A `LICENSE` per component, matching the spec tags (now SPDX); `THIRD-PARTY-LICENSES` for the Rust crates in the telepathy-signal and signal-register RPMs, checked against `cargo tree` (382 and 362 crates, none missing). The one crate without a declared licence, `sqlcipher-crypto-provider`, got it in our rusqlite fork (323b1bd).
-2. **R2, Telegram key at run time:** a tdlib-purple patch with a compiled fallback; the release build refuses the personal key.
-3. **R3, Telegram terms:** "Unofficial" naming in the account provider, the API disclosure, and a decision on P5.
+2. **R2, the Telegram key** — decided 2026-12-11, nothing to build: the release ships the user's existing key, the app renamed "Sailfish Telepathy" on my.telegram.org (the user); a key at run time already exists through the account's `api-id` and `api-hash` parameters.
+3. **R3, Telegram terms:** the account type in Settings stays "Telegram" (§2.3 restricts only the app's title; decided 2026-12-11), the API disclosure, and P5's auto-delete device check run alongside, not blocking. Also how the app presents itself to Telegram: tdlib-purple hard-codes device "Desktop", system "Unknown" and version "1.0" (`sendTdlibParameters`), so users' active-sessions lists show the phone as an unknown desktop; it should report the device, Sailfish OS and its real version (tdlib-purple fork).
 4. **R4, meta-packages** with exact pins and the `sailfish-telepathy-rebuilt` capability. Phone check: install, then simulate a revert and see the conflict.
 5. **R5, install scripts** that restart Haze and telepathy-signal safely, and commhistoryd and Messages if possible (else a notice). Phone check on a fresh install.
 6. **R6, revert script** `uninstall.sh`. Phone check: back to stock, Messages works.
@@ -104,7 +107,7 @@ Milestone A ([status.md](status.md)), the acceptance check, comes first.
 
 ## Open questions
 
-1. A dedicated Telegram account and project key: yes? R2 can come first either way.
+1. ~~A dedicated Telegram account and project key~~ — decided 2026-12-11: the user's existing key, the app renamed "Sailfish Telepathy".
 2. P5 and the "Unofficial" naming before the first public release?
 3. Telegram and Signal together, or one first?
 4. A GPG key to sign `SHA256SUMS` and, later, the repository: who holds it, and where?
