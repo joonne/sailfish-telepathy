@@ -26,4 +26,5 @@ fi
 
 echo "== meta-package pins"
 "$here/meta/tests/test-pins.sh"
+"$here/meta/tests/test-uninstall.sh"
 "$here/meta/pins.sh" --check

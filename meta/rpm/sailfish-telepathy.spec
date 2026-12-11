@@ -5,11 +5,12 @@
 
 Name:       sailfish-telepathy
 Version:    0.1.0
-Release:    5
+Release:    6
 Summary:    Telegram and Signal in the Sailfish OS Messages app
 License:    GPL-2.0-or-later
 URL:        https://github.com/joonne/sailfish-telepathy
 BuildArch:  noarch
+Source0:    %{name}-%{version}.tar.gz
 
 %description
 Telegram and Signal in the stock Sailfish OS Messages app, through Telepathy.
@@ -30,6 +31,8 @@ Requires:   sailfish-components-accounts-qt5-tools = 0.4.9-1.4.2
 %description messages
 Rebuilt Sailfish OS packages that let the Messages app show and send chats of
 Telepathy accounts other than SMS, and let Settings ask to sign in again.
+devel-su sailfish-telepathy-uninstall puts Jolla's packages back and removes
+Sailfish Telepathy, keeping accounts and messages.
 
 %package telegram
 Summary:    Telegram in the Messages app
@@ -61,12 +64,19 @@ Signal in the Messages app; not an official Signal app. Add the account in
 Settings, Accounts.
 
 %prep
+%setup -q -n %{name}-%{version}
 
 %build
 
+%check
+sh tests/test-uninstall.sh
+
 %install
+install -D -m 755 sailfish-telepathy-uninstall %{buildroot}%{_bindir}/sailfish-telepathy-uninstall
 
 %files messages
+%license LICENSE
+%{_bindir}/sailfish-telepathy-uninstall
 
 %files telegram
 
