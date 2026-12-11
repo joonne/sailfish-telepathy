@@ -4,7 +4,7 @@ Name:       telepathy-accounts-signon
 Summary:    Telepathy providers for libaccounts/libsignon
 Version:    0.1.30
 # Above Jolla's 0.1.30-1.8.4.jolla so it replaces the installed build.
-Release:    1.8.4.3
+Release:    1.8.4.4
 License:    GPLv2+ and LGPLv2+
 URL:        https://github.com/sailfishos/telepathy-accounts-signon
 # Sailfish OS upstream, tag 0.1.30.
@@ -39,6 +39,13 @@ Requires:   mapplauncherd
 %qmake5_install
 mkdir -p %{buildroot}%{_datadir}/mapplauncherd/privileges.d
 install -m 644 -p rpm/%{name}.privileges %{buildroot}%{_datadir}/mapplauncherd/privileges.d/
+
+
+%post
+# Mission Control loads the account plugin when it starts: restart it, as
+# Jolla's packages restart services with systemctl-user. Without a user
+# session (an image build) there is nothing to restart.
+systemctl-user try-restart mission-control-5.service || :
 
 %files
 %license COPYING COPYING.LGPL

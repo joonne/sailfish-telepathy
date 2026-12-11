@@ -68,23 +68,27 @@ Copy the RPMs over, then:
 devel-su pkcon -y -p install-local ~/<rpm> ...
 ```
 
-Then restart what the table below lists, and add the account in Settings → Accounts → Telegram or Signal.
+Then add the account in Settings → Accounts → Telegram or Signal.
 
 ## Restarts after installing or upgrading
 
-TL;DR: for a first install of everything, or several components at once, reboot. For a single upgrade, restart only what the table lists; telepathy-signal needs nothing.
+The packages restart what runs their old code, so nothing needs restarting by
+hand; only Settings, if it is open while the accounts components change,
+needs closing and opening again.
 
-Running processes keep the old code until they restart. Run the commands as the normal user, not with `devel-su`.
+| Package | Restarted by the package |
+| --- | --- |
+| telepathy-signal, telepathy-haze | first install: Mission Control; upgrade: the connection manager |
+| tdlib-purple, libpurple | Haze |
+| libcommhistory-qt5 | commhistoryd and Messages |
+| commhistory-daemon | commhistoryd |
+| libcommhistory-qt5-declarative, nemo-qml-plugin-messages-internal-qt5 | Messages |
+| telepathy-accounts-signon | Mission Control |
+| sailfish-components-accounts-qt5 | – (close and open Settings) |
+| sailfish-account-telegram, sailfish-account-signal, telegram-tdlib-login, signal-register, sailfish-share-signal | – (the helpers are started over D-Bus and exit when idle) |
 
-| Package | Restart after install or upgrade | Done by the package |
-| --- | --- | --- |
-| telepathy-signal | first install: Mission Control; upgrade: telepathy-signal | yes (release 51 and later) |
-| telepathy-haze | first install: Mission Control; upgrade: Haze | no |
-| tdlib-purple, libpurple | Haze | no |
-| libcommhistory-qt5 (and `-declarative`) | commhistoryd and Messages | no |
-| commhistory-daemon | commhistoryd | no |
-| nemo-qml-plugin-messages-internal-qt5 | Messages | no |
-| sailfish-account-telegram, sailfish-account-signal, telegram-tdlib-login, signal-register, sailfish-share-signal | nothing; the helpers are started over D-Bus and exit when idle | – |
+While the meta-packages are installed, upgrade components together with
+meta-packages pinned to them: pkcon refuses an upgrade that breaks a pin.
 
 `tdlib`, `rust`, `llvm`, `rust-cross` and `cross-aarch64-glibc` are build-only and not installed on the phone.
 

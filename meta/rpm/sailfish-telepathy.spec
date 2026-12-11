@@ -5,7 +5,7 @@
 
 Name:       sailfish-telepathy
 Version:    0.1.0
-Release:    3
+Release:    5
 Summary:    Telegram and Signal in the Sailfish OS Messages app
 License:    GPL-2.0-or-later
 URL:        https://github.com/joonne/sailfish-telepathy
@@ -17,12 +17,12 @@ Telegram and Signal in the stock Sailfish OS Messages app, through Telepathy.
 %package messages
 Summary:    Messages app support for Telegram and Signal accounts
 # pins messages
-Requires:   libcommhistory-qt5 = 1.13.1-1.22.2.1
-Requires:   libcommhistory-qt5-declarative = 1.13.1-1.22.2.1
-Requires:   libcommhistory-qt5-tools = 1.13.1-1.22.2.1
-Requires:   commhistory-daemon = 0.9.6-1.17.4.5
-Requires:   nemo-qml-plugin-messages-internal-qt5 = 0.1.32-1.8.1.1
-Requires:   telepathy-accounts-signon = 0.1.30-1.8.4.3
+Requires:   libcommhistory-qt5 = 1.13.1-1.22.2.2
+Requires:   libcommhistory-qt5-declarative = 1.13.1-1.22.2.2
+Requires:   libcommhistory-qt5-tools = 1.13.1-1.22.2.2
+Requires:   commhistory-daemon = 0.9.6-1.17.4.6
+Requires:   nemo-qml-plugin-messages-internal-qt5 = 0.1.32-1.8.1.2
+Requires:   telepathy-accounts-signon = 0.1.30-1.8.4.4
 Requires:   sailfish-components-accounts-qt5 = 0.4.9-1.4.2
 Requires:   sailfish-components-accounts-qt5-tools = 0.4.9-1.4.2
 # end pins

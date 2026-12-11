@@ -4,7 +4,7 @@ Name:       nemo-qml-plugin-messages-internal-qt5
 Summary:    QML plugin for internal messages functionality
 Version:    0.1.32
 # Above Jolla's 0.1.32-1.8.1.jolla so it replaces the installed build.
-Release:    1.8.1.1
+Release:    1.8.1.2
 License:    BSD
 URL:        https://github.com/sailfishos/nemo-qml-plugin-messages
 # Sailfish OS upstream, tag 0.1.32.
@@ -41,6 +41,12 @@ Requires:   %{name} = %{version}-%{release}
 
 %install
 %qmake_install
+
+%post
+# Running processes keep the old code: restart the user session's services
+# that load it, as Jolla's packages do with systemctl-user. Without a user
+# session (an image build) there is nothing to restart.
+systemctl-user try-restart jolla-messages.service || :
 
 %files
 %license LICENSE.BSD

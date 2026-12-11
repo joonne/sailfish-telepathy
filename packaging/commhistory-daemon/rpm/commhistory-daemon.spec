@@ -4,7 +4,7 @@ Name:       commhistory-daemon
 Summary:    Communications event history database daemon
 Version:    0.9.6
 # Above Jolla's 0.9.6-1.17.4.jolla so it replaces the installed build.
-Release:    1.17.4.5
+Release:    1.17.4.6
 License:    LGPLv2
 URL:        https://github.com/sailfishos/commhistory-daemon
 # Sailfish OS upstream, tag 0.9.6.
@@ -80,6 +80,12 @@ ln -s ../commhistoryd.service %{buildroot}%{_userunitdir}/user-session.target.wa
 
 mkdir -p %{buildroot}%{_datadir}/mapplauncherd/privileges.d
 install -m 644 -p rpm/%{name}.privileges %{buildroot}%{_datadir}/mapplauncherd/privileges.d
+
+%post
+# Running processes keep the old code: restart the user session's services
+# that load it, as Jolla's packages do with systemctl-user. Without a user
+# session (an image build) there is nothing to restart.
+systemctl-user try-restart commhistoryd.service || :
 
 %files
 %license LICENSE

@@ -4,7 +4,7 @@ Name:       libcommhistory-qt5
 Summary:    Communications event history database API
 Version:    1.13.1
 # Above Jolla's 1.13.1-1.22.2.jolla so it replaces the installed build.
-Release:    1.22.2.1
+Release:    1.22.2.2
 License:    LGPLv2
 URL:        https://github.com/sailfishos/libcommhistory
 # Sailfish OS upstream, tag 1.13.1.
@@ -69,7 +69,12 @@ LD_LIBRARY_PATH=src ./tests/ut_grouprecipients/ut_grouprecipients
 mkdir -p %{buildroot}%{_datadir}/mapplauncherd/privileges.d
 install -m 644 -p rpm/%{name}.privileges %{buildroot}%{_datadir}/mapplauncherd/privileges.d
 
-%post -p /sbin/ldconfig
+%post
+/sbin/ldconfig
+# Running processes keep the old code: restart the user session's services
+# that load it, as Jolla's packages do with systemctl-user. Without a user
+# session (an image build) there is nothing to restart.
+systemctl-user try-restart commhistoryd.service jolla-messages.service || :
 
 %postun -p /sbin/ldconfig
 
@@ -80,6 +85,12 @@ install -m 644 -p rpm/%{name}.privileges %{buildroot}%{_datadir}/mapplauncherd/p
 %files tools
 %{_bindir}/commhistory-tool
 %{_datadir}/mapplauncherd/privileges.d/*
+
+%post declarative
+# Running processes keep the old code: restart the user session's services
+# that load it, as Jolla's packages do with systemctl-user. Without a user
+# session (an image build) there is nothing to restart.
+systemctl-user try-restart jolla-messages.service || :
 
 %files declarative
 %{_libdir}/qt5/qml/org/nemomobile/commhistory
