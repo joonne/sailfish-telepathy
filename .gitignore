@@ -5,3 +5,4 @@
 /packaging/*/.sfdk/
 /packaging/*/upstream/
 /packaging/*/defines.local
+__pycache__/
