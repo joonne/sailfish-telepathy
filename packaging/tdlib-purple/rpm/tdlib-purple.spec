@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    18
+Release:    19
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -25,6 +25,7 @@ Patch9:     0010-Hand-deletions-for-everyone-to-the-UI.patch
 Patch10:    0011-Name-our-own-messages-as-the-UI-knows-them-in-edits-.patch
 Patch11:    0012-Fail-sign-in-when-the-UI-cannot-ask-the-user.patch
 Patch12:    0013-Fail-sign-in-when-the-session-ends-elsewhere.patch
+Patch13:    0014-Tell-Telegram-the-device-and-system-the-plugin-runs-on.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35

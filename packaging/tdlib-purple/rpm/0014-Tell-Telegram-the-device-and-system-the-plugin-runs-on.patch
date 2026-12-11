@@ -1,0 +1,252 @@
+From 37ab239fb63f1c075e129a5a02025d76425ce3d7 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 11 Dec 2026 08:11:03 +0200
+Subject: [PATCH] Tell Telegram the device and system the plugin runs on
+
+The plugin reported every session as device "Desktop", system
+"Unknown", version "1.0", so a user's list of active sessions could not
+tell its devices apart. It now reports the device (hw-release's NAME,
+else the DMI product name, else the device tree's model), the system
+from os-release (NAME and VERSION_ID) and the plugin's version, keeping
+the old values where nothing can be read.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt            |  1 +
+ client-info.cpp           | 44 +++++++++++++++++++++++++++++++++++++++
+ client-info.h             | 18 ++++++++++++++++
+ config.cpp.in             |  1 +
+ config.h                  |  1 +
+ td-client.cpp             | 24 ++++++++++++++++++---
+ test/CMakeLists.txt       |  2 ++
+ test/client-info-test.cpp | 44 +++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 132 insertions(+), 3 deletions(-)
+ create mode 100644 client-info.cpp
+ create mode 100644 client-info.h
+ create mode 100644 test/client-info-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 90ef88e..95d84a5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -73,6 +73,7 @@ add_library(telegram-tdlib SHARED
+     message-edit.cpp
+     login-step.cpp
+     last-update.cpp
++    client-info.cpp
+     message-reaction.cpp
+     outgoing-tokens.cpp
+     message-token-signal.cpp
+diff --git a/client-info.cpp b/client-info.cpp
+new file mode 100644
+index 0000000..e557ec2
+--- /dev/null
++++ b/client-info.cpp
+@@ -0,0 +1,44 @@
++#include "client-info.h"
++#include <sstream>
++
++// A value from an os-release(5) style file: KEY=value, maybe quoted.
++static std::string releaseValue(const std::string &release, const std::string &key)
++{
++    std::istringstream lines(release);
++    std::string line;
++    while (std::getline(lines, line)) {
++        if (line.compare(0, key.size() + 1, key + "=") != 0)
++            continue;
++        std::string value = line.substr(key.size() + 1);
++        if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front())
++            value = value.substr(1, value.size() - 2);
++        return value;
++    }
++    return "";
++}
++
++// Without the trailing newline or NUL that sysfs and device-tree files end in.
++static std::string trimmed(const std::string &text)
++{
++    const size_t end = text.find_last_not_of(std::string(" \t\n\r\0", 5));
++    return end == std::string::npos ? "" : text.substr(0, end + 1);
++}
++
++std::string systemVersion(const std::string &osRelease)
++{
++    const std::string name = releaseValue(osRelease, "NAME");
++    const std::string version = releaseValue(osRelease, "VERSION_ID");
++    if (name.empty())
++        return "Unknown";
++    return version.empty() ? name : name + " " + version;
++}
++
++std::string deviceModel(const std::string &hwRelease, const std::string &dmiProductName,
++                        const std::string &deviceTreeModel)
++{
++    for (const std::string &candidate: {releaseValue(hwRelease, "NAME"), trimmed(dmiProductName),
++                                        trimmed(deviceTreeModel)})
++        if (!candidate.empty())
++            return candidate;
++    return "Desktop";
++}
+diff --git a/client-info.h b/client-info.h
+new file mode 100644
+index 0000000..dab911b
+--- /dev/null
++++ b/client-info.h
+@@ -0,0 +1,18 @@
++#ifndef _CLIENT_INFO_H
++#define _CLIENT_INFO_H
++
++#include <string>
++
++// What the plugin tells Telegram about where it runs, shown in the user's
++// list of active sessions. Each takes the contents of the files it reads.
++
++// The operating system and its version, from os-release(5).
++std::string systemVersion(const std::string &osRelease);
++
++// The device: the NAME in hw-release (Sailfish OS and other Mer-based systems),
++// else the DMI product name (PCs), else the device tree's model (other ARM
++// boards).
++std::string deviceModel(const std::string &hwRelease, const std::string &dmiProductName,
++                        const std::string &deviceTreeModel);
++
++#endif
+diff --git a/config.cpp.in b/config.cpp.in
+index 7c186f0..33411d3 100644
+--- a/config.cpp.in
++++ b/config.cpp.in
+@@ -5,6 +5,7 @@ namespace config {
+ char pluginId[]      = "telegram-tdlib";
+ char pluginName[]    = "Telegram (tdlib)";
+ char versionString[] = PACKAGE_VERSION ", tdlib ${Td_VERSION}";
++char version[]       = PACKAGE_VERSION;
+ char pluginSummary[] = "Telegram using tdlib";
+ char pluginDesc[]    = "Telegram Protocol Plugin using tdlib";
+ char pluginAuthor[]  = "Arseniy Lartsev";
+diff --git a/config.h b/config.h
+index 07c4575..58fc4c2 100644
+--- a/config.h
++++ b/config.h
+@@ -7,6 +7,7 @@ namespace config {
+ extern char pluginId[];
+ extern char pluginName[];
+ extern char versionString[];
++extern char version[];
+ extern char pluginSummary[];
+ extern char pluginDesc[];
+ extern char pluginAuthor[];
+diff --git a/td-client.cpp b/td-client.cpp
+index abbaf64..29636d4 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -11,6 +11,7 @@
+ #include "message-edit.h"
+ #include "message-token.h"
+ #include "login-step.h"
++#include "client-info.h"
+ #include "receiving.h"
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -446,6 +447,18 @@ static void stuff(td::td_api::setTdlibParameters &parameters)
+     parameters.api_hash_ = s.c_str()+i+1;
+ }
+ 
++// A file's contents, or empty if it cannot be read.
++static std::string fileContents(const char *path)
++{
++    gchar *contents = nullptr;
++    gsize length = 0;
++    if (!g_file_get_contents(path, &contents, &length, nullptr))
++        return "";
++    std::string result(contents, length);
++    g_free(contents);
++    return result;
++}
++
+ void PurpleTdClient::sendTdlibParameters()
+ {
+     auto parameters = td::td_api::make_object<td::td_api::setTdlibParameters>();
+@@ -465,9 +478,14 @@ void PurpleTdClient::sendTdlibParameters()
+     if (*config::stuff)
+         stuff(*parameters);
+     parameters->system_language_code_ = "en";
+-    parameters->device_model_ = "Desktop";
+-    parameters->system_version_ = "Unknown";
+-    parameters->application_version_ = "1.0";
++    parameters->device_model_ = deviceModel(fileContents("/etc/hw-release"),
++                                            fileContents("/sys/class/dmi/id/product_name"),
++                                            fileContents("/proc/device-tree/model"));
++    std::string osRelease = fileContents("/etc/os-release");
++    if (osRelease.empty())
++        osRelease = fileContents("/usr/lib/os-release");
++    parameters->system_version_ = systemVersion(osRelease);
++    parameters->application_version_ = config::version;
+ 
+     m_transceiver.sendQuery(std::move(parameters),
+                             &PurpleTdClient::authResponse);
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 3e5cdb7..b43618e 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -85,6 +85,8 @@ add_executable(unit-tests EXCLUDE_FROM_ALL
+     ../outgoing-tokens.cpp
+     message-revision-test.cpp
+     ../message-revision.cpp
++    client-info-test.cpp
++    ../client-info.cpp
+ )
+ set_property(TARGET unit-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(unit-tests PRIVATE ${CMAKE_SOURCE_DIR})
+diff --git a/test/client-info-test.cpp b/test/client-info-test.cpp
+new file mode 100644
+index 0000000..f0798d7
+--- /dev/null
++++ b/test/client-info-test.cpp
+@@ -0,0 +1,44 @@
++#include "client-info.h"
++#include <gtest/gtest.h>
++
++TEST(ClientInfo, SystemVersionNamesTheSystemAndItsVersion)
++{
++    EXPECT_EQ("Sailfish OS 5.2.0.22",
++              systemVersion("NAME=\"Sailfish OS\"\n"
++                            "VERSION=\"5.2.0.22 (Finlayson)\"\n"
++                            "VERSION_ID=5.2.0.22\n"
++                            "PRETTY_NAME=\"Sailfish OS 5.2.0.22 (Finlayson)\"\n"));
++}
++
++TEST(ClientInfo, SystemVersionOfARollingSystemIsItsName)
++{
++    EXPECT_EQ("Arch Linux", systemVersion("NAME=\"Arch Linux\"\nPRETTY_NAME=\"Arch Linux\"\nID=arch\n"));
++}
++
++TEST(ClientInfo, SystemVersionWithoutOsReleaseIsUnknown)
++{
++    EXPECT_EQ("Unknown", systemVersion(""));
++}
++
++TEST(ClientInfo, DeviceModelOfASailfishPhoneIsItsName)
++{
++    EXPECT_EQ("Sony Xperia 10 III",
++              deviceModel("NAME=\"Sony Xperia 10 III\"\nID=xqbt52\nVERSION_ID=1.0.1.25\n", "",
++                          std::string("Sony Mobile Communications. PDX213(LAGOON v1)\0", 47)));
++}
++
++TEST(ClientInfo, DeviceModelOfAPcIsItsProductName)
++{
++    EXPECT_EQ("ThinkPad X1 Carbon Gen 9", deviceModel("", "ThinkPad X1 Carbon Gen 9\n", ""));
++}
++
++TEST(ClientInfo, DeviceModelOfAnArmBoardIsItsDeviceTreeModel)
++{
++    EXPECT_EQ("Raspberry Pi 4 Model B Rev 1.4",
++              deviceModel("", "", std::string("Raspberry Pi 4 Model B Rev 1.4\0", 31)));
++}
++
++TEST(ClientInfo, DeviceModelWithNothingToReadIsDesktop)
++{
++    EXPECT_EQ("Desktop", deviceModel("", "", ""));
++}
+-- 
+2.56.1
+
