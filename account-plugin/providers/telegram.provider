@@ -2,7 +2,7 @@
 <!DOCTYPE provider>
 <provider version="1.0" id="telegram">
     <name>Telegram</name>
-    <description>Telegram messaging in the Messages app</description>
+    <description>Telegram messaging in the Messages app, through the Telegram API; not an official Telegram app</description>
     <icon>/usr/share/pixmaps/pidgin/protocols/48/telegram.png</icon>
 
     <tags>

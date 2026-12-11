@@ -19,9 +19,21 @@ AccountCreationAgent {
 
         Column {
             width: parent.width
+            spacing: Theme.paddingMedium
 
             DialogHeader {
                 acceptText: qsTr("Sign in")
+            }
+
+            // Telegram's API terms (§2.2) ask apps to say they use its API.
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.secondaryHighlightColor
+                text: qsTr("Sailfish Telepathy brings your Telegram chats to Messages through the Telegram API. "
+                           + "It is not an official Telegram app.")
             }
 
             Label {

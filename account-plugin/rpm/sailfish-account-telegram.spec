@@ -1,7 +1,7 @@
 Name:       sailfish-account-telegram
 Summary:    Telegram account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    6
+Release:    7
 License:    GPL-2.0-or-later
 BuildArch:  noarch
 # For running the QML tests

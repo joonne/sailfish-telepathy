@@ -3,6 +3,10 @@
 Telegram and Signal in the stock Sailfish OS Messages app, through Telepathy.
 Tested on Sailfish OS 5.2, aarch64.
 
+An unofficial project, not made or endorsed by Telegram or Signal. Telegram
+support uses the Telegram API through [TDLib](https://github.com/tdlib/td) and
+[tdlib-purple](https://github.com/ars3niy/tdlib-purple).
+
 ## Repositories
 
 | What | Where |
