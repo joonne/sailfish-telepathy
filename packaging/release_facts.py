@@ -73,6 +73,17 @@ def sources(sources_txt):
     return named
 
 
+def source_files(sources_txt, built):
+    """(package, file name) of every packaging/sources.txt entry of each
+    package built, as fetch-sources.sh stores them in <package>/rpm/."""
+    entries = [line.split() for line in sources_txt.splitlines()]
+    entries = [words for words in entries if len(words) == 3 and not words[0].startswith("#")]
+    without = [package for package in built if not any(words[0] == package for words in entries)]
+    if without:
+        raise ValueError("no sources in sources.txt: " + ", ".join(without))
+    return [(package, url.rsplit("/", 1)[1]) for package in built for name, _, url in entries if name == package]
+
+
 def facts(version, os_release, arch, repos, sources, built, wanted, picked, sha256, licences):
     """The facts manifest.py takes: the repositories' commits, the upstream
     source of each package built, and each shipped RPM."""
@@ -147,13 +158,20 @@ def main(root, signal_repo, version, os_release, arch, out_dir, built, rpm_dirs)
         json.dump(result, f, indent=2)
 
 
+USAGE = """usage:
+  release_facts.py facts <root> <signal-repo> <version> <os-release> <arch> <out-dir> <built,packages> -- <rpm-dir>...
+  release_facts.py sources <sources.txt> <built,packages>"""
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 10 or sys.argv[8] != "--":
-        sys.exit(
-            "usage: release_facts.py <root> <signal-repo> <version> <os-release> <arch> <out-dir> "
-            "<built,packages> -- <rpm-dir>..."
-        )
+    args = sys.argv[1:]
     try:
-        main(*sys.argv[1:7], built=sys.argv[7].split(","), rpm_dirs=sys.argv[9:])
+        if len(args) >= 10 and args[0] == "facts" and args[8] == "--":
+            main(*args[1:7], built=args[7].split(","), rpm_dirs=args[9:])
+        elif len(args) == 3 and args[0] == "sources":
+            for package, file in source_files(_read(args[1]), args[2].split(",")):
+                print(package, file)
+        else:
+            sys.exit(USAGE)
     except ValueError as error:
         sys.exit(f"error: {error}")

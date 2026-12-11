@@ -112,6 +112,22 @@ class SourcesTest(unittest.TestCase):
         )
 
 
+class SourceFilesTest(unittest.TestCase):
+    def test_every_source_of_each_package_built(self):
+        self.assertEqual(
+            release_facts.source_files(SOURCES, ["libpurple", "sailfish-components-accounts-qt5"]),
+            [
+                ("libpurple", "pidgin-2.14.14.tar.bz2"),
+                ("sailfish-components-accounts-qt5", f"{'b' * 40}.tar.gz"),
+                ("sailfish-components-accounts-qt5", "extra.patch"),
+            ],
+        )
+
+    def test_a_package_built_without_sources_stops_the_release(self):
+        with self.assertRaisesRegex(ValueError, "tdlib"):
+            release_facts.source_files(SOURCES, ["libpurple", "tdlib"])
+
+
 class FactsTest(unittest.TestCase):
     def setUp(self):
         wanted = [

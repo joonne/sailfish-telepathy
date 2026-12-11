@@ -24,6 +24,7 @@ rust=$plain-rust
 # tdlib-purple, not shipped.
 built="libpurple tdlib tdlib-purple telepathy-haze libcommhistory-qt5 commhistory-daemon"
 built="$built nemo-qml-plugin-messages-internal-qt5 telepathy-accounts-signon sailfish-components-accounts-qt5"
+built_list=$(printf '%s' "$built" | tr ' ' ',')
 
 "$here/preflight.sh"
 
@@ -88,13 +89,49 @@ step meta-packages sfdk -c target="$plain" -c specfile=rpm/sailfish-telepathy.sp
 cd "$root"
 
 echo "== manifest"
-python3 "$here/release_facts.py" "$st" "$ts" "$version" "$os_release" "$arch" "$out" \
-    "$(printf '%s' "$built" | tr ' ' ',')" -- \
+python3 "$here/release_facts.py" facts "$st" "$ts" "$version" "$os_release" "$arch" "$out" \
+    "$built_list" -- \
     "$st/packaging/RPMS" "$st/signal-register/RPMS" "$st/account-plugin/RPMS" \
     "$st/share-plugin/RPMS" "$st/meta/RPMS" "$ts/RPMS"
 python3 "$here/manifest.py" "$out/facts.json" "$out"
 rm "$out/facts.json"
-(cd "$out" && sha256sum -c --quiet SHA256SUMS)
+
+# The source archive holds what the two repositories' tag archives (which
+# GitHub attaches to the release) do not: the upstream tarballs patched and
+# the vendored Rust crates, which the GPL and AGPL binaries need offered.
+echo "== sources"
+archive=sailfish-telepathy-$version-sources
+staging=$out/sources-staging
+python3 "$here/release_facts.py" sources "$st/packaging/sources.txt" "$built_list" > "$out/sources.list"
+while read -r package file; do
+    mkdir -p "$staging/$archive/upstream/$package"
+    cp "$st/packaging/$package/rpm/$file" "$staging/$archive/upstream/$package/"
+done < "$out/sources.list"
+rm "$out/sources.list"
+for pair in "signal-register:$st/signal-register" "telepathy-signal:$ts/backend"; do
+    component=${pair%%:*}
+    crates=${pair#*:}
+    mkdir -p "$staging/$archive/crates/$component"
+    cp -r "$crates/vendor" "$crates/vendor-config.toml" "$crates/Cargo.lock" "$staging/$archive/crates/$component/"
+done
+cat > "$staging/$archive/README" << README
+Sources of Sailfish Telepathy $version, besides the two repositories:
+
+  sailfish-telepathy $(git -C "$root" rev-parse HEAD)
+  telepathy-signal   $(git -C "$signal_repo" rev-parse HEAD)
+
+whose tag archives hold our code, the RPM specs and the patches.
+
+upstream/<package>/  the upstream tarballs (and extra sources) each patched
+                     package is built from, as packaging/sources.txt pins them
+crates/<component>/  the Rust crates linked into signal-register and
+                     telepathy-signal, as their vendor.sh vendors them
+
+To rebuild, see the README of sailfish-telepathy.
+README
+tar -cf "$out/$archive.tar" -C "$staging" "$archive"
+rm -rf "$staging"
+(cd "$out" && sha256sum "$archive.tar" >> SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 
 printf '\nBuilt %s in %s. To publish, tag what it was built from:\n' "$version" "$out"
 printf '  git -C %s tag -a v%s %s -m "Sailfish Telepathy %s"\n' \
