@@ -47,9 +47,6 @@ Several need a friend to send something; marked *(friend)*.
 - [ ] *(friend)* A PDF lands in Documents/Telegram, and the message says so.
 - [ ] *(friend)* A video lands in Videos/Telegram.
 
-**Sharing**
-- [ ] A shared document's copy is gone from `~/.cache/telepathy-haze/share/` an hour after sending.
-
 ## Both
 
 **Reactions**
