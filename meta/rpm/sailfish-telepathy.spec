@@ -5,7 +5,7 @@
 
 Name:       sailfish-telepathy
 Version:    0.1.0
-Release:    10
+Release:    11
 Summary:    Telegram and Signal in the Sailfish OS Messages app
 License:    GPL-2.0-or-later
 URL:        https://github.com/joonne/sailfish-telepathy
@@ -53,7 +53,7 @@ Telegram app. Add the account in Settings, Accounts.
 Summary:    Signal in the Messages app
 Requires:   %{name}-messages = %{version}-%{release}
 # pins signal
-Requires:   telepathy-signal = 0.1.0-57
+Requires:   telepathy-signal = 0.1.0-58
 Requires:   signal-register = 0.1.0-12
 Requires:   sailfish-account-signal = 0.1.0-19
 Requires:   sailfish-share-signal = 0.1.0-3
