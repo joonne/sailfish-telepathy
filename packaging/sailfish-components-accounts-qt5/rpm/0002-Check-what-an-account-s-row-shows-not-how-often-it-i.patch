@@ -1,0 +1,86 @@
+From 7852b1febf6c38a8c3da8d4b86bd4fa1ae553dd3 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sun, 13 Dec 2026 00:28:09 +0200
+Subject: [PATCH] Check what an account's row shows, not how often it is
+ redrawn
+
+The sign-in tests counted the model's dataChanged signals, but a redraw
+left over from creating the account can come in after the spy is made,
+so accountOutlivesModel sometimes saw two. They now record the account
+error each redraw of the row shows, and wait for the expected one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/tst_accountmodel/tst_accountmodel.cpp | 26 ++++++++++++++++-----
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/tests/tst_accountmodel/tst_accountmodel.cpp b/tests/tst_accountmodel/tst_accountmodel.cpp
+index 2b7e0e0..bac1549 100644
+--- a/tests/tst_accountmodel/tst_accountmodel.cpp
++++ b/tests/tst_accountmodel/tst_accountmodel.cpp
+@@ -152,6 +152,21 @@ static int rowOf(const AccountModel &model, Accounts::AccountId id)
+     return -1;
+ }
+ 
++// The account error each redraw of the row showed, as views see it when told
++// of the change; a redraw left over from an earlier change may come in between
++class ErrorsShown : public QList<int>
++{
++public:
++    ErrorsShown(const AccountModel &model, int row)
++    {
++        QObject::connect(&model, &AccountModel::dataChanged, &model,
++                         [this, &model, row](const QModelIndex &from) {
++            if (from.row() == row)
++                append(model.data(from, AccountModel::AccountErrorRole).toInt());
++        });
++    }
++};
++
+ void tst_AccountModel::markedForSignInElsewhere()
+ {
+     AccountModel model;
+@@ -169,14 +184,13 @@ void tst_AccountModel::markedForSignInElsewhere()
+     QCOMPARE(model.data(model.index(row), AccountModel::AccountErrorRole).toInt(),
+              int(AccountModel::NoAccountError));
+ 
+-    QSignalSpy spyDataChanged(&model, SIGNAL(dataChanged(QModelIndex,QModelIndex)));
++    ErrorsShown shown(model, row);
+     newA->selectService(Accounts::Service());
+     newA->setValue(QStringLiteral("CredentialsNeedUpdate"), true);
+     newA->sync();
+     QTRY_COMPARE(newASyncedSpy.count(), 2);
+ 
+-    QTRY_COMPARE(spyDataChanged.count(), 1);
+-    QCOMPARE(spyDataChanged.first().at(0).value<QModelIndex>().row(), row);
++    QTRY_VERIFY(shown.contains(int(AccountModel::AccountNotSignedInError)));
+     QCOMPARE(model.data(model.index(row), AccountModel::AccountErrorRole).toInt(),
+              int(AccountModel::AccountNotSignedInError));
+ 
+@@ -184,7 +198,7 @@ void tst_AccountModel::markedForSignInElsewhere()
+     newA->setValue(QStringLiteral("CredentialsNeedUpdate"), false);
+     newA->sync();
+     QTRY_COMPARE(newASyncedSpy.count(), 3);
+-    QTRY_COMPARE(spyDataChanged.count(), 2);
++    QTRY_COMPARE(shown.last(), int(AccountModel::NoAccountError));
+     QCOMPARE(model.data(model.index(row), AccountModel::AccountErrorRole).toInt(),
+              int(AccountModel::NoAccountError));
+ 
+@@ -211,12 +225,12 @@ void tst_AccountModel::accountOutlivesModel()
+     AccountModel model;
+     model.componentComplete();
+     QTRY_VERIFY(rowOf(model, newA->id()) >= 0);
+-    QSignalSpy spyDataChanged(&model, SIGNAL(dataChanged(QModelIndex,QModelIndex)));
++    ErrorsShown shown(model, rowOf(model, newA->id()));
+     newA->selectService(Accounts::Service());
+     newA->setValue(QStringLiteral("CredentialsNeedUpdate"), true);
+     newA->sync();
+     QTRY_COMPARE(newASyncedSpy.count(), 2);
+-    QTRY_COMPARE(spyDataChanged.count(), 1);
++    QTRY_VERIFY(shown.contains(int(AccountModel::AccountNotSignedInError)));
+ 
+     newA->remove();
+     newA->sync();
+-- 
+2.56.1
+

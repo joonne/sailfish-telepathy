@@ -9,7 +9,7 @@ Name:       sailfish-components-accounts-qt5
 Summary:    Sailfish Accounts Components
 Version:    0.4.9
 # Above Jolla's 0.4.9-1.4.1.jolla so it replaces the installed build.
-Release:    1.4.2
+Release:    1.4.3
 License:    BSD
 URL:        https://github.com/sailfishos/sailfish-components-accounts
 # Sailfish OS upstream, tag 0.4.9.
@@ -19,6 +19,7 @@ Source2:    run-tests.sh
 Source3:    test-bus.conf
 # Sailfish fork (~/code/projects/sailfish-components-accounts, branch sailfish).
 Patch0:     0001-Show-an-account-s-sign-in-mark-as-soon-as-it-changes.patch
+Patch1:     0002-Check-what-an-account-s-row-shows-not-how-often-it-i.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Xml)
 BuildRequires:  pkgconfig(Qt5Qml)
