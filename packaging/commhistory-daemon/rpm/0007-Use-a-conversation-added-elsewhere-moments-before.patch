@@ -1,0 +1,131 @@
+From e647b1f8f1773b125579c5bde085f6c21d16a004 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sat, 12 Dec 2026 19:25:40 +0200
+Subject: [PATCH] Use a conversation added elsewhere moments before
+
+A connection manager or an account page can add a channel's
+conversation just before its first message arrives; the listener's
+group model hears of it only later, over D-Bus, and so added a second
+conversation that kept every message. Before adding one, the listener
+now looks the channel's conversation up in the database.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/textchannellistener.cpp                   | 13 ++++-
+ .../ut_textchannellistener.cpp                | 56 +++++++++++++++++++
+ .../ut_textchannellistener.h                  |  1 +
+ 3 files changed, 69 insertions(+), 1 deletion(-)
+
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 3fcd657..3518cac 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -419,7 +419,18 @@ int TextChannelListener::groupId()
+                     group.setChatName(m_GroupChatName);
+             }
+ 
+-            if (!m_GroupModel->addGroup(group)) {
++            // Another process may have added it moments ago, before our
++            // group model heard of it over D-Bus: the database knows.
++            QList<CommHistory::Group> stored;
++            const int known = CommHistory::DatabaseIO::instance()->getGroups(
++                                  group.localUid(), targetId(), stored)
++                ? findChannelGroup(stored, group.recipients().value(0),
++                                   group.chatType() == CommHistory::Group::ChatTypeRoom)
++                : -1;
++            if (known >= 0) {
++                m_Group = stored.at(known);
++                qCDebug(lcCommhistoryd) << Q_FUNC_INFO << "found stored group:" << m_Group.id();
++            } else if (!m_GroupModel->addGroup(group)) {
+                 qCritical() << Q_FUNC_INFO << "error adding group";
+             } else {
+                 m_Group = group;
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.cpp b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+index e0f2f3d..8f2e0f3 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.cpp
++++ b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+@@ -40,6 +40,7 @@
+ 
+ #include "TpExtensions/cli-connection.h" // stored messages if
+ 
++#include <CommHistory/DatabaseIO>
+ #include <CommHistory/GroupModel>
+ #include <CommHistory/SingleEventModel>
+ 
+@@ -948,6 +949,61 @@ void Ut_TextChannelListener::groups()
+     QVERIFY(firstGroup != tcl.m_Group.id());
+ }
+ 
++/*
++ * Another process (a connection manager or an account page) can add the
++ * channel's conversation just before its first message; the listener's group
++ * model hears of it only later, over D-Bus. The message goes to that
++ * conversation, not a second one.
++ */
++void Ut_TextChannelListener::groupAddedElsewhere()
++{
++    // A number no other test writes to: there is no conversation with it yet.
++    const QString number = QStringLiteral("+3584570000001");
++
++    Tp::ConnectionPtr conn(new Tp::Connection());
++    conn->ut_setIsReady(true);
++    Tp::AccountPtr acc(new Tp::Account(conn, SMS_ACCOUNT_PATH));
++    acc->ut_setProtocolName("tel");
++    Tp::ChannelPtr ch(new Tp::TextChannel(SMS_CHANNEL_PATH));
++    ch->ut_setIsRequested(false);
++    ch->ut_setTargetHandleType(Tp::HandleTypeContact);
++    ch->ut_setTargetHandle(TARGET_HANDLE);
++    QVariantMap immProp;
++    immProp.insert(TELEPATHY_INTERFACE_CHANNEL ".TargetID", number);
++    ch->ut_setImmutableProperties(immProp);
++    ch->ut_setConnection(conn);
++    Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++    TextChannelListener tcl(acc, ch, ctx);
++    waitInvocationContext(ctx, 5000);
++    QVERIFY(!tcl.m_Group.isValid());
++
++    // Written straight to the database: no model hears of it.
++    CommHistory::Group elsewhere;
++    elsewhere.setLocalUid(SMS_ACCOUNT_PATH);
++    elsewhere.setRecipients(CommHistory::Recipient(SMS_ACCOUNT_PATH, number));
++    elsewhere.setChatType(CommHistory::Group::ChatTypeP2P);
++    QVERIFY(CommHistory::DatabaseIO::instance()->addGroup(elsewhere));
++
++    Tp::ReceivedMessage msg(Tp::MessagePartList() << Tp::MessagePart() << Tp::MessagePart());
++    addMsgHeader(msg, 0, "pending-message-id", pendingMessageId++);
++    addMsgHeader(msg, 0, "received", QDateTime::currentDateTime().toTime_t());
++    addMsgHeader(msg, 0, "message-type", (uint)Tp::ChannelTextMessageTypeNormal);
++    addMsgHeader(msg, 1, "content-type", "text/plain");
++    addMsgHeader(msg, 1, "content", RECEIVED_MESSAGE);
++    Tp::ContactPtr sender(new Tp::Contact());
++    sender->ut_setHandle(22);
++    sender->ut_setId(number);
++    msg.ut_setSender(sender);
++    QSignalSpy eventCommitted(&tcl.eventModel(), SIGNAL(eventsCommitted(const QList<CommHistory::Event>&, bool)));
++    Tp::TextChannelPtr::dynamicCast(ch)->ut_receiveMessage(msg);
++    QVERIFY(waitSignal(eventCommitted, 5000));
++
++    QCOMPARE(tcl.m_Group.id(), elsewhere.id());
++    QList<CommHistory::Group> groups;
++    QVERIFY(CommHistory::DatabaseIO::instance()->getGroups(SMS_ACCOUNT_PATH, number, groups));
++    QCOMPARE(groups.size(), 1);
++}
++
+ /*
+  * Test receiving IM message from remote device that is using same account as us.
+  */
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.h b/tests/ut_textchannellistener/ut_textchannellistener.h
+index 3748baf..dd5cf02 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.h
++++ b/tests/ut_textchannellistener/ut_textchannellistener.h
+@@ -55,6 +55,7 @@ private Q_SLOTS:
+     void voicemail();
+     void receiveVCard();
+     void groups();
++    void groupAddedElsewhere();
+     void receivingFromSelf();
+     void supersedes();
+ 
+-- 
+2.56.1
+
