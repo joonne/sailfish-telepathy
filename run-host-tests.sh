@@ -42,3 +42,4 @@ command -v ruff > /dev/null || { echo "error: needs ruff: uv tool install ruff" 
 
 echo "== release preflight"
 "$here/packaging/tests/test-preflight.sh"
+"$here/packaging/tests/test-cached-build.sh"

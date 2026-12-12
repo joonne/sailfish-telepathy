@@ -67,7 +67,11 @@ step() {
 }
 
 for package in $built; do
-    step "$package" "$st/packaging/build.sh" "$package"
+    case $package in
+        # Builds against nothing of ours and takes most of an hour.
+        tdlib) step "$package" "$st/packaging/cached-build.sh" "$root/release/.cache" "$package" ;;
+        *) step "$package" "$st/packaging/build.sh" "$package" ;;
+    esac
 done
 cd "$st/login-helper"
 step telegram-tdlib-login sfdk -c target="$plain" -c no-vcs-apply \
