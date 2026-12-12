@@ -60,6 +60,8 @@ Media lives where the phone's own apps look, and the message text tells about it
   - JPEG and PNG images up to 10 MB, Telegram's photo limit, go out as photos through `<img id>` markup. tdlib-purple puts the text after an image on it as its caption.
   - Other files go out as documents through libpurple's file sending, with no caption. A caption without photos goes first, as its own text message.
   - Groups are told apart by libpurple's buddy-list chat entries.
+- **Checked on the device 2026-12-12 (release 0.1.0):** a photo with a caption to a Telegram group arrives as a photo with the caption. A 17 MB JPEG goes to Telegram as a document with its caption, and to a Signal group as an image, shown once. The Signal share is stored delivered (`status` 3; Messages draws no ticks for chat messages). In flight mode the page shows the error under the caption, and the Telegram entry is stored as failed. A disabled account is not offered in the Share menu.
+- **Several files in one share** can't be tried from the stock apps: Gallery and Files share one item at a time. The plugin declares multiple files.
 
 **The Messages entry**
 - **commhistoryd misses a send on a channel it doesn't watch yet,** and a share often opens a new channel. The fix is the `x-commhistory-event-id` header, which is what Messages itself uses: the entry exists before the send, and MessageSent names it, so it is stored exactly once.
@@ -74,7 +76,7 @@ Media lives where the phone's own apps look, and the message text tells about it
 
 **Not done**
 - Telegram videos and audio go as documents. Sending them as playable videos or audio needs a small tdlib-purple patch.
-- No delivery ticks on Telegram shares yet. They are untried for Signal shares.
+- No delivery or read state on Telegram shares yet.
 - Showing media inline in Messages, or an attach button there, would need the proprietary QML (see P0).
 
 ## Risks and open questions

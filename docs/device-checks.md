@@ -1,12 +1,12 @@
 # Device checks still to do
 
-**Status:** 2026-12-01, updated 2026-12-10. These features are built and unit-tested, but not yet tried on the phone. Tick one off by moving it to the doc that describes the feature. Check the history by IDs and counts only, never by message text (see [messages-integration.md](messages-integration.md)).
+**Status:** 2026-12-01, updated 2026-12-12. These features are built and unit-tested, but not yet tried on the phone. Tick one off by moving it to the doc that describes the feature. Check the history by IDs and counts only, never by message text (see [messages-integration.md](messages-integration.md)).
 
 Several need a friend to send something; marked *(friend)*.
 
 ## Signal
 
-**Disappearing messages** (milestone 6, [signal-architecture.md](signal-architecture.md))
+**Disappearing messages** (milestone 6, [signal-architecture.md](signal-architecture.md)). All need a friend: only a contact can set a chat's timer, and on 2026-12-12 no chat had one.
 - [ ] *(friend)* Received with a timer: stays until read in Messages, then disappears from Messages when the timer runs out.
 - [ ] A message sent in a chat with a timer disappears that long after the send.
 - [ ] A timer change from the friend shows as a silent "Disappearing messages set to …" line, without a notification.
@@ -30,11 +30,6 @@ Several need a friend to send something; marked *(friend)*.
 - [ ] *(friend)* Accepting an invitation from the account page makes the group's messages arrive.
 - [ ] *(friend)* Declining one removes it from the account page.
 
-**Sharing**
-- [ ] A share to a Signal group arrives, and shows once in the group's conversation.
-- [ ] Delivery ticks appear on a shared message.
-- [ ] Several files in one share arrive as one message.
-- [ ] With the account offline, the page says it could not share.
 
 ## Telegram
 
@@ -53,12 +48,7 @@ Several need a friend to send something; marked *(friend)*.
 - [ ] *(friend)* A video lands in Videos/Telegram.
 
 **Sharing**
-- [ ] A photo with a caption to a group arrives as a photo with the caption.
-- [ ] Several photos in one share: the caption goes on the first only.
-- [ ] A JPEG over 10 MB arrives as a document.
-- [ ] Delivery ticks appear on a shared message (not expected yet: see [media.md](media.md)).
 - [ ] A shared document's copy is gone from `~/.cache/telepathy-haze/share/` an hour after sending.
-- [ ] With the account offline, the page says it could not share, and the entry in Messages shows as failed.
 
 ## Both
 
