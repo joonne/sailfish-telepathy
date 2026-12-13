@@ -87,7 +87,7 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
    6. telepathy-signal;
    7. then the meta-packages, after `meta/pins.sh --check`.
 4. Write the manifest, `SHA256SUMS` and the sources. The manifest generator is a pure function with unit tests.
-5. Print the tag commands; the user tags, pushes and publishes.
+5. Then `packaging/publish.sh <version>`, after writing `release/<version>/notes.md`: it checks the release folder (`SHA256SUMS` verifies and lists every RPM, the manifest is for that version, both manifest commits are pushed, no tag or release exists yet), shows the plan and asks, then tags both repositories at the manifest's commits, pushes the tags and makes the GitHub release with `gh`. `--dry-run` shows the plan only.
 
 ## Increments
 

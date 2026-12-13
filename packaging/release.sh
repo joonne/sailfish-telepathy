@@ -5,7 +5,7 @@
 # in the documented order, and the shipped RPMs (the pinned packages and the
 # meta-packages) are copied into release/<version>/ with manifest.json and
 # SHA256SUMS. The build's output goes to release/<version>/build.log. Nothing
-# is tagged or published: the tag commands are printed at the end.
+# is tagged or published: publish.sh does that.
 #
 # Usage: packaging/release.sh <version>
 
@@ -137,9 +137,5 @@ tar -cf "$out/$archive.tar" -C "$staging" "$archive"
 rm -rf "$staging"
 (cd "$out" && sha256sum "$archive.tar" >> SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 
-printf '\nBuilt %s in %s. To publish, tag what it was built from:\n' "$version" "$out"
-printf '  git -C %s tag -a v%s %s -m "Sailfish Telepathy %s"\n' \
-    "$root" "$version" "$(git -C "$root" rev-parse HEAD)" "$version"
-printf '  git -C %s tag -a v%s %s -m "Sailfish Telepathy %s"\n' \
-    "$signal_repo" "$version" "$(git -C "$signal_repo" rev-parse HEAD)" "$version"
-printf '  git -C %s push origin v%s && git -C %s push origin v%s\n' "$root" "$version" "$signal_repo" "$version"
+printf '\nBuilt %s in %s. To publish, write its notes.md there, then:\n' "$version" "$out"
+printf '  packaging/publish.sh %s\n' "$version"
