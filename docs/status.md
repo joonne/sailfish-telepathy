@@ -150,7 +150,8 @@ The phone checklist over every feature on a fresh install is part of R8.
 The data Messages' QML would need for reactions, media, edits, typing and group senders, put in the open components that own it (2026-12-14). Nothing shows without a QML change in the proprietary Messages app; Patchmanager is still not used, see [messages-integration.md](messages-integration.md).
 
 1. **D1, extra properties for views** — done 2026-12-14, libcommhistory 1.22.2.3 (patch 0002): `EventModel` has an `extraProperties` role. Installed; Messages works as before.
-2. D2, sender names in groups; D3, an "edited" flag; D4, media as message parts; D5, reactions on their message; D6, typing — planned.
+2. **D2, sender names in groups** — done 2026-12-14: Haze 16 (patch 0023) and telepathy-signal 60 send the Telepathy `sender-nickname` header, which commhistoryd 1.17.4.8 (patch 0008) keeps as the `senderNickname` extra property. A Signal sender's first message waits up to 5 s for their profile name. Verified on the phone in Telegram and Signal groups, first messages included.
+3. D3, an "edited" flag; D4, media as message parts; D5, reactions on their message; D6, typing — planned.
 
 ## Order
 

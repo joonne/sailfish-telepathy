@@ -1,0 +1,142 @@
+From 2c727097b2f413faf9129db4d26a7f1edfcc7dad Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 14 Dec 2026 21:56:29 +0200
+Subject: [PATCH] Name the sender of group messages
+
+Received group messages carry the Telepathy "sender-nickname" header:
+the member's alias in the chat, else their buddy alias, else the name
+the message came from.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/message-route.c        | 16 ++++++++++++++++
+ src/message-route.h        |  5 +++++
+ src/mu-channel.c           | 16 ++++++++++++++++
+ tests/test-message-route.c | 23 +++++++++++++++++++++++
+ 4 files changed, 60 insertions(+)
+
+diff --git a/src/message-route.c b/src/message-route.c
+index 6740cfc..bfaa8e7 100644
+--- a/src/message-route.c
++++ b/src/message-route.c
+@@ -9,6 +9,8 @@
+ 
+ #include "message-route.h"
+ 
++#include <telepathy-glib/util.h>
++
+ static gboolean
+ has_flag (guint flags,
+           PurpleMessageFlags flag)
+@@ -91,3 +93,17 @@ haze_outgoing_token (gint64 now, guint serial)
+ {
+   return g_strdup_printf ("haze-%" G_GINT64_FORMAT "-%u", now, serial);
+ }
++
++const gchar *
++haze_sender_nickname (const gchar *who,
++                      const gchar *chat_alias,
++                      const gchar *buddy_alias)
++{
++  if (!tp_str_empty (chat_alias))
++    return chat_alias;
++
++  if (!tp_str_empty (buddy_alias))
++    return buddy_alias;
++
++  return who;
++}
+diff --git a/src/message-route.h b/src/message-route.h
+index c98dbda..8dc36bd 100644
+--- a/src/message-route.h
++++ b/src/message-route.h
+@@ -27,6 +27,11 @@ HazeMessageRoute haze_message_route (guint flags);
+ 
+ gboolean haze_message_has_sent_time (guint flags, time_t mtime, time_t now);
+ 
++/* The name to give as a message's sender-nickname: the member's alias in the
++ * chat, else the buddy's alias, else who. Each may be NULL or empty. */
++const gchar *haze_sender_nickname (const gchar *who, const gchar *chat_alias,
++    const gchar *buddy_alias);
++
+ /* The token for a message we send: unique per send, given back by the
+  * protocol when the peer has read the message (tdlib-purple's
+  * "message-read"). now is in microseconds; free with g_free (). */
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index c21f0ed..d6d464c 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -892,6 +892,20 @@ haze_mu_channel_get_conversation (HazeMUChannel *self)
+     return self->priv->conv;
+ }
+ 
++/* The name a member wrote under, as libpurple knows it */
++static const gchar *
++_sender_nickname (HazeMUChannel *self, const char *who)
++{
++    PurpleConversation *conv = self->priv->conv;
++    PurpleConvChatBuddy *member =
++        purple_conv_chat_cb_find (PURPLE_CONV_CHAT (conv), who);
++    PurpleBuddy *buddy =
++        purple_find_buddy (purple_conversation_get_account (conv), who);
++
++    return haze_sender_nickname (who, member ? member->alias : NULL,
++        buddy ? purple_buddy_get_alias_only (buddy) : NULL);
++}
++
+ static TpMessage *
+ _make_message (HazeMUChannel *self, HazeMessageRoute route, const char *token,
+     char *text_plain, PurpleMessageFlags flags, time_t mtime)
+@@ -988,6 +1002,8 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+ 
+         tp_cm_message_set_sender (message, haze_message_route_sender (route,
+             tp_base_connection_get_self_handle (conn), handle));
++        tp_message_set_string (message, 0, "sender-nickname",
++            _sender_nickname (self, who));
+         tp_message_mixin_take_received ((GObject *) self, message);
+         break;
+     }
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+index 47e254e..0809460 100644
+--- a/tests/test-message-route.c
++++ b/tests/test-message-route.c
+@@ -154,6 +154,23 @@ test_group_error_is_routed_as_delivery_error (void)
+       ==, HAZE_MESSAGE_ROUTE_DELIVERY_ERROR);
+ }
+ 
++/* A group message's sender-nickname: the member's alias in the chat, else
++ * the buddy's, else the name libpurple got the message from */
++static void
++test_sender_nickname_prefers_the_chat_alias (void)
++{
++  g_assert_cmpstr (haze_sender_nickname ("alice", "Alice in chat", "Alice"),
++      ==, "Alice in chat");
++}
++
++static void
++test_sender_nickname_falls_back_to_the_buddy_then_who (void)
++{
++  g_assert_cmpstr (haze_sender_nickname ("alice", "", "Alice"), ==, "Alice");
++  g_assert_cmpstr (haze_sender_nickname ("Alice Smith", NULL, NULL),
++      ==, "Alice Smith");
++}
++
+ /* Each message we send gets a token of its own, which the protocol gives
+  * back when the peer has read it. */
+ static void
+@@ -182,6 +199,12 @@ main (int argc, char **argv)
+   g_test_add_func ("/message-route/group-error",
+       test_group_error_is_routed_as_delivery_error);
+ 
++  g_test_add_func ("/message-route/sender-nickname/chat-alias",
++      test_sender_nickname_prefers_the_chat_alias);
++
++  g_test_add_func ("/message-route/sender-nickname/fallback",
++      test_sender_nickname_falls_back_to_the_buddy_then_who);
++
+   g_test_add_func ("/message-route/remote-sent",
+       test_remote_sent_is_routed_as_own_message);
+ 
+-- 
+2.56.1
+

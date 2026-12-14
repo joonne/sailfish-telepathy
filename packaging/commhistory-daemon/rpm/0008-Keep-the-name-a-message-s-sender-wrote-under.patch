@@ -1,0 +1,229 @@
+From b4fd2008b71e3ac985ce6d84c6a15cf02edffa49 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 14 Dec 2026 21:56:25 +0200
+Subject: [PATCH] Keep the name a message's sender wrote under
+
+A received message's Telepathy "sender-nickname" header is kept as the
+event's "senderNickname" extra property, so views can name who wrote a
+line in a group chat. Blank names are not kept.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/sendernickname.cpp                        | 23 ++++++++++
+ src/sendernickname.h                          | 25 +++++++++++
+ src/src.pro                                   |  2 +
+ src/textchannellistener.cpp                   |  3 ++
+ tests/tests.pro                               |  1 +
+ tests/ut_sendernickname/ut_sendernickname.cpp | 42 +++++++++++++++++++
+ tests/ut_sendernickname/ut_sendernickname.pro |  9 ++++
+ .../ut_textchannellistener.pro                |  2 +
+ 8 files changed, 107 insertions(+)
+ create mode 100644 src/sendernickname.cpp
+ create mode 100644 src/sendernickname.h
+ create mode 100644 tests/ut_sendernickname/ut_sendernickname.cpp
+ create mode 100644 tests/ut_sendernickname/ut_sendernickname.pro
+
+diff --git a/src/sendernickname.cpp b/src/sendernickname.cpp
+new file mode 100644
+index 0000000..44330c3
+--- /dev/null
++++ b/src/sendernickname.cpp
+@@ -0,0 +1,23 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "sendernickname.h"
++
++namespace RTComLogger {
++
++CommHistory::Event withSenderNickname(CommHistory::Event event, const QString &nickname)
++{
++    const QString name = nickname.trimmed();
++    if (!name.isEmpty())
++        event.setExtraProperty(QStringLiteral("senderNickname"), name);
++    return event;
++}
++
++} // namespace RTComLogger
+diff --git a/src/sendernickname.h b/src/sendernickname.h
+new file mode 100644
+index 0000000..0d5a42b
+--- /dev/null
++++ b/src/sendernickname.h
+@@ -0,0 +1,25 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef SENDERNICKNAME_H
++#define SENDERNICKNAME_H
++
++#include <CommHistory/Event>
++
++namespace RTComLogger {
++
++// The event with the name its sender wrote under (Telepathy's sender-nickname
++// header), kept as the extra property "senderNickname" for views to show.
++// A blank name is none.
++CommHistory::Event withSenderNickname(CommHistory::Event event, const QString &nickname);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 7896819..eb14bcd 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -56,6 +56,7 @@ HEADERS += logger.h \
+            readannouncement.h \
+            readannouncer.h \
+            supersede.h \
++           sendernickname.h \
+            historyservice.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+@@ -85,6 +86,7 @@ SOURCES += main.cpp \
+            readannouncement.cpp \
+            readannouncer.cpp \
+            supersede.cpp \
++           sendernickname.cpp \
+            historyservice.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 3518cac..6a9a09c 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -65,6 +65,7 @@
+ #include "textchannellistener.h"
+ #include "groupmatch.h"
+ #include "supersede.h"
++#include "sendernickname.h"
+ #include "notificationmanager.h"
+ #include "locstrings.h"
+ #include "constants.h"
+@@ -98,6 +99,7 @@
+ 
+ // message editing support
+ #define SUPERSEDES_TOKEN    QLatin1String("supersedes")
++#define SENDER_NICKNAME     QLatin1String("sender-nickname")
+ 
+ #define PROTOCOL_TEL QLatin1String("tel")
+ 
+@@ -1258,6 +1260,7 @@ void TextChannelListener::handleReceivedMessage(const Tp::ReceivedMessage &messa
+              << m_Account->objectPath() << messageText;
+ 
+     fillEventFromMessage(message, event);
++    event = withSenderNickname(event, partValue<QString>(message.header(), SENDER_NICKNAME));
+     event.setRecipients(Recipient(m_Account->objectPath(), remoteId));
+ 
+     if (fromSelf) {
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 8739ec9..55da956 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -26,6 +26,7 @@ TEMPLATE = subdirs
+ SUBDIRS = ut_groupmatch \
+           ut_readannouncement \
+           ut_supersede \
++          ut_sendernickname \
+           ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+diff --git a/tests/ut_sendernickname/ut_sendernickname.cpp b/tests/ut_sendernickname/ut_sendernickname.cpp
+new file mode 100644
+index 0000000..859ab81
+--- /dev/null
++++ b/tests/ut_sendernickname/ut_sendernickname.cpp
+@@ -0,0 +1,42 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "sendernickname.h"
++
++#include <QtTest>
++
++using namespace CommHistory;
++using RTComLogger::withSenderNickname;
++
++class Ut_SenderNickname : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // The name a group member wrote under is kept with the message, for views
++    // to show beside it.
++    void theNicknameIsKeptWithTheMessage()
++    {
++        const Event event = withSenderNickname(Event(), QStringLiteral("Alice"));
++
++        QCOMPARE(event.extraProperty(QStringLiteral("senderNickname")).toString(),
++                 QStringLiteral("Alice"));
++    }
++
++    // A blank name (tdlib-purple's notices come from " ") is no name
++    void aBlankNicknameIsNone()
++    {
++        QVERIFY(withSenderNickname(Event(), QString()).extraProperties().isEmpty());
++        QVERIFY(withSenderNickname(Event(), QStringLiteral(" ")).extraProperties().isEmpty());
++    }
++};
++
++QTEST_MAIN(Ut_SenderNickname)
++#include "ut_sendernickname.moc"
+diff --git a/tests/ut_sendernickname/ut_sendernickname.pro b/tests/ut_sendernickname/ut_sendernickname.pro
+new file mode 100644
+index 0000000..8884846
+--- /dev/null
++++ b/tests/ut_sendernickname/ut_sendernickname.pro
+@@ -0,0 +1,9 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_sendernickname
++
++HEADERS += $$COMMHISTORYDSRCDIR/sendernickname.h
++SOURCES += ut_sendernickname.cpp \
++           $$COMMHISTORYDSRCDIR/sendernickname.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index 6b4d34a..88f6784 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -43,11 +43,13 @@ PKGCONFIG += mlocale5
+ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+                 $$COMMHISTORYDSRCDIR/groupmatch.cpp \
+                 $$COMMHISTORYDSRCDIR/supersede.cpp \
++                $$COMMHISTORYDSRCDIR/sendernickname.cpp \
+                 $$COMMHISTORYDSRCDIR/channellistener.cpp
+ 
+ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
+                 $$COMMHISTORYDSRCDIR/groupmatch.h \
+                 $$COMMHISTORYDSRCDIR/supersede.h \
++                $$COMMHISTORYDSRCDIR/sendernickname.h \
+                 $$COMMHISTORYDSRCDIR/channellistener.h
+ 
+ HEADERS     += ut_textchannellistener.h \
+-- 
+2.56.1
+
