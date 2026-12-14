@@ -1,0 +1,223 @@
+From c13d910eca83166f5beb306bf12d378555e86b40 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 14 Dec 2026 13:59:53 +0200
+Subject: [PATCH] Read reaction lines when the reactions are seen
+
+A reaction to one of our messages often arrives after the chat was read,
+so no read update follows it. Telegram tracks such reactions separately:
+once none are left unseen in the chat, nor messages unread, the newest
+reaction line is reported read. The chat's state is taken from Telegram
+when it is loaded, so lines are not read past messages unread before the
+plugin started.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chat-lines.cpp           | 40 +++++++++++++++++++++++++++++++++++-----
+ chat-lines.h             | 15 +++++++++++++--
+ td-client.cpp            | 27 ++++++++++++++++++++++-----
+ test/chat-lines-test.cpp | 40 ++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 110 insertions(+), 12 deletions(-)
+
+diff --git a/chat-lines.cpp b/chat-lines.cpp
+index 9088355..05cdbe9 100644
+--- a/chat-lines.cpp
++++ b/chat-lines.cpp
+@@ -15,16 +15,46 @@ void ChatLines::shown(int64_t chatId, const std::string &token)
+         m_newest[chatId] = token;
+ }
+ 
++static void markUnread(std::set<int64_t> &unread, int64_t chatId, bool allRead)
++{
++    if (allRead)
++        unread.erase(chatId);
++    else
++        unread.insert(chatId);
++}
++
++void ChatLines::loaded(int64_t chatId, bool messagesRead, bool reactionsRead)
++{
++    markUnread(m_unreadMessages, chatId, messagesRead);
++    markUnread(m_unreadReactions, chatId, reactionsRead);
++}
++
+ std::vector<std::string> ChatLines::readUpTo(int64_t chatId, int64_t lastReadId, bool allRead)
+ {
+     std::vector<std::string> tokens;
+     std::string message = messageToken(chatId, lastReadId);
+     if (!message.empty())
+         tokens.push_back(message);
+-    auto line = m_newest.find(chatId);
+-    if (allRead && (line != m_newest.end())) {
+-        tokens.push_back(line->second);
+-        m_newest.erase(line);
+-    }
++    markUnread(m_unreadMessages, chatId, allRead);
++    readNewestLine(chatId, tokens);
++    return tokens;
++}
++
++std::vector<std::string> ChatLines::reactionsRead(int64_t chatId, bool allRead)
++{
++    std::vector<std::string> tokens;
++    markUnread(m_unreadReactions, chatId, allRead);
++    readNewestLine(chatId, tokens);
+     return tokens;
+ }
++
++// The newest line is read once nothing in the chat is left unread: reading it
++// reads everything before it too.
++void ChatLines::readNewestLine(int64_t chatId, std::vector<std::string> &tokens)
++{
++    auto line = m_newest.find(chatId);
++    if (m_unreadMessages.count(chatId) || m_unreadReactions.count(chatId) || (line == m_newest.end()))
++        return;
++    tokens.push_back(line->second);
++    m_newest.erase(line);
++}
+diff --git a/chat-lines.h b/chat-lines.h
+index a279c8a..11e2fc0 100644
+--- a/chat-lines.h
++++ b/chat-lines.h
+@@ -4,6 +4,7 @@
+ #include <stdint.h>
+ #include <ctime>
+ #include <map>
++#include <set>
+ #include <string>
+ #include <vector>
+ 
+@@ -13,19 +14,29 @@
+ std::string reactionToken(int64_t chatId, int64_t messageId, time_t shownAt, unsigned index);
+ 
+ // Lines shown in a chat that are no Telegram message, such as reactions.
+-// Telegram's read state names messages only, so the UI hears such a line read
+-// with the chat once nothing in it is left unread.
++// Telegram's read state names messages and reactions to ours only, so the UI
++// hears such a line read once neither is left unread in the chat.
+ class ChatLines {
+ public:
++    // The chat as Telegram gave it: whether its messages, and the reactions to
++    // ours, were all read then.
++    void loaded(int64_t chatId, bool messagesRead, bool reactionsRead);
+     // A line with this token was shown in the chat.
+     void shown(int64_t chatId, const std::string &token);
+     // The tokens the UI hears as read when the chat was read up to a message:
+     // the message's, then, if nothing is left unread, the newest line shown
+     // since the chat was last all read.
+     std::vector<std::string> readUpTo(int64_t chatId, int64_t lastReadId, bool allRead);
++    // The tokens the UI hears as read when the reactions to our messages in the
++    // chat were seen, all of them or not.
++    std::vector<std::string> reactionsRead(int64_t chatId, bool allRead);
+ 
+ private:
++    void readNewestLine(int64_t chatId, std::vector<std::string> &tokens);
++
+     std::map<int64_t, std::string> m_newest; // by chat ID, until all read
++    std::set<int64_t> m_unreadMessages;      // chat IDs
++    std::set<int64_t> m_unreadReactions;     // chat IDs
+ };
+ 
+ #endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 93cd552..3bb10c7 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -71,6 +71,13 @@ void PurpleTdClient::setTdlibFatalErrorCallback(td::Log::FatalErrorCallbackPtr c
+     td::Log::set_fatal_error_callback(callback);
+ }
+ 
++// Tell the UI that the lines with these tokens were read
++static void announceRead(PurpleAccount *account, const std::vector<std::string> &tokens)
++{
++    for (const std::string &token: tokens)
++        purple_signal_emit(purple_find_prpl(config::pluginId), "chat-read", account, token.c_str());
++}
++
+ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+ {
+     purple_debug_misc(config::pluginId, "Incoming update\n");
+@@ -95,6 +102,8 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+     case td::td_api::updateNewChat::ID: {
+         auto &newChat = static_cast<td::td_api::updateNewChat &>(update);
+         purple_debug_misc(config::pluginId, "Incoming update: new chat\n");
++        m_chatLines.loaded(newChat.chat_->id_, newChat.chat_->unread_count_ == 0,
++                           newChat.chat_->unread_reaction_count_ == 0);
+         if (newChat.chat_->type_->get_id() == td::td_api::chatTypePrivate::ID ||
+             newChat.chat_->type_->get_id() == td::td_api::chatTypeSecret::ID  ||
+             m_data.isGroupChatWithMembership(*newChat.chat_.get()))
+@@ -175,11 +184,19 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+         // "chat-read" with that message's token, and once nothing is left
+         // unread, with the newest reaction line's too
+         auto &readInbox = static_cast<const td::td_api::updateChatReadInbox &>(update);
+-        for (const std::string &token: m_chatLines.readUpTo(readInbox.chat_id_,
+-                                                            readInbox.last_read_inbox_message_id_,
+-                                                            readInbox.unread_count_ == 0))
+-            purple_signal_emit(purple_find_prpl(config::pluginId), "chat-read",
+-                               m_data.purpleAccount, token.c_str());
++        announceRead(m_data.purpleAccount, m_chatLines.readUpTo(readInbox.chat_id_,
++                                                                readInbox.last_read_inbox_message_id_,
++                                                                readInbox.unread_count_ == 0));
++        break;
++    }
++
++    case td::td_api::updateChatUnreadReactionCount::ID: {
++        // Reactions to our messages seen, here or on another device: once none
++        // are left unseen, nor messages unread, the UI hears the newest
++        // reaction line read
++        auto &reactions = static_cast<const td::td_api::updateChatUnreadReactionCount &>(update);
++        announceRead(m_data.purpleAccount, m_chatLines.reactionsRead(reactions.chat_id_,
++                                                                     reactions.unread_reaction_count_ == 0));
+         break;
+     }
+ 
+diff --git a/test/chat-lines-test.cpp b/test/chat-lines-test.cpp
+index e7be33a..716ee22 100644
+--- a/test/chat-lines-test.cpp
++++ b/test/chat-lines-test.cpp
+@@ -68,3 +68,43 @@ TEST(ChatLines, AllReadWithoutAMessageNamesTheLine)
+     EXPECT_EQ((std::vector<std::string>{"5:7:reaction:1.0"}), lines.readUpTo(5, 0, true));
+     EXPECT_EQ((std::vector<std::string>{}), lines.readUpTo(5, 0, false));
+ }
++
++// Reactions to our messages seen elsewhere read the line, even with no new message
++TEST(ChatLines, ReadReactionsNameTheLine)
++{
++    ChatLines lines;
++    lines.shown(5, "5:7:reaction:1.0");
++    EXPECT_EQ((std::vector<std::string>{"5:7:reaction:1.0"}), lines.reactionsRead(5, true));
++}
++
++// Reading the line would read the messages before it, so unread ones keep it
++TEST(ChatLines, UnreadMessagesKeepTheLineWhenReactionsAreRead)
++{
++    ChatLines lines;
++    lines.readUpTo(5, 9, false);
++    lines.shown(5, "5:7:reaction:1.0");
++    EXPECT_EQ((std::vector<std::string>{}), lines.reactionsRead(5, true));
++    EXPECT_EQ((std::vector<std::string>{"5:10", "5:7:reaction:1.0"}), lines.readUpTo(5, 10, true));
++}
++
++// Messages read while reactions to ours are unseen leave the line to the reactions
++TEST(ChatLines, UnreadReactionsKeepTheLineWhenMessagesAreRead)
++{
++    ChatLines lines;
++    lines.reactionsRead(5, false);
++    lines.shown(5, "5:7:reaction:1.0");
++    EXPECT_EQ((std::vector<std::string>{"5:10"}), lines.readUpTo(5, 10, true));
++    EXPECT_EQ((std::vector<std::string>{"5:7:reaction:1.0"}), lines.reactionsRead(5, true));
++}
++
++// A chat loaded with unread messages keeps its lines until they are read
++TEST(ChatLines, LoadedUnreadKeepsTheLine)
++{
++    ChatLines lines;
++    lines.loaded(5, false, true);
++    lines.shown(5, "5:7:reaction:1.0");
++    EXPECT_EQ((std::vector<std::string>{}), lines.reactionsRead(5, true));
++    lines.loaded(6, true, false);
++    lines.shown(6, "6:7:reaction:1.0");
++    EXPECT_EQ((std::vector<std::string>{"6:10"}), lines.readUpTo(6, 10, true));
++}
+-- 
+2.56.1
+
