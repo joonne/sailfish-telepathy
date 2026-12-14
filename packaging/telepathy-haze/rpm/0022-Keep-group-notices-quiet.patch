@@ -1,0 +1,150 @@
+From 2fdd7f7145ed742472873859936255ec92c0b97c Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 14 Dec 2026 15:08:23 +0200
+Subject: [PATCH] Keep group notices quiet
+
+purple_conv_chat_write adds RECV to whatever a prpl writes in a chat, so
+a prpl's notices and errors in groups were routed as received messages:
+stored as messages that notify. Errors and notices are now routed before
+received messages, and the group channel stores notices silently, as the
+private one does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/message-route.c        | 15 ++++++++-------
+ src/mu-channel.c           | 13 +++++++++----
+ tests/test-message-route.c | 25 +++++++++++++++++++++++++
+ 3 files changed, 42 insertions(+), 11 deletions(-)
+
+diff --git a/src/message-route.c b/src/message-route.c
+index 5b75bc7..6740cfc 100644
+--- a/src/message-route.c
++++ b/src/message-route.c
+@@ -30,8 +30,9 @@ is_prpl_notice (guint flags)
+ HazeMessageRoute
+ haze_message_route (guint flags)
+ {
+-  /* SEND first: purple_conv_chat_write adds RECV to a prpl's own message
+-   * when the writer is not the chat nick */
++  /* RECV last: purple_conv_chat_write adds it to whatever a prpl writes in
++   * a chat when the writer is not the chat nick, own messages, errors and
++   * notices included */
+   if (has_flag (flags, PURPLE_MESSAGE_SEND))
+     {
+       return has_flag (flags, PURPLE_MESSAGE_REMOTE_SEND)
+@@ -39,11 +40,6 @@ haze_message_route (guint flags)
+           : HAZE_MESSAGE_ROUTE_LOCAL_ECHO;
+     }
+ 
+-  if (has_flag (flags, PURPLE_MESSAGE_RECV))
+-    {
+-      return HAZE_MESSAGE_ROUTE_RECEIVED;
+-    }
+-
+   if (has_flag (flags, PURPLE_MESSAGE_ERROR))
+     {
+       return HAZE_MESSAGE_ROUTE_DELIVERY_ERROR;
+@@ -54,6 +50,11 @@ haze_message_route (guint flags)
+       return HAZE_MESSAGE_ROUTE_NOTICE;
+     }
+ 
++  if (has_flag (flags, PURPLE_MESSAGE_RECV))
++    {
++      return HAZE_MESSAGE_ROUTE_RECEIVED;
++    }
++
+   return HAZE_MESSAGE_ROUTE_IGNORED;
+ }
+ 
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 4c5cc49..c21f0ed 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -893,8 +893,8 @@ haze_mu_channel_get_conversation (HazeMUChannel *self)
+ }
+ 
+ static TpMessage *
+-_make_message (HazeMUChannel *self, const char *token, char *text_plain,
+-    PurpleMessageFlags flags, time_t mtime)
++_make_message (HazeMUChannel *self, HazeMessageRoute route, const char *token,
++    char *text_plain, PurpleMessageFlags flags, time_t mtime)
+ {
+     TpBaseConnection *base_conn = (TpBaseConnection *) self->priv->conn;
+     TpMessage *message = tp_cm_message_new (base_conn, 2);
+@@ -911,6 +911,10 @@ _make_message (HazeMUChannel *self, const char *token, char *text_plain,
+     if (flags & PURPLE_MESSAGE_DELAYED)
+         tp_message_set_boolean (message, 0, "scrollback", TRUE);
+ 
++    /* As in HazeIMChannel: notices are stored without a notification */
++    if (haze_message_route_is_silent (route))
++        tp_message_set_boolean (message, 0, "silent", TRUE);
++
+     if (mtime)
+         tp_message_set_int64 (message, 0, "message-sent", mtime);
+ 
+@@ -977,8 +981,10 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+      * from the self handle, not scrollback, which commhistoryd never stores */
+     case HAZE_MESSAGE_ROUTE_RECEIVED:
+     case HAZE_MESSAGE_ROUTE_REMOTE_SENT:
++    case HAZE_MESSAGE_ROUTE_NOTICE:
+     {
+-        TpMessage *message = _make_message (self, token, text_plain, flags, mtime);
++        TpMessage *message = _make_message (self, route, token, text_plain,
++            flags, mtime);
+ 
+         tp_cm_message_set_sender (message, haze_message_route_sender (route,
+             tp_base_connection_get_self_handle (conn), handle));
+@@ -992,7 +998,6 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+         tp_message_mixin_take_received ((GObject *) self,
+             _make_delivery_report (self, text_plain));
+         break;
+-    case HAZE_MESSAGE_ROUTE_NOTICE:
+     case HAZE_MESSAGE_ROUTE_IGNORED:
+     default:
+     {
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+index 4e03967..47e254e 100644
+--- a/tests/test-message-route.c
++++ b/tests/test-message-route.c
+@@ -135,6 +135,25 @@ test_own_chat_message_stays_own (void)
+       ==, HAZE_MESSAGE_ROUTE_LOCAL_ECHO);
+ }
+ 
++static void
++test_group_notice_is_routed_as_notice (void)
++{
++  /* purple_conv_chat_write adds RECV to tdlib-purple's notices in groups */
++  g_assert_cmpint (
++      haze_message_route (
++          (guint) PURPLE_MESSAGE_SYSTEM | (guint) PURPLE_MESSAGE_RECV),
++      ==, HAZE_MESSAGE_ROUTE_NOTICE);
++}
++
++static void
++test_group_error_is_routed_as_delivery_error (void)
++{
++  g_assert_cmpint (
++      haze_message_route (
++          (guint) PURPLE_MESSAGE_ERROR | (guint) PURPLE_MESSAGE_RECV),
++      ==, HAZE_MESSAGE_ROUTE_DELIVERY_ERROR);
++}
++
+ /* Each message we send gets a token of its own, which the protocol gives
+  * back when the peer has read it. */
+ static void
+@@ -157,6 +176,12 @@ main (int argc, char **argv)
+   g_test_add_func ("/message-route/own-chat-message",
+       test_own_chat_message_stays_own);
+ 
++  g_test_add_func ("/message-route/group-notice",
++      test_group_notice_is_routed_as_notice);
++
++  g_test_add_func ("/message-route/group-error",
++      test_group_error_is_routed_as_delivery_error);
++
+   g_test_add_func ("/message-route/remote-sent",
+       test_remote_sent_is_routed_as_own_message);
+ 
+-- 
+2.56.1
+
