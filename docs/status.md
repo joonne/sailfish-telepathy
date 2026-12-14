@@ -145,6 +145,13 @@ An audit on 2026-12-05 found the features test-driven, with three gaps: some sui
 
 The phone checklist over every feature on a fresh install is part of R8.
 
+### Messages UI data, D1–D6
+
+The data Messages' QML would need for reactions, media, edits, typing and group senders, put in the open components that own it (2026-12-14). Nothing shows without a QML change in the proprietary Messages app; Patchmanager is still not used, see [messages-integration.md](messages-integration.md).
+
+1. **D1, extra properties for views** — done 2026-12-14, libcommhistory 1.22.2.3 (patch 0002): `EventModel` has an `extraProperties` role. Installed; Messages works as before.
+2. D2, sender names in groups; D3, an "edited" flag; D4, media as message parts; D5, reactions on their message; D6, typing — planned.
+
 ## Order
 
 P1–P11 and Milestone A are done (2026-12-10); known gaps stay noted under their increments (e.g. restored empty Signal groups dated 1970, P11-4f; the first Telegram re-sign-in after a session ended offline, P10b-3) and go in the release notes. Next are the release increments R1–R9 ([release.md](release.md)); the ◐ rows and open device checks (P3, P5, P8c-2c, P8c-2f, the Telegram new-account page after P10d) are covered by R8's run of [device-checks.md](device-checks.md) on a fresh install.

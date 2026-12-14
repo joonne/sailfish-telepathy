@@ -1,0 +1,99 @@
+From 39745f675e44959d263f7bc3a0e6e32a02cefbe5 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 14 Dec 2026 16:47:15 +0200
+Subject: [PATCH] Expose an event's extra properties to views
+
+EventModel had no role for Event::extraProperties, so a view could not
+read what a client stored there. The new extraProperties role gives
+them as a map. It is added last, keeping the other roles' values.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/eventmodel.cpp                     |  3 +++
+ src/eventmodel.h                       |  3 ++-
+ tests/ut_eventmodel/eventmodeltest.cpp | 21 +++++++++++++++++++++
+ tests/ut_eventmodel/eventmodeltest.h   |  1 +
+ 4 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/eventmodel.cpp b/src/eventmodel.cpp
+index 2e988f5..5e5409a 100644
+--- a/src/eventmodel.cpp
++++ b/src/eventmodel.cpp
+@@ -90,6 +90,7 @@ QHash<int, QByteArray> EventModel::roleNames() const
+     roles[ReadStatusRole] = "readStatus";
+     roles[SubscriberIdentityRole] = "subscriberIdentity";
+     roles[IncomingStatusRole] = "incomingStatus";
++    roles[ExtraPropertiesRole] = "extraProperties";
+ 
+     return roles;
+ }
+@@ -349,6 +350,8 @@ QVariant EventModel::data(const QModelIndex &index, int role) const
+         return event.subscriberIdentity();
+     case IncomingStatusRole:
+         return event.incomingStatus();
++    case ExtraPropertiesRole:
++        return event.extraProperties();
+     default:
+         qCWarning(lcCommHistory) << Q_FUNC_INFO << ": invalid role??" << role;
+         return QVariant();
+diff --git a/src/eventmodel.h b/src/eventmodel.h
+index 25caad1..7b06856 100644
+--- a/src/eventmodel.h
++++ b/src/eventmodel.h
+@@ -111,7 +111,8 @@ public:
+         FromVCardLabelRole,
+         ReadStatusRole,
+         SubscriberIdentityRole,
+-        IncomingStatusRole
++        IncomingStatusRole,
++        ExtraPropertiesRole
+     };
+ 
+     /*!
+diff --git a/tests/ut_eventmodel/eventmodeltest.cpp b/tests/ut_eventmodel/eventmodeltest.cpp
+index 9482ce8..fb9685e 100644
+--- a/tests/ut_eventmodel/eventmodeltest.cpp
++++ b/tests/ut_eventmodel/eventmodeltest.cpp
+@@ -1389,6 +1389,27 @@ void EventModelTest::testExtraProperties()
+     QVERIFY(returnedEvent.extraProperties().isEmpty());
+ }
+ 
++// Views read an event's extra properties through the model, as a map
++void EventModelTest::testExtraPropertiesRole()
++{
++    Event newEvent;
++    newEvent.setGroupId(group1.id());
++    newEvent.setType(Event::IMEvent);
++    newEvent.setDirection(Event::Inbound);
++    newEvent.setStartTime(QDateTime::currentDateTime().addSecs(7));
++    newEvent.setEndTime(newEvent.startTime());
++    newEvent.setLocalUid("/org/freedesktop/Telepathy/Account/gabble/jabber/dut_40localhost0");
++    newEvent.setRecipients(Recipient(newEvent.localUid(), "td@localhost"));
++    newEvent.setExtraProperty("testing", 42);
++    QVERIFY(DatabaseIO::instance()->addEvent(newEvent));
++
++    SingleEventModel model;
++    QVERIFY(model.getEventById(newEvent.id()));
++    QCOMPARE(model.roleNames().value(EventModel::ExtraPropertiesRole), QByteArray("extraProperties"));
++    QVariantMap properties = model.data(model.index(0, 0), EventModel::ExtraPropertiesRole).toMap();
++    QCOMPARE(properties.value("testing").toInt(), 42);
++}
++
+ void EventModelTest::testContactMatching_data()
+ {
+     QTest::addColumn<QString>("localId");
+diff --git a/tests/ut_eventmodel/eventmodeltest.h b/tests/ut_eventmodel/eventmodeltest.h
+index f63e701..ecd4fdf 100644
+--- a/tests/ut_eventmodel/eventmodeltest.h
++++ b/tests/ut_eventmodel/eventmodeltest.h
+@@ -53,6 +53,7 @@ private slots:
+     void testStreaming();
+     void testModifyInGroup();
+     void testExtraProperties();
++    void testExtraPropertiesRole();
+     void testContactMatching_data();
+     void testContactMatching();
+     void testAddNonDigitRemoteId_data();
+-- 
+2.56.1
+
