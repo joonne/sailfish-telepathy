@@ -27,7 +27,7 @@ Patch11:    0012-Fail-sign-in-when-the-UI-cannot-ask-the-user.patch
 Patch12:    0013-Fail-sign-in-when-the-session-ends-elsewhere.patch
 Patch13:    0014-Tell-Telegram-the-device-and-system-the-plugin-runs-on.patch
 Patch14:    0015-Read-reaction-lines-with-the-chat.patch
-Patch15:    0016-Read-reaction-lines-when-reactions-are-seen.patch
+Patch15:    0016-Read-reaction-lines-when-the-reactions-are-seen.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35
