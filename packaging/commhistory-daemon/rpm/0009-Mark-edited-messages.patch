@@ -1,0 +1,139 @@
+From c40ecae2f132772354b89874b98b7565c766771a Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 14 Dec 2026 23:59:43 +0200
+Subject: [PATCH] Mark edited messages
+
+A message superseded by another (Telepathy's "supersedes") gets the
+"edited" extra property, so views can tell it was edited. An edit whose
+original is not in the history stands in for it and is marked too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/supersede.cpp                   | 12 ++++++++++++
+ src/supersede.h                     | 13 +++++++++----
+ src/textchannellistener.cpp         |  6 ++----
+ tests/ut_supersede/ut_supersede.cpp | 23 +++++++++++++++++++++++
+ 4 files changed, 46 insertions(+), 8 deletions(-)
+
+diff --git a/src/supersede.cpp b/src/supersede.cpp
+index 827a206..872383d 100644
+--- a/src/supersede.cpp
++++ b/src/supersede.cpp
+@@ -12,10 +12,15 @@
+ 
+ namespace RTComLogger {
+ 
++namespace {
++const QString EDITED = QStringLiteral("edited");
++}
++
+ CommHistory::Event superseded(CommHistory::Event original,
+                               const CommHistory::Event &replacement, bool silent)
+ {
+     original.setFreeText(replacement.freeText());
++    original.setExtraProperty(EDITED, true);
+     if (!silent) {
+         original.setStartTime(replacement.startTime());
+         original.setIsRead(false);
+@@ -23,6 +28,13 @@ CommHistory::Event superseded(CommHistory::Event original,
+     return original;
+ }
+ 
++CommHistory::Event editStandingIn(CommHistory::Event edit, const QString &originalToken)
++{
++    edit.setMessageToken(originalToken);
++    edit.setExtraProperty(EDITED, true);
++    return edit;
++}
++
+ bool removableByToken(const CommHistory::Event &event)
+ {
+     return event.isValid() && event.type() == CommHistory::Event::IMEvent;
+diff --git a/src/supersede.h b/src/supersede.h
+index 4dd34b5..c0736b1 100644
+--- a/src/supersede.h
++++ b/src/supersede.h
+@@ -15,13 +15,18 @@
+ 
+ namespace RTComLogger {
+ 
+-// The original message as a message superseding it leaves it. A silent one is
+-// an edit (telepathy-haze): only the text changes, the message keeps its place
+-// and read state. Otherwise the replacement takes the original's place as a
+-// new, unread message.
++// The original message as a message superseding it leaves it, marked edited
++// (the "edited" extra property). A silent one is an edit (telepathy-haze):
++// only the text changes, the message keeps its place and read state.
++// Otherwise the replacement takes the original's place as a new, unread
++// message.
+ CommHistory::Event superseded(CommHistory::Event original,
+                               const CommHistory::Event &replacement, bool silent);
+ 
++// An edit whose original is not in the history, stored in its place: it takes
++// the original's token, so later edits find it, and is marked edited.
++CommHistory::Event editStandingIn(CommHistory::Event edit, const QString &originalToken);
++
+ // Whether a message deleted for everyone, found by its token, may be removed
+ // from the history: instant messages only.
+ bool removableByToken(const CommHistory::Event &event);
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 6a9a09c..035b54c 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -700,10 +700,8 @@ void TextChannelListener::handleMessages()
+                     CommHistory::Event originalEvent;
+                     getEventForToken(supersedes, QString(), m_Group.id(), originalEvent);
+                     if (!originalEvent.isValid()) {
+-                        // handle as a new message
+-                        // use original's message token to be able to handle updates
+-                        // for this message
+-                        event.setMessageToken(supersedes);
++                        // handle as a new message standing in for the original
++                        event = editStandingIn(event, supersedes);
+                         addEvents << event;
+                         addMessages << message;
+                         if (!silent) {
+diff --git a/tests/ut_supersede/ut_supersede.cpp b/tests/ut_supersede/ut_supersede.cpp
+index 90f9c23..5c96511 100644
+--- a/tests/ut_supersede/ut_supersede.cpp
++++ b/tests/ut_supersede/ut_supersede.cpp
+@@ -15,6 +15,7 @@
+ using namespace CommHistory;
+ using RTComLogger::superseded;
+ using RTComLogger::removableByToken;
++using RTComLogger::editStandingIn;
+ 
+ namespace {
+ 
+@@ -60,6 +61,28 @@ private slots:
+         QVERIFY(!replaced.isRead());
+     }
+ 
++    // A superseding message is an edit (Telepathy's "supersedes"): views can
++    // tell the message was edited.
++    void aSupersededMessageIsMarkedEdited()
++    {
++        const Event edited = superseded(message(QStringLiteral("See you at six"), 1000, true),
++                                        message(QStringLiteral("See you at seven"), 5000, false),
++                                        true);
++
++        QCOMPARE(edited.extraProperty(QStringLiteral("edited")), QVariant(true));
++    }
++
++    // An edit whose original is not in the history stands in for it: it takes
++    // the original's token, for later edits, and is marked edited.
++    void anEditWithoutItsOriginalStandsInForIt()
++    {
++        const Event edit = editStandingIn(message(QStringLiteral("See you at seven"), 5000, false),
++                                          QStringLiteral("original-token"));
++
++        QCOMPARE(edit.messageToken(), QStringLiteral("original-token"));
++        QCOMPARE(edit.extraProperty(QStringLiteral("edited")), QVariant(true));
++    }
++
+     // A message deleted for everyone goes from the history; only instant
+     // messages are deleted this way, never an SMS with the same token.
+     void onlyInstantMessagesAreRemovedByToken()
+-- 
+2.56.1
+
