@@ -47,6 +47,8 @@ cd "$dir"
 if [ "${CHROOT:-0}" = 1 ]; then
     exec sfdk engine exec "$here/chroot-rpmbuild.sh" "$package" "$target" "$@"
 fi
-sfdk -c target="$target" -c no-vcs-apply \
+# The spec names the upstream version: no-fix-version keeps sfdk from
+# rewriting it from this repository's git state when the tree has changes.
+sfdk -c target="$target" -c no-vcs-apply -c no-fix-version \
     -c output-dir="$here/RPMS" -c search-output-dir \
     build --prepare -- "$@"
