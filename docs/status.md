@@ -152,7 +152,13 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
 1. **D1, extra properties for views** — done 2026-12-14, libcommhistory 1.22.2.3 (patch 0002): `EventModel` has an `extraProperties` role. Installed; Messages works as before.
 2. **D2, sender names in groups** — done 2026-12-14: Haze 16 (patch 0023) and telepathy-signal 60 send the Telepathy `sender-nickname` header, which commhistoryd 1.17.4.8 (patch 0008) keeps as the `senderNickname` extra property. A Signal sender's first message waits up to 5 s for their profile name. Verified on the phone in Telegram and Signal groups, first messages included.
 3. **D3a, an "edited" flag** — done 2026-12-14, commhistoryd 1.17.4.9 (patch 0009): a message superseded by another gets the `edited` extra property, next to its other properties; an edit arriving before its original stands in for it, marked too. Verified on the phone with a Telegram edit made on the desktop. **D3b** — done 2026-12-15, telepathy-signal 61: Signal edits reach commhistoryd as silent `supersedes` messages in the sender's chat or the group's room, instead of telepathy-signal writing the history; an edit of a disappearing message disappears again once read. Verified on the phone with a Signal group edit.
-4. D4, media as message parts; D5, reactions on their message; D6, typing — planned.
+4. **D4, media as message parts** — the file's bytes travel in the Telepathy message, as the spec has it; commhistoryd keeps each one in the message's data folder, as for MMS, and `FsCleanup` removes it with the message.
+   - D4a, commhistoryd 1.17.4.10 (patch 0010) — done 2026-12-15: a received IM message's byte parts are kept in its data folder as its message parts, under safe names; deleting the message removes them (checked on the phone).
+   - D4b, Haze 17 (patch 0024) — done 2026-12-15: Telegram photos, stickers and files go with their message as parts. Group messages now save their media too; their photos had been stripped to empty messages (44 on the phone). Checked on the phone with a 1:1 and a group photo.
+   - D4c, telepathy-signal: each saved attachment as a part — next.
+   - Kept for now: the copies in `Pictures/…`, `Videos/…`, `Documents/…` (Gallery and file apps see them; Messages' sandbox reads only Pictures and commhistory), the "[image] saved in …" line (Messages' IM view shows text only), and disappearing messages' media not saved.
+   - Later, once a UI shows a message's parts, opens them with their handler and offers "save to device": Haze and telepathy-signal stop saving copies, so each file is stored once and goes with its message. Saving to the device is the UI's job; today that UI is the proprietary Messages app (a Jolla change, or the optional Patchmanager add-on, see [messages-integration.md](messages-integration.md)).
+5. D5, reactions on their message; D6, typing — planned.
 
 ## Order
 

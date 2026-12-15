@@ -1,0 +1,411 @@
+From ef11f0ad429fc5e13360b6930384ba32bc1559d8 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 15 Dec 2026 10:34:38 +0200
+Subject: [PATCH] Keep the files sent with instant messages
+
+A received message's parts whose content is bytes (Telepathy's Messages
+interface) are files sent with it. Each is kept in the message's data
+folder, as an MMS message's parts are, under its last name without
+leading dots, and becomes one of the event's message parts. FsCleanup
+removes the folder with the message.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/attachments.cpp                           |  75 +++++++++++
+ src/attachments.h                             |  41 ++++++
+ src/src.pro                                   |   2 +
+ src/textchannellistener.cpp                   |  15 +++
+ tests/tests.pro                               |   1 +
+ tests/ut_attachments/ut_attachments.cpp       | 126 ++++++++++++++++++
+ tests/ut_attachments/ut_attachments.pro       |  10 ++
+ .../ut_textchannellistener.pro                |   2 +
+ 8 files changed, 272 insertions(+)
+ create mode 100644 src/attachments.cpp
+ create mode 100644 src/attachments.h
+ create mode 100644 tests/ut_attachments/ut_attachments.cpp
+ create mode 100644 tests/ut_attachments/ut_attachments.pro
+
+diff --git a/src/attachments.cpp b/src/attachments.cpp
+new file mode 100644
+index 0000000..eebcda5
+--- /dev/null
++++ b/src/attachments.cpp
+@@ -0,0 +1,75 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "attachments.h"
++
++#include <QDir>
++#include <QFile>
++#include <QRegularExpression>
++#include <QSet>
++
++namespace RTComLogger {
++
++namespace {
++
++// The identifier's last name, without leading dots, so the file stays in its
++// folder; the attachment's place in the message when nothing is left.
++QString fileName(const QString &identifier, int place)
++{
++    QString name = identifier.section(QRegularExpression(QStringLiteral("[/\\\\]")), -1);
++    while (name.startsWith(QLatin1Char('.')))
++        name.remove(0, 1);
++    return name.isEmpty() ? QStringLiteral("part%1").arg(place) : name;
++}
++
++} // namespace
++
++QList<Attachment> attachmentsOf(const Tp::MessagePartList &parts)
++{
++    QList<Attachment> attachments;
++    for (int i = 1; i < parts.size(); ++i) {
++        const QVariant content = parts[i].value(QStringLiteral("content")).variant();
++        if (content.type() != QVariant::ByteArray)
++            continue;
++        Attachment attachment;
++        attachment.identifier = parts[i].value(QStringLiteral("identifier")).variant().toString();
++        attachment.contentType = parts[i].value(QStringLiteral("content-type")).variant().toString();
++        attachment.content = content.toByteArray();
++        attachments << attachment;
++    }
++    return attachments;
++}
++
++QList<CommHistory::MessagePart> storedAttachments(const QString &folder,
++                                                  const QList<Attachment> &attachments)
++{
++    QList<CommHistory::MessagePart> parts;
++    QSet<QString> taken;
++    QDir().mkpath(folder);
++    for (int i = 0; i < attachments.size(); ++i) {
++        const Attachment &attachment = attachments[i];
++        QString name = fileName(attachment.identifier, i + 1);
++        if (taken.contains(name))
++            name = QStringLiteral("%1-%2").arg(i + 1).arg(name);
++        taken << name;
++        const QString path = folder + name;
++        QFile file(path);
++        if (!file.open(QIODevice::WriteOnly) || file.write(attachment.content) != attachment.content.size())
++            continue;
++        CommHistory::MessagePart part;
++        part.setContentId(name);
++        part.setContentType(attachment.contentType);
++        part.setPath(path);
++        parts << part;
++    }
++    return parts;
++}
++
++} // namespace RTComLogger
+diff --git a/src/attachments.h b/src/attachments.h
+new file mode 100644
+index 0000000..9a08969
+--- /dev/null
++++ b/src/attachments.h
+@@ -0,0 +1,41 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef ATTACHMENTS_H
++#define ATTACHMENTS_H
++
++#include <QByteArray>
++#include <QList>
++#include <QString>
++
++#include <CommHistory/MessagePart>
++#include <TelepathyQt/Types>
++
++namespace RTComLogger {
++
++// A file sent with a message: a Telepathy message part whose content is bytes.
++struct Attachment
++{
++    QString identifier;
++    QString contentType;
++    QByteArray content;
++};
++
++// The files sent with a message, from its parts (the first is its header).
++QList<Attachment> attachmentsOf(const Tp::MessagePartList &parts);
++
++// Keeps each file in the message's folder (made when missing), as an MMS
++// message's parts are kept, and gives the message parts naming them.
++QList<CommHistory::MessagePart> storedAttachments(const QString &folder,
++                                                  const QList<Attachment> &attachments);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index eb14bcd..b626920 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -57,6 +57,7 @@ HEADERS += logger.h \
+            readannouncer.h \
+            supersede.h \
+            sendernickname.h \
++           attachments.h \
+            historyservice.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+@@ -87,6 +88,7 @@ SOURCES += main.cpp \
+            readannouncer.cpp \
+            supersede.cpp \
+            sendernickname.cpp \
++           attachments.cpp \
+            historyservice.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 035b54c..d6bee3b 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -39,6 +39,7 @@
+ #include <CommHistory/SingleEventModel>
+ #include <CommHistory/DatabaseIO>
+ #include <CommHistory/ConversationModel>
++#include <CommHistory/commhistorydatabasepath.h>
+ 
+ // Telepathy
+ #include <TelepathyQt/TextChannel>
+@@ -66,6 +67,7 @@
+ #include "groupmatch.h"
+ #include "supersede.h"
+ #include "sendernickname.h"
++#include "attachments.h"
+ #include "notificationmanager.h"
+ #include "locstrings.h"
+ #include "constants.h"
+@@ -596,6 +598,8 @@ void TextChannelListener::handleMessages()
+ {
+     QList<CommHistory::Event> scrollbackEvents;
+     QList<CommHistory::Event> addEvents;
++    // the files sent with added events, by their place in addEvents
++    QHash<int, QList<Attachment> > addAttachments;
+     QHash<int, QList<CommHistory::Event> > modifyEvents; // separate list for each group
+     QList<Tp::ReceivedMessage> processedMessages;
+     QList<Tp::ReceivedMessage> addMessages;
+@@ -723,6 +727,9 @@ void TextChannelListener::handleMessages()
+                     if (message.isScrollback()) {
+                         scrollbackEvents << event;
+                     } else {
++                        const QList<Attachment> attachments = attachmentsOf(message.parts());
++                        if (!attachments.isEmpty())
++                            addAttachments.insert(addEvents.size(), attachments);
+                         addEvents << event;
+                     }
+                     addMessages << message;
+@@ -799,6 +806,14 @@ void TextChannelListener::handleMessages()
+             processedMessages << addMessages;
+             foreach (CommHistory::Event e, addEvents)
+                 m_EventTokens.insertMulti(e.id(), e.messageToken());
++            // a message's files are kept in its folder, which needs its ID
++            for (auto i = addAttachments.constBegin(); i != addAttachments.constEnd(); ++i) {
++                CommHistory::Event event = addEvents.at(i.key());
++                event.setMessageParts(storedAttachments(CommHistoryDatabasePath::dataDir(event.id()),
++                                                        i.value()));
++                if (!eventModel().modifyEvent(event))
++                    qWarning() << "Keeping the files of event" << event.id() << "failed";
++            }
+         } else {
+             qWarning() << "Adding events failed";
+         }
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 55da956..ff520ff 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -27,6 +27,7 @@ SUBDIRS = ut_groupmatch \
+           ut_readannouncement \
+           ut_supersede \
+           ut_sendernickname \
++          ut_attachments \
+           ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+diff --git a/tests/ut_attachments/ut_attachments.cpp b/tests/ut_attachments/ut_attachments.cpp
+new file mode 100644
+index 0000000..71ea68d
+--- /dev/null
++++ b/tests/ut_attachments/ut_attachments.cpp
+@@ -0,0 +1,126 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "attachments.h"
++
++#include <QtTest>
++#include <QTemporaryDir>
++
++using RTComLogger::Attachment;
++using RTComLogger::attachmentsOf;
++using RTComLogger::storedAttachments;
++
++namespace {
++
++Tp::MessagePart part(const QString &type, const QVariant &content, const QString &identifier)
++{
++    Tp::MessagePart part;
++    part[QStringLiteral("content-type")] = QDBusVariant(type);
++    part[QStringLiteral("content")] = QDBusVariant(content);
++    if (!identifier.isEmpty())
++        part[QStringLiteral("identifier")] = QDBusVariant(identifier);
++    return part;
++}
++
++} // namespace
++
++class Ut_Attachments : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // A part whose content is bytes is a file sent with the message (the
++    // Telepathy Messages interface); text parts are the message's text.
++    void bytePartsAreTheMessagesAttachments()
++    {
++        const Tp::MessagePartList parts{
++            Tp::MessagePart(),
++            part(QStringLiteral("text/plain"), QStringLiteral("Look"), QString()),
++            part(QStringLiteral("image/jpeg"), QByteArray("jpeg"), QStringLiteral("view.jpg"))};
++
++        const QList<Attachment> attachments = attachmentsOf(parts);
++
++        QCOMPARE(attachments.size(), 1);
++        QCOMPARE(attachments[0].identifier, QStringLiteral("view.jpg"));
++        QCOMPARE(attachments[0].contentType, QStringLiteral("image/jpeg"));
++        QCOMPARE(attachments[0].content, QByteArray("jpeg"));
++    }
++
++    // Each file is kept in the message's folder, as an MMS message's parts
++    // are, and becomes one of its parts.
++    void attachmentsAreKeptInTheMessagesFolder()
++    {
++        QTemporaryDir root;
++        const QString folder = root.path() + QStringLiteral("/17/");
++
++        const QList<CommHistory::MessagePart> parts = storedAttachments(
++            folder, {Attachment{QStringLiteral("view.jpg"), QStringLiteral("image/jpeg"), QByteArray("jpeg")}});
++
++        QCOMPARE(parts.size(), 1);
++        QCOMPARE(parts[0].contentId(), QStringLiteral("view.jpg"));
++        QCOMPARE(parts[0].contentType(), QStringLiteral("image/jpeg"));
++        QCOMPARE(parts[0].path(), folder + QStringLiteral("view.jpg"));
++        QFile file(parts[0].path());
++        QVERIFY(file.open(QIODevice::ReadOnly));
++        QCOMPARE(file.readAll(), QByteArray("jpeg"));
++    }
++
++    // The identifier comes from the sender: a file is kept only in the
++    // message's folder, under its last name without leading dots, or its
++    // place in the message when nothing is left.
++    void anAttachmentStaysInTheMessagesFolder_data()
++    {
++        QTest::addColumn<QString>("identifier");
++        QTest::addColumn<QString>("name");
++        QTest::newRow("a path") << QStringLiteral("../../escape.jpg") << QStringLiteral("escape.jpg");
++        QTest::newRow("a Windows path") << QStringLiteral("C:\\x\\view.jpg") << QStringLiteral("view.jpg");
++        QTest::newRow("hidden") << QStringLiteral(".profile") << QStringLiteral("profile");
++        QTest::newRow("dots") << QStringLiteral("..") << QStringLiteral("part1");
++        QTest::newRow("none") << QString() << QStringLiteral("part1");
++    }
++
++    void anAttachmentStaysInTheMessagesFolder()
++    {
++        QFETCH(QString, identifier);
++        QFETCH(QString, name);
++        QTemporaryDir root;
++        const QString folder = root.path() + QStringLiteral("/17/");
++
++        const QList<CommHistory::MessagePart> parts = storedAttachments(
++            folder, {Attachment{identifier, QStringLiteral("image/jpeg"), QByteArray("jpeg")}});
++
++        QCOMPARE(parts.size(), 1);
++        QCOMPARE(parts[0].path(), folder + name);
++        QCOMPARE(parts[0].contentId(), name);
++        QVERIFY(QFile::exists(folder + name));
++    }
++
++    // Two files of one message may share a name: the later one gets its
++    // place in the message before it.
++    void filesWithTheSameNameAreBothKept()
++    {
++        QTemporaryDir root;
++        const QString folder = root.path() + QStringLiteral("/17/");
++
++        const QList<CommHistory::MessagePart> parts = storedAttachments(
++            folder, {Attachment{QStringLiteral("image.jpg"), QStringLiteral("image/jpeg"), QByteArray("one")},
++                     Attachment{QStringLiteral("image.jpg"), QStringLiteral("image/jpeg"), QByteArray("two")}});
++
++        QCOMPARE(parts.size(), 2);
++        QCOMPARE(parts[0].path(), folder + QStringLiteral("image.jpg"));
++        QCOMPARE(parts[1].path(), folder + QStringLiteral("2-image.jpg"));
++        QFile first(parts[0].path());
++        QVERIFY(first.open(QIODevice::ReadOnly));
++        QCOMPARE(first.readAll(), QByteArray("one"));
++    }
++};
++
++QTEST_GUILESS_MAIN(Ut_Attachments)
++#include "ut_attachments.moc"
+diff --git a/tests/ut_attachments/ut_attachments.pro b/tests/ut_attachments/ut_attachments.pro
+new file mode 100644
+index 0000000..ebd7b31
+--- /dev/null
++++ b/tests/ut_attachments/ut_attachments.pro
+@@ -0,0 +1,10 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_attachments
++PKGCONFIG += TelepathyQt5
++
++HEADERS += $$COMMHISTORYDSRCDIR/attachments.h
++SOURCES += ut_attachments.cpp \
++           $$COMMHISTORYDSRCDIR/attachments.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index 88f6784..167b92b 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -44,12 +44,14 @@ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+                 $$COMMHISTORYDSRCDIR/groupmatch.cpp \
+                 $$COMMHISTORYDSRCDIR/supersede.cpp \
+                 $$COMMHISTORYDSRCDIR/sendernickname.cpp \
++                $$COMMHISTORYDSRCDIR/attachments.cpp \
+                 $$COMMHISTORYDSRCDIR/channellistener.cpp
+ 
+ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
+                 $$COMMHISTORYDSRCDIR/groupmatch.h \
+                 $$COMMHISTORYDSRCDIR/supersede.h \
+                 $$COMMHISTORYDSRCDIR/sendernickname.h \
++                $$COMMHISTORYDSRCDIR/attachments.h \
+                 $$COMMHISTORYDSRCDIR/channellistener.h
+ 
+ HEADERS     += ut_textchannellistener.h \
+-- 
+2.56.1
+
