@@ -160,6 +160,7 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
    - Later, once a UI shows a message's parts, opens them with their handler and offers "save to device": Haze and telepathy-signal stop saving copies, so each file is stored once and goes with its message. Saving to the device is the UI's job; today that UI is the proprietary Messages app (a Jolla change, or the optional Patchmanager add-on, see [messages-integration.md](messages-integration.md)).
 5. **D5, reactions on their message** — a reaction comes as a message whose header names the reacted message's token (`x-reaction-to`) and the emoji (`x-reaction`, empty to take it away); the Telepathy spec has no reaction keys, so these are our extension.
    - D5a, commhistoryd 1.17.4.11 (patch 0011) — done 2026-12-15: the reaction is kept in the reacted message's `reactions` extra property (a JSON object of reactor ID and emoji); the reaction's line is stored as before, a removal adds none. Edits and reactions handled in one pass build on each other. Installed; nothing sends the headers yet.
+   - A history refetch, seen 2026-12-15 — fixed, tdlib-purple 23 (patch 0017): when the last message seen in a chat had been deleted elsewhere, the gap fetch did not find it and delivered up to 100 old messages again as new (88 in the chat with ourselves, removed by hand). It now stops at the last one seen or the first older one. Installed; device check of a new gap pending.
    - D5b, telepathy-signal; D5c, tdlib-purple and Haze — next.
 6. D6, typing — planned.
 

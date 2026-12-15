@@ -1,0 +1,157 @@
+From 73652c1da23d245b70480468bcf40f5793cc8dee Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 15 Dec 2026 14:21:07 +0200
+Subject: [PATCH] Stop fetching skipped messages at the last one seen or before
+
+After a gap, the chat's history was fetched back until the last message
+seen before it. When that message had been deleted since, it was never
+met: up to 100 earlier messages were shown again as new. Message IDs
+grow within a chat, so the fetch now stops at the first message at or
+before the last one seen.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt            |  1 +
+ history-gap.cpp           |  6 ++++++
+ history-gap.h             | 12 ++++++++++++
+ receiving.cpp             |  5 +++--
+ test/CMakeLists.txt       | 13 +++++++++++++
+ test/history-gap-test.cpp | 27 +++++++++++++++++++++++++++
+ 6 files changed, 62 insertions(+), 2 deletions(-)
+ create mode 100644 history-gap.cpp
+ create mode 100644 history-gap.h
+ create mode 100644 test/history-gap-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4e9d587..ce9edbf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -73,6 +73,7 @@ add_library(telegram-tdlib SHARED
+     message-edit.cpp
+     login-step.cpp
+     last-update.cpp
++    history-gap.cpp
+     client-info.cpp
+     message-reaction.cpp
+     outgoing-tokens.cpp
+diff --git a/history-gap.cpp b/history-gap.cpp
+new file mode 100644
+index 0000000..a0d3cf3
+--- /dev/null
++++ b/history-gap.cpp
+@@ -0,0 +1,6 @@
++#include "history-gap.h"
++
++bool closesHistoryGap(MessageId message, MessageId lastSeen)
++{
++    return lastSeen.valid() && !(lastSeen < message);
++}
+diff --git a/history-gap.h b/history-gap.h
+new file mode 100644
+index 0000000..40a061e
+--- /dev/null
++++ b/history-gap.h
+@@ -0,0 +1,12 @@
++#ifndef _HISTORY_GAP_H
++#define _HISTORY_GAP_H
++
++#include "identifiers.h"
++
++// Whether a message met going back through a chat's history closes the gap
++// since the last message seen: it is that message or an older one. The last
++// one seen may have been deleted since, so it is not looked for itself;
++// message IDs grow within a chat.
++bool closesHistoryGap(MessageId message, MessageId lastSeen);
++
++#endif
+diff --git a/receiving.cpp b/receiving.cpp
+index f0f1f0d..28e0062 100644
+--- a/receiving.cpp
++++ b/receiving.cpp
+@@ -1,4 +1,5 @@
+ #include "receiving.h"
++#include "history-gap.h"
+ #include "client-utils.h"
+ #include "format.h"
+ #include "purple-info.h"
+@@ -1116,8 +1117,8 @@ static void fetchHistoryResponse(TdAccountData &account, ChatId chatId, MessageI
+                 purple_debug_warning(config::pluginId, "Erroneous message in history, stopping\n");
+                 break;
+             }
+-            if (stopAt.valid() && (getId(*message) == stopAt)) {
+-                purple_debug_misc(config::pluginId, "Found message %" G_GINT64_FORMAT ", stopping\n",
++            if (closesHistoryGap(getId(*message), stopAt)) {
++                purple_debug_misc(config::pluginId, "Reached message %" G_GINT64_FORMAT ", stopping\n",
+                                   stopAt.value());
+                 break;
+             }
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 1ce22d3..c1be9c2 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -31,6 +31,7 @@ add_executable(tests EXCLUDE_FROM_ALL
+     ${CMAKE_BINARY_DIR}/config.cpp
+     ../client-utils.cpp
+     ../receiving.cpp
++    ../history-gap.cpp
+     ../format.cpp
+     ../sticker.cpp
+     ../file-transfer.cpp
+@@ -132,9 +133,21 @@ target_include_directories(last-update-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(last-update-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests last-update-tests)
+ 
++# Where fetching a chat's skipped messages stops.
++add_executable(history-gap-tests EXCLUDE_FROM_ALL
++    history-gap-test.cpp
++    ../history-gap.cpp
++    ../identifiers.cpp
++)
++set_property(TARGET history-gap-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(history-gap-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(history-gap-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests history-gap-tests)
++
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/login-step-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/last-update-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/history-gap-tests
+     DEPENDS unit-tests)
+diff --git a/test/history-gap-test.cpp b/test/history-gap-test.cpp
+new file mode 100644
+index 0000000..819d988
+--- /dev/null
++++ b/test/history-gap-test.cpp
+@@ -0,0 +1,27 @@
++#include "history-gap.h"
++#include <gtest/gtest.h>
++
++namespace {
++MessageId id(const char *value) { return MessageId::fromString(value); }
++}
++
++TEST(HistoryGap, TheLastSeenMessageClosesIt)
++{
++    EXPECT_TRUE(closesHistoryGap(id("3"), id("3")));
++}
++
++TEST(HistoryGap, AnOlderMessageClosesIt)
++{
++    // the last seen message was deleted since
++    EXPECT_TRUE(closesHistoryGap(id("2"), id("3")));
++}
++
++TEST(HistoryGap, NewerMessagesAreInIt)
++{
++    EXPECT_FALSE(closesHistoryGap(id("4"), id("3")));
++}
++
++TEST(HistoryGap, WithoutALastSeenMessageNothingClosesIt)
++{
++    EXPECT_FALSE(closesHistoryGap(id("2"), MessageId::invalid));
++}
+-- 
+2.56.1
+
