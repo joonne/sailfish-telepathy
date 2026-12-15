@@ -1,0 +1,588 @@
+From 7f31ee662329f9eba65bcd5d91b296f987f3b0b9 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 15 Dec 2026 13:43:01 +0200
+Subject: [PATCH] Keep reactions on the message they react to
+
+A received message whose header names another message by its token in
+"x-reaction-to", with the emoji in "x-reaction", is a reaction: it is
+kept in the reacted message's "reactions" extra property, a JSON object
+of each reactor's remote ID and emoji. A new reaction replaces the
+reactor's earlier one; an empty emoji takes it away and adds no line.
+The reaction's own message is stored as before.
+
+Edits and reactions handled in the same pass over a channel's messages
+build on each other's changes to a message instead of the stored copy.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/reactions.cpp                             |  51 +++++++
+ src/reactions.h                               |  39 +++++
+ src/src.pro                                   |   2 +
+ src/textchannellistener.cpp                   |  52 ++++++-
+ src/textchannellistener.h                     |   5 +
+ tests/tests.pro                               |   1 +
+ tests/ut_reactions/ut_reactions.cpp           |  98 ++++++++++++
+ tests/ut_reactions/ut_reactions.pro           |  10 ++
+ .../ut_textchannellistener.cpp                | 139 ++++++++++++++++++
+ .../ut_textchannellistener.h                  |   2 +
+ .../ut_textchannellistener.pro                |   2 +
+ 11 files changed, 398 insertions(+), 3 deletions(-)
+ create mode 100644 src/reactions.cpp
+ create mode 100644 src/reactions.h
+ create mode 100644 tests/ut_reactions/ut_reactions.cpp
+ create mode 100644 tests/ut_reactions/ut_reactions.pro
+
+diff --git a/src/reactions.cpp b/src/reactions.cpp
+new file mode 100644
+index 0000000..0b1ad43
+--- /dev/null
++++ b/src/reactions.cpp
+@@ -0,0 +1,51 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "reactions.h"
++
++#include <QJsonDocument>
++#include <QJsonObject>
++
++namespace RTComLogger {
++
++namespace {
++const QString REACTIONS = QStringLiteral("reactions");
++const QString REACTION_TO = QStringLiteral("x-reaction-to");
++const QString REACTION = QStringLiteral("x-reaction");
++
++QString headerText(const Tp::MessagePart &header, const QString &key)
++{
++    return header.value(key).variant().toString();
++}
++}
++
++Reaction reactionOf(const Tp::MessagePart &header)
++{
++    return Reaction{headerText(header, REACTION_TO), headerText(header, REACTION)};
++}
++
++CommHistory::Event reactedTo(CommHistory::Event target, const QString &reactor,
++                             const QString &emoji)
++{
++    QJsonObject reactions = QJsonDocument::fromJson(
++        target.extraProperty(REACTIONS).toString().toUtf8()).object();
++    if (emoji.isEmpty())
++        reactions.remove(reactor);
++    else
++        reactions.insert(reactor, emoji);
++    if (reactions.isEmpty())
++        target.removeExtraProperty(REACTIONS);
++    else
++        target.setExtraProperty(REACTIONS,
++                                QString::fromUtf8(QJsonDocument(reactions).toJson(QJsonDocument::Compact)));
++    return target;
++}
++
++} // namespace RTComLogger
+diff --git a/src/reactions.h b/src/reactions.h
+new file mode 100644
+index 0000000..f9f9f4c
+--- /dev/null
++++ b/src/reactions.h
+@@ -0,0 +1,39 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef REACTIONS_H
++#define REACTIONS_H
++
++#include <CommHistory/Event>
++#include <TelepathyQt/Constants>
++#include <TelepathyQt/Types>
++
++namespace RTComLogger {
++
++// A reaction a received message brings: its header's "x-reaction-to" names
++// the message reacted to by its token, "x-reaction" the emoji, empty when
++// the reaction is taken away. The target is empty for any other message.
++struct Reaction
++{
++    QString target;
++    QString emoji;
++};
++
++Reaction reactionOf(const Tp::MessagePart &header);
++
++// The message reacted to, with the reactor's emoji kept in its "reactions"
++// extra property: a JSON object of each reactor's remote ID and emoji. An
++// empty emoji takes the reactor's reaction away.
++CommHistory::Event reactedTo(CommHistory::Event target, const QString &reactor,
++                             const QString &emoji);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index b626920..02ed4ad 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -56,6 +56,7 @@ HEADERS += logger.h \
+            readannouncement.h \
+            readannouncer.h \
+            supersede.h \
++           reactions.h \
+            sendernickname.h \
+            attachments.h \
+            historyservice.h \
+@@ -87,6 +88,7 @@ SOURCES += main.cpp \
+            readannouncement.cpp \
+            readannouncer.cpp \
+            supersede.cpp \
++           reactions.cpp \
+            sendernickname.cpp \
+            attachments.cpp \
+            historyservice.cpp \
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index d6bee3b..e181c98 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -66,6 +66,7 @@
+ #include "textchannellistener.h"
+ #include "groupmatch.h"
+ #include "supersede.h"
++#include "reactions.h"
+ #include "sendernickname.h"
+ #include "attachments.h"
+ #include "notificationmanager.h"
+@@ -197,6 +198,19 @@ QString supersedesToken(const Tp::MessagePart &header)
+     return partValue<QString>(header, SUPERSEDES_TOKEN);
+ }
+ 
++// Puts an event among those to modify, in place of an earlier change to it
++void toModify(QHash<int, QList<CommHistory::Event> > &modifyEvents, const CommHistory::Event &event)
++{
++    QList<CommHistory::Event> &changed = modifyEvents[event.groupId()];
++    for (CommHistory::Event &earlier : changed) {
++        if (earlier.id() == event.id()) {
++            earlier = event;
++            return;
++        }
++    }
++    changed << event;
++}
++
+ uint pendingId(const Tp::ReceivedMessage &message)
+ {
+     return partValue<uint>(message.header(), PENDING_MESSAGE_ID_PROPERTY_NAME, 0u);
+@@ -699,10 +713,30 @@ void TextChannelListener::handleMessages()
+             } else {
+                 QString supersedes = supersedesToken(message.header());
+                 bool silent = message.isSilent();
++                const Reaction reaction = reactionOf(message.header());
++
++                if (!reaction.target.isEmpty()) {
++                    // kept on the message reacted to
++                    CommHistory::Event target = latestForToken(reaction.target, modifyEvents);
++                    if (target.isValid()) {
++                        target = reactedTo(target, event.recipients().value(0).remoteUid(),
++                                           reaction.emoji);
++                        toModify(modifyEvents, target);
++                    }
++                    if (reaction.emoji.isEmpty()) {
++                        // taking a reaction away adds no line
++                        if (target.isValid()) {
++                            modifyMessages[target.groupId()] << message;
++                            modifyTokens[target.groupId()].insertMulti(target.id(), message.messageToken());
++                        } else {
++                            processedMessages << message;
++                        }
++                        break;
++                    }
++                }
+ 
+                 if (!supersedes.isEmpty()) {
+-                    CommHistory::Event originalEvent;
+-                    getEventForToken(supersedes, QString(), m_Group.id(), originalEvent);
++                    CommHistory::Event originalEvent = latestForToken(supersedes, modifyEvents);
+                     if (!originalEvent.isValid()) {
+                         // handle as a new message standing in for the original
+                         event = editStandingIn(event, supersedes);
+@@ -715,7 +749,7 @@ void TextChannelListener::handleMessages()
+                         //update message: a silent one is an edit in place
+                         originalEvent = superseded(originalEvent, event, silent);
+ 
+-                        modifyEvents[event.groupId()] << originalEvent;
++                        toModify(modifyEvents, originalEvent);
+                         modifyMessages[event.groupId()] << message;
+                         modifyTokens[event.groupId()].insertMulti(originalEvent.id(),originalEvent.messageToken());
+ 
+@@ -842,6 +876,18 @@ void TextChannelListener::handleMessages()
+     }
+ }
+ 
++CommHistory::Event TextChannelListener::latestForToken(
++    const QString &token, const QHash<int, QList<CommHistory::Event> > &modifyEvents)
++{
++    for (const CommHistory::Event &event : modifyEvents.value(m_Group.id())) {
++        if (event.messageToken() == token)
++            return event;
++    }
++    CommHistory::Event stored;
++    getEventForToken(token, QString(), m_Group.id(), stored);
++    return stored;
++}
++
+ CommHistory::ConversationModel& TextChannelListener::conversationModel()
+ {
+     if (!m_pConversationModel) {
+diff --git a/src/textchannellistener.h b/src/textchannellistener.h
+index c745cf6..7d75f8e 100644
+--- a/src/textchannellistener.h
++++ b/src/textchannellistener.h
+@@ -53,6 +53,7 @@ namespace Tp {
+ namespace RTComLogger
+ {
+ 
++
+ /*!
+  * \class TextChannelListener
+  * \brief class responsible for listening and logging activity on a text channel
+@@ -160,6 +161,10 @@ private:
+     bool getEventForToken(const QString &token, const QString &mmsId,
+                           int groupId, CommHistory::Event &event);
+     bool getEventById(int eventId, CommHistory::Event &event);
++    // The message with this token as a pass over received messages leaves
++    // it so far: changed earlier in the pass, or else as stored.
++    CommHistory::Event latestForToken(const QString &token,
++                                      const QHash<int, QList<CommHistory::Event> > &modifyEvents);
+ 
+     void saveMessage(CommHistory::Event &event);
+     virtual void finishedWithError(const QString& errorName, const QString& errorMessage);
+diff --git a/tests/tests.pro b/tests/tests.pro
+index ff520ff..6ba3367 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -28,6 +28,7 @@ SUBDIRS = ut_groupmatch \
+           ut_supersede \
+           ut_sendernickname \
+           ut_attachments \
++          ut_reactions \
+           ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+diff --git a/tests/ut_reactions/ut_reactions.cpp b/tests/ut_reactions/ut_reactions.cpp
+new file mode 100644
+index 0000000..3f82385
+--- /dev/null
++++ b/tests/ut_reactions/ut_reactions.cpp
+@@ -0,0 +1,98 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "reactions.h"
++
++#include <QtTest>
++#include <QJsonDocument>
++#include <QJsonObject>
++
++using namespace CommHistory;
++using RTComLogger::Reaction;
++using RTComLogger::reactedTo;
++using RTComLogger::reactionOf;
++
++namespace {
++
++const QString REACTIONS = QStringLiteral("reactions");
++
++QJsonObject reactionsOf(const Event &event)
++{
++    return QJsonDocument::fromJson(event.extraProperty(REACTIONS).toString().toUtf8()).object();
++}
++
++Tp::MessagePart header(const QVariantMap &values)
++{
++    Tp::MessagePart header;
++    for (auto i = values.constBegin(); i != values.constEnd(); ++i)
++        header[i.key()] = QDBusVariant(i.value());
++    return header;
++}
++
++} // namespace
++
++class Ut_Reactions : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // A reaction is kept on the message it reacts to, under its reactor.
++    void aReactionIsKeptOnItsMessage()
++    {
++        const Event target = reactedTo(Event(), QStringLiteral("ada"), QStringLiteral("👍"));
++
++        QCOMPARE(reactionsOf(target), QJsonObject({{QStringLiteral("ada"), QStringLiteral("👍")}}));
++    }
++
++    // Each reactor has one reaction on a message: a new one replaces theirs,
++    // and leaves the others'.
++    void eachReactorHasOneReaction()
++    {
++        Event target = reactedTo(Event(), QStringLiteral("ada"), QStringLiteral("👍"));
++        target = reactedTo(target, QStringLiteral("bo"), QStringLiteral("❤️"));
++        target = reactedTo(target, QStringLiteral("ada"), QStringLiteral("😂"));
++
++        QCOMPARE(reactionsOf(target), QJsonObject({{QStringLiteral("ada"), QStringLiteral("😂")},
++                                                   {QStringLiteral("bo"), QStringLiteral("❤️")}}));
++    }
++
++    // An empty emoji takes the reactor's reaction away; once none is left the
++    // message has no reactions at all.
++    void anEmptyEmojiTakesTheReactionAway()
++    {
++        Event target = reactedTo(Event(), QStringLiteral("ada"), QStringLiteral("👍"));
++        target = reactedTo(target, QStringLiteral("bo"), QStringLiteral("❤️"));
++
++        target = reactedTo(target, QStringLiteral("ada"), QString());
++        QCOMPARE(reactionsOf(target), QJsonObject({{QStringLiteral("bo"), QStringLiteral("❤️")}}));
++
++        target = reactedTo(target, QStringLiteral("bo"), QString());
++        QVERIFY(!target.extraProperties().contains(REACTIONS));
++    }
++
++    // A message whose header names a message it reacts to brings a reaction.
++    void theHeaderNamesTheReaction()
++    {
++        const Reaction reaction = reactionOf(header({{QStringLiteral("x-reaction-to"), QStringLiteral("t1")},
++                                                     {QStringLiteral("x-reaction"), QStringLiteral("👍")}}));
++
++        QCOMPARE(reaction.target, QStringLiteral("t1"));
++        QCOMPARE(reaction.emoji, QStringLiteral("👍"));
++    }
++
++    // Any other message brings none.
++    void otherMessagesBringNoReaction()
++    {
++        QVERIFY(reactionOf(header({{QStringLiteral("message-token"), QStringLiteral("t2")}})).target.isEmpty());
++    }
++};
++
++QTEST_GUILESS_MAIN(Ut_Reactions)
++#include "ut_reactions.moc"
+diff --git a/tests/ut_reactions/ut_reactions.pro b/tests/ut_reactions/ut_reactions.pro
+new file mode 100644
+index 0000000..e3d2cb8
+--- /dev/null
++++ b/tests/ut_reactions/ut_reactions.pro
+@@ -0,0 +1,10 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_reactions
++PKGCONFIG += TelepathyQt5
++
++HEADERS += $$COMMHISTORYDSRCDIR/reactions.h
++SOURCES += ut_reactions.cpp \
++           $$COMMHISTORYDSRCDIR/reactions.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.cpp b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+index 8f2e0f3..1f8350a 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.cpp
++++ b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+@@ -1207,4 +1207,143 @@ void Ut_TextChannelListener::supersedes()
+     QCOMPARE(nm->postedNotifications.last().chatType, CommHistory::Group::ChatTypeP2P);
+ }
+ 
++// A reaction is kept on the message it reacts to (the "reactions" extra
++// property) and told of by its own silent line; taking it away changes the
++// message and adds no line.
++void Ut_TextChannelListener::reactions()
++{
++    NotificationManager *nm = NotificationManager::instance();
++    QVERIFY(nm);
++    nm->postedNotifications.clear();
++
++    Tp::ConnectionPtr conn(new Tp::Connection());
++    conn->ut_setIsReady(true);
++    Tp::AccountPtr acc(new Tp::Account(conn, IM_ACCOUNT_PATH));
++    Tp::ChannelPtr ch(new Tp::TextChannel(IM_CHANNEL_PATH));
++    ch->ut_setIsRequested(false);
++    ch->ut_setTargetHandleType(Tp::HandleTypeContact);
++    ch->ut_setTargetHandle(TARGET_HANDLE);
++    QVariantMap immProp;
++    immProp.insert(TELEPATHY_INTERFACE_CHANNEL ".TargetID", IM_USERNAME);
++    ch->ut_setImmutableProperties(immProp);
++    ch->ut_setConnection(conn);
++
++    Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++    TextChannelListener tcl(acc, ch, ctx);
++    waitInvocationContext(ctx, 5000);
++    QVERIFY(ctx->isFinished());
++    QVERIFY(!ctx->isError());
++
++    Tp::ContactPtr sender(new Tp::Contact());
++    sender->ut_setHandle(22);
++    sender->ut_setId(IM_USERNAME);
++    QSignalSpy eventCommitted(&tcl.eventModel(), SIGNAL(eventsCommitted(const QList<CommHistory::Event>&, bool)));
++
++    auto receive = [&](const QString &text, const QVariantMap &headers) {
++        Tp::MessagePartList parts{Tp::MessagePart()};
++        if (!text.isEmpty())
++            parts << Tp::MessagePart();
++        Tp::ReceivedMessage msg(parts);
++        addMsgHeader(msg, 0, "pending-message-id", pendingMessageId++);
++        addMsgHeader(msg, 0, "received", QDateTime::currentDateTime().toTime_t());
++        addMsgHeader(msg, 0, "message-type", (uint)Tp::ChannelTextMessageTypeNormal);
++        addMsgHeader(msg, 0, "message-token", QUuid::createUuid().toString());
++        for (auto i = headers.constBegin(); i != headers.constEnd(); ++i)
++            addMsgHeader(msg, 0, i.key().toLatin1().constData(), i.value());
++        if (!text.isEmpty()) {
++            addMsgHeader(msg, 1, "content-type", "text/plain");
++            addMsgHeader(msg, 1, "content", text);
++        }
++        msg.ut_setSender(sender);
++        eventCommitted.clear();
++        Tp::TextChannelPtr::dynamicCast(ch)->ut_receiveMessage(msg);
++        return waitSignal(eventCommitted, 5000);
++    };
++
++    const QString token = QUuid::createUuid().toString();
++    QVERIFY(receive(QStringLiteral("Lunch?"), {{QStringLiteral("message-token"), token}}));
++    const int target = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId();
++
++    QVERIFY(receive(QStringLiteral("Reacted 👍"), {{QStringLiteral("silent"), true},
++                                                 {QStringLiteral("x-reaction-to"), token},
++                                                 {QStringLiteral("x-reaction"), QStringLiteral("👍")}}));
++    QTRY_COMPARE(fetchEvent(target).extraProperty(QStringLiteral("reactions")).toString(),
++                 QStringLiteral("{\"%1\":\"👍\"}").arg(IM_USERNAME));
++    CommHistory::Group g = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true);
++    QVERIFY(g.lastEventId() != target);
++    QCOMPARE(fetchEvent(g.lastEventId()).freeText(), QStringLiteral("Reacted 👍"));
++    const int line = g.lastEventId();
++
++    QVERIFY(receive(QString(), {{QStringLiteral("silent"), true},
++                                {QStringLiteral("x-reaction-to"), token},
++                                {QStringLiteral("x-reaction"), QString()}}));
++    QTRY_VERIFY(!fetchEvent(target).extraProperties().contains(QStringLiteral("reactions")));
++    QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), line);
++}
++
++// Messages already waiting on a channel are handled in one pass: an edit and
++// reactions to the same message there all stay on it.
++void Ut_TextChannelListener::reactionsInOnePass()
++{
++    Tp::ConnectionPtr conn(new Tp::Connection());
++    conn->ut_setIsReady(true);
++    Tp::AccountPtr acc(new Tp::Account(conn, IM_ACCOUNT_PATH));
++    Tp::ContactPtr sender(new Tp::Contact());
++    sender->ut_setHandle(22);
++    sender->ut_setId(IM_USERNAME);
++
++    auto channel = [&]() {
++        Tp::ChannelPtr ch(new Tp::TextChannel(IM_CHANNEL_PATH));
++        ch->ut_setIsRequested(false);
++        ch->ut_setTargetHandleType(Tp::HandleTypeContact);
++        ch->ut_setTargetHandle(TARGET_HANDLE);
++        QVariantMap immProp;
++        immProp.insert(TELEPATHY_INTERFACE_CHANNEL ".TargetID", IM_USERNAME);
++        ch->ut_setImmutableProperties(immProp);
++        ch->ut_setConnection(conn);
++        return ch;
++    };
++    auto queue = [&](Tp::ChannelPtr ch, const QString &text, const QVariantMap &headers) {
++        Tp::ReceivedMessage msg(Tp::MessagePartList{Tp::MessagePart(), Tp::MessagePart()});
++        addMsgHeader(msg, 0, "pending-message-id", pendingMessageId++);
++        addMsgHeader(msg, 0, "received", QDateTime::currentDateTime().toTime_t());
++        addMsgHeader(msg, 0, "message-type", (uint)Tp::ChannelTextMessageTypeNormal);
++        addMsgHeader(msg, 0, "message-token", QUuid::createUuid().toString());
++        for (auto i = headers.constBegin(); i != headers.constEnd(); ++i)
++            addMsgHeader(msg, 0, i.key().toLatin1().constData(), i.value());
++        addMsgHeader(msg, 1, "content-type", "text/plain");
++        addMsgHeader(msg, 1, "content", text);
++        msg.ut_setSender(sender);
++        Tp::TextChannelPtr::dynamicCast(ch)->ut_receiveMessage(msg);
++    };
++
++    const QString token = QUuid::createUuid().toString();
++    {
++        Tp::ChannelPtr ch = channel();
++        Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++        TextChannelListener tcl(acc, ch, ctx);
++        waitInvocationContext(ctx, 5000);
++        QSignalSpy committed(&tcl.eventModel(), SIGNAL(eventsCommitted(const QList<CommHistory::Event>&, bool)));
++        queue(ch, QStringLiteral("Lunch?"), {{QStringLiteral("message-token"), token}});
++        QVERIFY(waitSignal(committed, 5000));
++    }
++    const int target = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId();
++
++    Tp::ChannelPtr ch = channel();
++    queue(ch, QStringLiteral("Lunch at 12?"), {{QStringLiteral("silent"), true},
++                                              {QStringLiteral("supersedes"), token}});
++    queue(ch, QStringLiteral("Reacted 👍"), {{QStringLiteral("silent"), true},
++                                            {QStringLiteral("x-reaction-to"), token},
++                                            {QStringLiteral("x-reaction"), QStringLiteral("👍")}});
++    queue(ch, QStringLiteral("Lunch at 1?"), {{QStringLiteral("silent"), true},
++                                             {QStringLiteral("supersedes"), token}});
++    Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++    TextChannelListener tcl(acc, ch, ctx);
++    waitInvocationContext(ctx, 5000);
++
++    QTRY_COMPARE(fetchEvent(target).extraProperty(QStringLiteral("reactions")).toString(),
++                 QStringLiteral("{\"%1\":\"👍\"}").arg(IM_USERNAME));
++    QCOMPARE(fetchEvent(target).freeText(), QStringLiteral("Lunch at 1?"));
++}
++
+ QTEST_MAIN(Ut_TextChannelListener)
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.h b/tests/ut_textchannellistener/ut_textchannellistener.h
+index dd5cf02..fc2fb55 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.h
++++ b/tests/ut_textchannellistener/ut_textchannellistener.h
+@@ -58,6 +58,8 @@ private Q_SLOTS:
+     void groupAddedElsewhere();
+     void receivingFromSelf();
+     void supersedes();
++    void reactions();
++    void reactionsInOnePass();
+ 
+ private:
+     CommHistory::Group fetchGroup(const QString &localUid, const QString &remoteUid, bool wait);
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index 167b92b..d1f98b2 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -43,6 +43,7 @@ PKGCONFIG += mlocale5
+ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+                 $$COMMHISTORYDSRCDIR/groupmatch.cpp \
+                 $$COMMHISTORYDSRCDIR/supersede.cpp \
++                $$COMMHISTORYDSRCDIR/reactions.cpp \
+                 $$COMMHISTORYDSRCDIR/sendernickname.cpp \
+                 $$COMMHISTORYDSRCDIR/attachments.cpp \
+                 $$COMMHISTORYDSRCDIR/channellistener.cpp
+@@ -50,6 +51,7 @@ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
+                 $$COMMHISTORYDSRCDIR/groupmatch.h \
+                 $$COMMHISTORYDSRCDIR/supersede.h \
++                $$COMMHISTORYDSRCDIR/reactions.h \
+                 $$COMMHISTORYDSRCDIR/sendernickname.h \
+                 $$COMMHISTORYDSRCDIR/attachments.h \
+                 $$COMMHISTORYDSRCDIR/channellistener.h
+-- 
+2.56.1
+

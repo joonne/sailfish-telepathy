@@ -158,7 +158,10 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
    - D4c, telepathy-signal 62 — done 2026-12-15: each attachment Signal saves goes with its message as a part. Checked on the phone with a Signal group photo.
    - Kept for now: the copies in `Pictures/…`, `Videos/…`, `Documents/…` (Gallery and file apps see them; Messages' sandbox reads only Pictures and commhistory), the "[image] saved in …" line (Messages' IM view shows text only), and disappearing messages' media not saved.
    - Later, once a UI shows a message's parts, opens them with their handler and offers "save to device": Haze and telepathy-signal stop saving copies, so each file is stored once and goes with its message. Saving to the device is the UI's job; today that UI is the proprietary Messages app (a Jolla change, or the optional Patchmanager add-on, see [messages-integration.md](messages-integration.md)).
-5. D5, reactions on their message — next; D6, typing — planned.
+5. **D5, reactions on their message** — a reaction comes as a message whose header names the reacted message's token (`x-reaction-to`) and the emoji (`x-reaction`, empty to take it away); the Telepathy spec has no reaction keys, so these are our extension.
+   - D5a, commhistoryd 1.17.4.11 (patch 0011) — done 2026-12-15: the reaction is kept in the reacted message's `reactions` extra property (a JSON object of reactor ID and emoji); the reaction's line is stored as before, a removal adds none. Edits and reactions handled in one pass build on each other. Installed; nothing sends the headers yet.
+   - D5b, telepathy-signal; D5c, tdlib-purple and Haze — next.
+6. D6, typing — planned.
 
 ## Order
 
