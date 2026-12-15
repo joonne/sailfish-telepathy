@@ -161,7 +161,8 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
 5. **D5, reactions on their message** — a reaction comes as a message whose header names the reacted message's token (`x-reaction-to`) and the emoji (`x-reaction`, empty to take it away); the Telepathy spec has no reaction keys, so these are our extension.
    - D5a, commhistoryd 1.17.4.11 (patch 0011) — done 2026-12-15: the reaction is kept in the reacted message's `reactions` extra property (a JSON object of reactor ID and emoji); the reaction's line is stored as before, a removal adds none. Edits and reactions handled in one pass build on each other. Installed; nothing sends the headers yet.
    - A history refetch, seen 2026-12-15 — fixed, tdlib-purple 23 (patch 0017): when the last message seen in a chat had been deleted elsewhere, the gap fetch did not find it and delivered up to 100 old messages again as new (88 in the chat with ourselves, removed by hand). It now stops at the last one seen or the first older one. Installed; device check of a new gap pending.
-   - D5b, telepathy-signal; D5c, tdlib-purple and Haze — next.
+   - D5b, telepathy-signal 63 — built 2026-12-15: a Signal reaction names the message as the history keeps it (a peer's under its author, ours under the chat) and its emoji; a removed reaction, ignored until now, comes with an empty emoji. Device check pending.
+   - D5c, tdlib-purple and Haze — next.
 6. D6, typing — planned.
 
 ## Order
