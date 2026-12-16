@@ -1,7 +1,7 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    19
+Release:    21
 License:    GPL-2.0-or-later
 BuildArch:  noarch
 # For running the QML tests
@@ -11,6 +11,9 @@ BuildRequires:  qt5-plugin-platform-minimal
 Source0:    %{name}-%{version}.tar.gz
 Requires:   jolla-settings-accounts
 Requires:   nemo-qml-plugin-dbus-qt5
+# The camera and QR filter that link a device by its QR code.
+Requires:   qt5-qtdeclarative-import-multimedia
+Requires:   qr-filter-qml-plugin
 Requires:   sailfish-components-webview-qt5
 Requires:   signal-register
 Requires(post): /usr/libexec/manage-groups
@@ -58,6 +61,9 @@ fi
 %{_datadir}/accounts/ui/SignalRegistration.js
 %{_datadir}/accounts/ui/SignalGroups.js
 %{_datadir}/accounts/ui/SignalGroups.qml
+%{_datadir}/accounts/ui/SignalDevices.js
+%{_datadir}/accounts/ui/SignalDevices.qml
+%{_datadir}/accounts/ui/SignalLinkDevicePage.qml
 %{_datadir}/accounts/ui/SignalPin.js
 %{_datadir}/accounts/ui/SignalPinDialog.qml
 %{_datadir}/accounts/ui/SignalRemovePinDialog.qml

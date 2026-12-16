@@ -175,11 +175,11 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
 The phone stays the primary device; Signal Desktop links to it (2026-12-16). Before D5d-3, whose reactions arrive as Desktop's sync messages. The store has an account entropy pool, which Presage's `link_secondary` needs (it would otherwise generate one, which storage would not match).
 
 1. **L1, telepathy-signal 65: link, list and unlink devices** — done 2026-12-16, installed. The CM holds the store while connected, so the account's object gains `io.github.sailfish_telepathy.Signal.Devices`: `ListDevices()` (with `DevicesChanged`: id, name, created, lastSeen), `LinkDevice(url)` (Presage `link_secondary`, with `DeviceLinked(bool)`) and `UnlinkDevice(id)`. The `sgnl://linkdevice?uuid=…&pub_key=…` text is parsed at the boundary; anything else, or offline, fails without asking Signal. Nothing calls it until L2.
-2. **L2, sailfish-account-signal: a "Linked devices" page** — planned. Lists the devices, unlinks one, and "Link a device" scans Desktop's QR code with the camera through Jolla's open-source `Amber.QrFilter` (qr-filter-qml-plugin, ASL 2.0, on the phone), then calls L1.
-3. **L3, phone check** — link Signal Desktop and see what it gets. Presage already answers its contacts, keys and blocked requests; groups and history are open questions, planned from what is missing.
+2. **L2, sailfish-account-signal 21: a "Linked devices" section** — done 2026-12-16: Signal Desktop linked from the phone by its QR code; telepathy-signal then lists both devices. (Release 20 imported QtMultimedia 5.0, which lacks `Camera.position`: the page did not load. The host has no QtMultimedia or QR filter, so only a load on the phone catches this.) Lists the devices, unlinks one, and "Link a device" scans Desktop's QR code with the camera through Jolla's open-source `Amber.QrFilter` (qr-filter-qml-plugin, ASL 2.0, on the phone), then calls L1.
+3. **L3, phone check** — done 2026-12-16: Signal Desktop linked, and finds the contacts and groups (Presage's contacts answer and the Storage Service). It starts with no chats: the phone offers no history transfer (a later increment, if wanted). A message sent on Desktop does not reach Messages (L4); one sent from the phone shows on Desktop (L6).
 4. **L4, telepathy-signal: messages sent on Desktop** — their sent transcripts (sync messages) come from the self handle, so Messages shows them as ours (commhistoryd's self handling, D5d-1).
 5. **L5, read state both ways** — reading on Desktop clears the phone (read sync), and reading on the phone tells Desktop.
-6. **L6, messages sent from the phone reach Desktop** — check whether Presage already sends them to our own devices; fix where it does not.
+6. **L6, messages sent from the phone reach Desktop** — done 2026-12-16 without changes: libsignal-service sends our own devices a copy (checked with a group message).
 
 ## Order
 

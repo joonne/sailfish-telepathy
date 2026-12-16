@@ -3,6 +3,7 @@ import Sailfish.Silica 1.0
 import Sailfish.Accounts 1.0
 import Nemo.DBus 2.0
 import com.jolla.settings.accounts 1.0
+import "SignalDevices.js" as Devices
 import "SignalGroups.js" as Groups
 import "SignalPin.js" as Pin
 
@@ -62,7 +63,7 @@ AccountSettingsAgent {
         SilicaFlickable {
             anchors.fill: parent
             contentHeight: header.height + mainSettings.height + pinColumn.height
-                           + groupsColumn.height + Theme.paddingLarge
+                           + groupsColumn.height + devicesColumn.height + Theme.paddingLarge
 
             StandardAccountSettingsPullDownMenu {
                 allowSync: false
@@ -230,12 +231,78 @@ AccountSettingsAgent {
                 }
             }
 
+            Column {
+                id: devicesColumn
+
+                property var linked: Devices.linked(devices.entries)
+
+                anchors.top: groupsColumn.bottom
+                width: parent.width
+
+                SectionHeader { text: qsTr("Linked devices") }
+
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * Theme.horizontalPageMargin
+                    wrapMode: Text.Wrap
+                    color: Theme.highlightColor
+                    text: devices.available
+                          ? qsTr("Signal Desktop and other devices link to this phone, which stays the primary device.")
+                          : qsTr("Connect the account to see its linked devices.")
+                }
+
+                Repeater {
+                    model: devicesColumn.linked
+
+                    ListItem {
+                        id: deviceItem
+                        width: devicesColumn.width
+                        menu: ContextMenu {
+                            MenuItem {
+                                text: qsTr("Unlink")
+                                onClicked: {
+                                    var id = modelData.id
+                                    deviceItem.remorseDelete(function () { devices.unlink(id) })
+                                }
+                            }
+                        }
+
+                        Label {
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * Theme.horizontalPageMargin
+                            anchors.verticalCenter: parent.verticalCenter
+                            truncationMode: TruncationMode.Fade
+                            color: deviceItem.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            text: Devices.displayName(modelData, qsTr("Unnamed device"))
+                        }
+                    }
+                }
+
+                Item {
+                    width: 1
+                    height: Theme.paddingLarge
+                }
+
+                ButtonLayout {
+                    Button {
+                        text: qsTr("Link a device")
+                        enabled: devices.available
+                        onClicked: pageStack.push(Qt.resolvedUrl("SignalLinkDevicePage.qml"),
+                                                  { "devices": devices })
+                    }
+                }
+            }
+
             VerticalScrollDecorator {}
         }
     }
 
     SignalGroups {
         id: groups
+    }
+
+    SignalDevices {
+        id: devices
     }
 
     SignalRegister {
@@ -266,6 +333,7 @@ AccountSettingsAgent {
                 mainSettings.accountUserName = account.configurationValue(
                             root.accountProvider.serviceNames[0], "telepathy/param-account")
                 groups.number = mainSettings.accountUserName
+                devices.number = mainSettings.accountUserName
                 register.hasPin(mainSettings.accountUserName,
                                 function (set) { root.hadPin = set })
             } else if (status === Account.Synced || status === Account.Error) {
