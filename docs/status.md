@@ -128,7 +128,7 @@ Library parts go to the libsignal-service-rs and Presage forks, candidates for u
 
 ### Larger, after parity
 
-- Signal Desktop linking (Presage `link_secondary`); then sync messages for what is sent or read on Desktop.
+- Signal Desktop linking: now L1–L6 below.
 - 9d-4: deleting our own message in Messages deletes it for everyone ([rich-messages.md](rich-messages.md)).
 - Telegram history import (9e).
 - Calls: spike C0, then Telegram (C1) and Signal (C2) ([calls.md](calls.md)).
@@ -169,6 +169,17 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
      - D5d-2, tdlib-purple 25 (patch 0019) and Haze 19 (patch 0026) — done 2026-12-16: Telegram marks the reaction we chose on each message (`is_chosen`), named among the reactors or not, so this works in big groups too; when ours changes, tdlib-purple announces it with no reactor (as edits name ours), and Haze sends it from the self handle, in private chats and groups. Other libpurple UIs still get no line, as upstream. A count grown only by our unnamed reaction is no longer told as "Someone reacted". With several reactions of ours (Premium), the first listed is kept. Checked on the phone in a private chat: a reaction from the desktop is kept on the message under the account's own ID with no line, and taking it away removes it. Gap: in groups Telegram does not tell this client of our reactions from other devices (to our messages or others'); official apps refresh reactions of the messages on screen in an open chat. Doing that from tdlib-purple (keeping chats open and their messages viewed) would mark them read, so it needs research first.
      - D5d-3, telepathy-signal: a reaction in a sent sync message comes from the self handle in the chat it went to.
 6. D6, typing — planned.
+
+### Signal Desktop linking, L1–L6
+
+The phone stays the primary device; Signal Desktop links to it (2026-12-16). Before D5d-3, whose reactions arrive as Desktop's sync messages. The store has an account entropy pool, which Presage's `link_secondary` needs (it would otherwise generate one, which storage would not match).
+
+1. **L1, telepathy-signal 65: link, list and unlink devices** — done 2026-12-16, installed. The CM holds the store while connected, so the account's object gains `io.github.sailfish_telepathy.Signal.Devices`: `ListDevices()` (with `DevicesChanged`: id, name, created, lastSeen), `LinkDevice(url)` (Presage `link_secondary`, with `DeviceLinked(bool)`) and `UnlinkDevice(id)`. The `sgnl://linkdevice?uuid=…&pub_key=…` text is parsed at the boundary; anything else, or offline, fails without asking Signal. Nothing calls it until L2.
+2. **L2, sailfish-account-signal: a "Linked devices" page** — planned. Lists the devices, unlinks one, and "Link a device" scans Desktop's QR code with the camera through Jolla's open-source `Amber.QrFilter` (qr-filter-qml-plugin, ASL 2.0, on the phone), then calls L1.
+3. **L3, phone check** — link Signal Desktop and see what it gets. Presage already answers its contacts, keys and blocked requests; groups and history are open questions, planned from what is missing.
+4. **L4, telepathy-signal: messages sent on Desktop** — their sent transcripts (sync messages) come from the self handle, so Messages shows them as ours (commhistoryd's self handling, D5d-1).
+5. **L5, read state both ways** — reading on Desktop clears the phone (read sync), and reading on the phone tells Desktop.
+6. **L6, messages sent from the phone reach Desktop** — check whether Presage already sends them to our own devices; fix where it does not.
 
 ## Order
 
