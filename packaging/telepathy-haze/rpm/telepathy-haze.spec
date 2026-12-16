@@ -3,7 +3,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.1
-Release:    18
+Release:    19
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
 # Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
@@ -34,6 +34,7 @@ Patch21:    0022-Keep-group-notices-quiet.patch
 Patch22:    0023-Name-the-sender-of-group-messages.patch
 Patch23:    0024-Send-received-media-with-its-message.patch
 Patch24:    0025-Keep-reactions-on-the-message-they-react-to.patch
+Patch25:    0026-Send-our-own-reactions-from-the-self-handle.patch
 BuildRequires:  pkgconfig(purple) >= 2.10.12
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)

@@ -1,0 +1,334 @@
+From 6e8120b5c6750d6812662544064456b491feabe6 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 16 Dec 2026 10:13:46 +0200
+Subject: [PATCH] Hand our own reactions to the UI
+
+Telegram marks the reaction the user chose on each message, wherever it
+was chosen. When ours changes, it now goes to the UI as a reaction with
+no reactor (as edits name ours), or its taking away, with no line of its
+own. A count grown only by our unnamed reaction is no longer told as
+someone else's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ identifiers.cpp                |  5 ++++
+ identifiers.h                  |  2 ++
+ message-reaction.cpp           | 22 ++++++++++++++--
+ message-reaction.h             | 28 ++++++++++++++++----
+ td-client.cpp                  | 27 ++++++++++++-------
+ td-client.h                    |  2 +-
+ tdlib-purple.cpp               |  6 +++--
+ test/message-reaction-test.cpp | 48 +++++++++++++++++++++++++++++++++-
+ 8 files changed, 120 insertions(+), 20 deletions(-)
+
+diff --git a/identifiers.cpp b/identifiers.cpp
+index 61e80da..1a486f7 100644
+--- a/identifiers.cpp
++++ b/identifiers.cpp
+@@ -117,6 +117,11 @@ ChatId getChatId(const td::td_api::updateChatReadOutbox &update)
+     return ChatId(update.chat_id_);
+ }
+ 
++ChatId getChatId(const td::td_api::updateMessageInteractionInfo &update)
++{
++    return ChatId(update.chat_id_);
++}
++
+ ChatId getChatId(const td::td_api::messageOriginChannel &forwardOrigin)
+ {
+     return ChatId(forwardOrigin.chat_id_);
+diff --git a/identifiers.h b/identifiers.h
+index 4e5d030..2930855 100644
+--- a/identifiers.h
++++ b/identifiers.h
+@@ -79,6 +79,7 @@ DEFINE_ID_CLASS(ChatId, int64_t)
+     friend ChatId getChatId(const td::td_api::updateChatLastMessage &update);
+     friend ChatId getChatId(const td::td_api::updateDeleteMessages &update);
+     friend ChatId getChatId(const td::td_api::updateChatReadOutbox &update);
++    friend ChatId getChatId(const td::td_api::updateMessageInteractionInfo &update);
+ };
+ 
+ DEFINE_ID_CLASS(BasicGroupId, int64_t)
+@@ -132,6 +133,7 @@ ChatId       getChatId(const td::td_api::updateChatAction &update);
+ ChatId       getChatId(const td::td_api::updateChatLastMessage &update);
+ ChatId       getChatId(const td::td_api::updateDeleteMessages &update);
+ ChatId       getChatId(const td::td_api::updateChatReadOutbox &update);
++ChatId       getChatId(const td::td_api::updateMessageInteractionInfo &update);
+ 
+ BasicGroupId getBasicGroupId(const td::td_api::updateBasicGroupFullInfo &update);
+ BasicGroupId getBasicGroupId(const td::td_api::chatTypeBasicGroup &chatType);
+diff --git a/message-reaction.cpp b/message-reaction.cpp
+index 577400b..2877b86 100644
+--- a/message-reaction.cpp
++++ b/message-reaction.cpp
+@@ -91,7 +91,8 @@ std::vector<ReactionSummary> summaryOf(const td::td_api::messageReactions &react
+     for (const auto &reaction: reactions.reactions_) {
+         if (!reaction)
+             continue;
+-        ReactionSummary summary{emojiOf(reaction->type_.get()), reaction->total_count_, {}};
++        ReactionSummary summary{emojiOf(reaction->type_.get()), reaction->total_count_, {},
++                                reaction->is_chosen_};
+         for (const auto &sender: reaction->recent_sender_ids_)
+             summary.recent.push_back(senderOf(sender.get()));
+         result.push_back(summary);
+@@ -120,7 +121,9 @@ std::vector<Reaction> reactionsAdded(const std::vector<ReactionSummary> &before,
+         for (int64_t sender: named)
+             if (sender != self)
+                 result.push_back({sender, now.emoji});
+-        if (named.empty() && (now.count > (then ? then->count : 0)))
++        // Ours, unnamed, grows the count too
++        const int32_t ours = (now.chosen && !(then && then->chosen)) ? 1 : 0;
++        if (named.empty() && (now.count - ours > (then ? then->count : 0)))
+             result.push_back({0, now.emoji});
+     }
+     return result;
+@@ -147,3 +150,18 @@ std::vector<int64_t> reactionsRemoved(const std::vector<ReactionSummary> &before
+                 result.push_back(sender);
+     return result;
+ }
++
++static std::string chosenEmoji(const std::vector<ReactionSummary> &summaries)
++{
++    auto chosen = std::find_if(summaries.begin(), summaries.end(),
++                               [](const ReactionSummary &summary) { return summary.chosen; });
++    return (chosen != summaries.end()) ? chosen->emoji : std::string();
++}
++
++OwnReaction ownReaction(const std::vector<ReactionSummary> &before,
++                        const std::vector<ReactionSummary> &after, bool first)
++{
++    const std::string now = chosenEmoji(after);
++    const bool changed    = first ? !now.empty() : (now != chosenEmoji(before));
++    return OwnReaction{changed, changed ? now : std::string()};
++}
+diff --git a/message-reaction.h b/message-reaction.h
+index 80353b6..84aa67c 100644
+--- a/message-reaction.h
++++ b/message-reaction.h
+@@ -23,23 +23,25 @@ std::vector<Reaction> addedSince(const td::td_api::addedReactions &added, int32_
+ // The date of the latest reaction in the list, or 0.
+ int32_t latestAdded(const td::td_api::addedReactions &added);
+ 
+-// One emoji's reactions to a message: how many, and the latest reactors
+-// when TDLib names them.
++// One emoji's reactions to a message: how many, the latest reactors when
++// TDLib names them, and whether ours is among them.
+ struct ReactionSummary {
+     std::string          emoji;
+     int32_t              count;
+     std::vector<int64_t> recent;
++    bool                 chosen;
+ 
+     bool operator==(const ReactionSummary &other) const
+     {
+-        return (emoji == other.emoji) && (count == other.count) && (recent == other.recent);
++        return (emoji == other.emoji) && (count == other.count) && (recent == other.recent) &&
++               (chosen == other.chosen);
+     }
+ };
+ std::vector<ReactionSummary> summaryOf(const td::td_api::messageReactions &reactions);
+ 
+ // Reactions added between two summaries of a message: each new named
+-// reactor but self, and for an emoji whose count grew with no new name,
+-// an unnamed one (sender 0).
++// reactor but self, and for an emoji whose count grew with no new name and
++// not by ours, an unnamed one (sender 0).
+ std::vector<Reaction> reactionsAdded(const std::vector<ReactionSummary> &before,
+                                      const std::vector<ReactionSummary> &after, int64_t self);
+ 
+@@ -48,6 +50,22 @@ std::vector<Reaction> reactionsAdded(const std::vector<ReactionSummary> &before,
+ std::vector<int64_t> reactionsRemoved(const std::vector<ReactionSummary> &before,
+                                       const std::vector<ReactionSummary> &after, int64_t self);
+ 
++// Our reaction to a message, made on any device: whether it changed between
++// two summaries, and to which emoji (empty when taken away). On a message
++// first seen, only a reaction there counts as a change.
++struct OwnReaction {
++    bool        changed;
++    std::string emoji;
++
++    bool operator==(const OwnReaction &other) const
++    {
++        return (changed == other.changed) && (emoji == other.emoji);
++    }
++};
++
++OwnReaction ownReaction(const std::vector<ReactionSummary> &before,
++                        const std::vector<ReactionSummary> &after, bool first);
++
+ // The start of a message on one line: whitespace collapsed, and cut after
+ // 30 characters with "…".
+ std::string snippet(const std::string &text);
+diff --git a/td-client.cpp b/td-client.cpp
+index acacd6b..ed0fc15 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1249,6 +1249,12 @@ void PurpleTdClient::showReactionChanges(const td::td_api::updateMessageInteract
+         if (!removed.empty())
+             showRemovedReactions(update.chat_id_, update.message_id_, removed, state.reactors);
+     }
++    const OwnReaction own = ownReaction(before, summary, first);
++    if (own.changed) {
++        const td::td_api::chat *chat = m_data.getChat(getChatId(update));
++        if (chat)
++            announceReaction(*chat, update.message_id_, std::string(), own.emoji, std::string());
++    }
+     if (!reactions)
+         return;
+ 
+@@ -1299,13 +1305,14 @@ void PurpleTdClient::showReactionChanges(const td::td_api::updateMessageInteract
+                   reactionsAdded(before, summary, m_data.options.myId), names);
+ }
+ 
+-// Tells the UI of a reaction to the message from someone it knows, or that
+-// they took it away (no emoji). True when the UI shows it itself.
+-bool PurpleTdClient::announceReaction(const td::td_api::chat &chat, int64_t messageId, const Reactor &reactor,
++// Tells the UI of a reaction to the message from the reactor (by buddy name,
++// none for ours, as for edits), or that they took it away (no emoji). True
++// when the UI shows it itself.
++bool PurpleTdClient::announceReaction(const td::td_api::chat &chat, int64_t messageId, const std::string &reactor,
+                                       const std::string &emoji, const std::string &text)
+ {
+     const std::string target = m_outgoingTokens.tokenFor(chat.id_, messageId);
+-    if (reactor.buddy.empty() || target.empty())
++    if (target.empty())
+         return false;
+     PurplePlugin *plugin = purple_find_prpl(config::pluginId);
+     const td::td_api::user *peer = m_data.getUser(getUserIdByPrivateChat(chat));
+@@ -1313,11 +1320,11 @@ bool PurpleTdClient::announceReaction(const td::td_api::chat &chat, int64_t mess
+     if (peer) {
+         const std::string who = getPurpleBuddyName(*peer);
+         shown = purple_signal_emit_return_1(plugin, "im-message-reacted", m_data.purpleAccount, who.c_str(),
+-                                            reactor.buddy.c_str(), target.c_str(), emoji.c_str(), text.c_str());
++                                            reactor.c_str(), target.c_str(), emoji.c_str(), text.c_str());
+     } else {
+         const std::string room = getPurpleChatName(chat);
+         shown = purple_signal_emit_return_1(plugin, "chat-message-reacted", m_data.purpleAccount, room.c_str(),
+-                                            reactor.buddy.c_str(), target.c_str(), emoji.c_str(), text.c_str());
++                                            reactor.c_str(), target.c_str(), emoji.c_str(), text.c_str());
+     }
+     return shown != nullptr;
+ }
+@@ -1340,8 +1347,8 @@ void PurpleTdClient::showRemovedReactions(int64_t chatId, int64_t messageId, con
+                 return;
+             for (int64_t sender: removed) {
+                 auto reactor = reactors.find(sender);
+-                if (reactor != reactors.end())
+-                    announceReaction(*chat, messageId, reactor->second, std::string(), std::string());
++                if ((reactor != reactors.end()) && !reactor->second.buddy.empty())
++                    announceReaction(*chat, messageId, reactor->second.buddy, std::string(), std::string());
+             }
+         });
+ }
+@@ -1387,7 +1394,9 @@ void PurpleTdClient::showReactions(int64_t chatId, int64_t messageId, const std:
+                     MessageTokenScope tokenScope(m_data.purpleAccount, token);
+                     // A custom emoji has none to keep on the message
+                     const bool shown = !reaction.emoji.empty() && (reactor != reactors.end()) &&
+-                                       announceReaction(*chat, messageId, reactor->second, reaction.emoji, notice);
++                                       !reactor->second.buddy.empty() &&
++                                       announceReaction(*chat, messageId, reactor->second.buddy,
++                                                        reaction.emoji, notice);
+                     if (!shown)
+                         showChatNotification(m_data, *chat, escaped);
+                 }
+diff --git a/td-client.h b/td-client.h
+index 194ac09..05050b2 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -121,7 +121,7 @@ private:
+                              const std::map<int64_t, Reactor> &reactors);
+     void       showRemovedReactions(int64_t chatId, int64_t messageId, const std::vector<int64_t> &removed,
+                                     const std::map<int64_t, Reactor> &reactors);
+-    bool       announceReaction(const td::td_api::chat &chat, int64_t messageId, const Reactor &reactor,
++    bool       announceReaction(const td::td_api::chat &chat, int64_t messageId, const std::string &reactor,
+                                 const std::string &emoji, const std::string &text);
+ 
+     void       updateUserStatus(UserId userId, td::td_api::object_ptr<td::td_api::UserStatus> status);
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index c449557..51ff6a5 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -953,9 +953,11 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING));
+     // A reaction to the message shown with this token, by the reactor's buddy
+-    // name; an empty emoji takes theirs away. The line's own token comes with
++    // name, empty for ours made on any device (which has no text); an empty
++    // emoji takes theirs away. The line's own token comes with
+     // "message-token". A UI that shows the reaction itself returns TRUE;
+-    // otherwise the text is written as a line, and a removal shows nothing:
++    // otherwise the text is written as a line, and a removal or ours shows
++    // nothing:
+     //   "im-message-reacted"   gboolean (PurpleAccount *, const char *who, const char *reactor,
+     //                                    const char *token, const char *emoji, const char *text)
+     //   "chat-message-reacted" gboolean (PurpleAccount *, const char *room, const char *reactor,
+diff --git a/test/message-reaction-test.cpp b/test/message-reaction-test.cpp
+index cd2b015..3ce6586 100644
+--- a/test/message-reaction-test.cpp
++++ b/test/message-reaction-test.cpp
+@@ -40,11 +40,12 @@ TEST(AddedSince, AreOthersReactionsAfterTheLastShownOldestFirst)
+ }
+ 
+ static td::td_api::object_ptr<td::td_api::messageReaction>
+-counted(const char *emoji, int32_t count, std::vector<int64_t> recent)
++counted(const char *emoji, int32_t count, std::vector<int64_t> recent, bool chosen = false)
+ {
+     auto reaction = td::td_api::make_object<td::td_api::messageReaction>();
+     reaction->type_        = td::td_api::make_object<td::td_api::reactionTypeEmoji>(emoji);
+     reaction->total_count_ = count;
++    reaction->is_chosen_   = chosen;
+     for (int64_t user: recent)
+         reaction->recent_sender_ids_.push_back(td::td_api::make_object<td::td_api::messageSenderUser>(user));
+     return reaction;
+@@ -93,3 +94,48 @@ TEST(ReactionsRemoved, AreUnknownWhileSomeReactorsAreUnnamed)
+ 
+     EXPECT_EQ(std::vector<int64_t>(), reactionsRemoved(summaryOf(before), summaryOf(after), 1));
+ }
++
++// Telegram marks the reaction we chose, wherever we chose it, named among
++// the reactors or not: ours goes on the message as on the device that made
++// it, and its taking away (no emoji) too.
++TEST(OwnReaction, IsTheChosenEmojiWhenItChanged)
++{
++    td::td_api::messageReactions none;
++    none.reactions_.push_back(counted("👍", 1, {7}));
++    td::td_api::messageReactions liked;
++    liked.reactions_.push_back(counted("👍", 2, {7}, true));
++    td::td_api::messageReactions loved;
++    loved.reactions_.push_back(counted("👍", 1, {7}));
++    loved.reactions_.push_back(counted("❤", 1, {}, true));
++
++    EXPECT_EQ((OwnReaction{true, "👍"}), ownReaction(summaryOf(none), summaryOf(liked), false));
++    EXPECT_EQ((OwnReaction{true, "❤"}), ownReaction(summaryOf(liked), summaryOf(loved), false));
++    EXPECT_EQ((OwnReaction{true, ""}), ownReaction(summaryOf(loved), summaryOf(none), false));
++    EXPECT_EQ((OwnReaction{false, ""}), ownReaction(summaryOf(liked), summaryOf(liked), false));
++}
++
++// A message first seen now may have had our reaction all along: telling it
++// again changes nothing, but telling its absence would for every message.
++TEST(OwnReaction, OnAMessageFirstSeenIsTheChosenOneOnly)
++{
++    td::td_api::messageReactions none;
++    none.reactions_.push_back(counted("👍", 1, {7}));
++    td::td_api::messageReactions liked;
++    liked.reactions_.push_back(counted("👍", 2, {7}, true));
++
++    EXPECT_EQ((OwnReaction{true, "👍"}), ownReaction({}, summaryOf(liked), true));
++    EXPECT_EQ((OwnReaction{false, ""}), ownReaction({}, summaryOf(none), true));
++}
++
++// A count grown by our own reaction, unnamed among the recent reactors, is
++// no one else's.
++TEST(ReactionsAdded, LeaveOutOursWhenUnnamed)
++{
++    const int64_t self = 1;
++    td::td_api::messageReactions before;
++    before.reactions_.push_back(counted("👍", 3, {7, 8, 9}));
++    td::td_api::messageReactions after;
++    after.reactions_.push_back(counted("👍", 4, {7, 8, 9}, true));
++
++    EXPECT_EQ(std::vector<Reaction>(), reactionsAdded(summaryOf(before), summaryOf(after), self));
++}
+-- 
+2.56.1
+
