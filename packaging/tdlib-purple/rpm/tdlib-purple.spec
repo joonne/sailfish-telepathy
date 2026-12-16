@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    23
+Release:    24
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -29,6 +29,7 @@ Patch13:    0014-Tell-Telegram-the-device-and-system-the-plugin-runs-on.patch
 Patch14:    0015-Read-reaction-lines-with-the-chat.patch
 Patch15:    0016-Read-reaction-lines-when-the-reactions-are-seen.patch
 Patch16:    0017-Stop-fetching-skipped-messages-at-the-last-one-seen-.patch
+Patch17:    0018-Hand-reactions-and-their-removal-to-the-UI.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35

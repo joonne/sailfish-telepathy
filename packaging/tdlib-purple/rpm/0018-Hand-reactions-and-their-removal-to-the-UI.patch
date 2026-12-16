@@ -1,0 +1,335 @@
+From 4b159ae079a5d8f8173443ca5af5c59ddb353753 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 15 Dec 2026 22:38:13 +0200
+Subject: [PATCH] Hand reactions and their removal to the UI
+
+A reaction from someone the UI knows by name goes to it with the token of
+the message reacted to ("im-message-reacted", "chat-message-reacted");
+a UI that shows it itself returns TRUE, otherwise the plugin writes its
+line as before. A reaction taken away is told too, with no emoji, when
+every reactor of the message is named.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ message-reaction.cpp           | 22 +++++++++
+ message-reaction.h             |  5 ++
+ td-client.cpp                  | 86 +++++++++++++++++++++++++++++-----
+ td-client.h                    | 14 +++++-
+ tdlib-purple.cpp               | 18 +++++++
+ test/message-reaction-test.cpp | 28 +++++++++++
+ 6 files changed, 161 insertions(+), 12 deletions(-)
+
+diff --git a/message-reaction.cpp b/message-reaction.cpp
+index 6686a1d..577400b 100644
+--- a/message-reaction.cpp
++++ b/message-reaction.cpp
+@@ -125,3 +125,25 @@ std::vector<Reaction> reactionsAdded(const std::vector<ReactionSummary> &before,
+     }
+     return result;
+ }
++
++static bool names(const std::vector<ReactionSummary> &summaries, int64_t sender)
++{
++    return std::any_of(summaries.begin(), summaries.end(), [sender](const ReactionSummary &summary) {
++        return std::find(summary.recent.begin(), summary.recent.end(), sender) != summary.recent.end();
++    });
++}
++
++std::vector<int64_t> reactionsRemoved(const std::vector<ReactionSummary> &before,
++                                      const std::vector<ReactionSummary> &after, int64_t self)
++{
++    std::vector<int64_t> result;
++    for (const ReactionSummary &now: after)
++        if (now.count != int32_t(now.recent.size()))
++            return result;
++    for (const ReactionSummary &then: before)
++        for (int64_t sender: then.recent)
++            if ((sender != self) && !names(after, sender) &&
++                (std::find(result.begin(), result.end(), sender) == result.end()))
++                result.push_back(sender);
++    return result;
++}
+diff --git a/message-reaction.h b/message-reaction.h
+index 5eedf0e..80353b6 100644
+--- a/message-reaction.h
++++ b/message-reaction.h
+@@ -43,6 +43,11 @@ std::vector<ReactionSummary> summaryOf(const td::td_api::messageReactions &react
+ std::vector<Reaction> reactionsAdded(const std::vector<ReactionSummary> &before,
+                                      const std::vector<ReactionSummary> &after, int64_t self);
+ 
++// Reactors named before who took their reaction away: known only when every
++// reactor is named now. Self is left out.
++std::vector<int64_t> reactionsRemoved(const std::vector<ReactionSummary> &before,
++                                      const std::vector<ReactionSummary> &after, int64_t self);
++
+ // The start of a message on one line: whitespace collapsed, and cut after
+ // 30 characters with "…".
+ std::string snippet(const std::string &text);
+diff --git a/td-client.cpp b/td-client.cpp
+index 3bb10c7..acacd6b 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1216,12 +1216,14 @@ void PurpleTdClient::showEditedMessage(const td::td_api::updateMessageEdited &up
+         });
+ }
+ 
+-static void addName(std::map<int64_t, std::string> &names, TdAccountData &account,
++static void addName(std::map<int64_t, Reactor> &reactors, TdAccountData &account,
+                     const td::td_api::object_ptr<td::td_api::MessageSender> &sender)
+ {
+     UserId user = getUserId(sender);
+-    if (user.valid())
+-        names[user.value()] = account.getDisplayName(user);
++    if (!user.valid())
++        return;
++    const td::td_api::user *known = account.getUser(user);
++    reactors[user.value()] = {account.getDisplayName(user), known ? getPurpleBuddyName(*known) : std::string()};
+ }
+ 
+ // Reactions to any message. Where TDLib lists who reacted and when, those
+@@ -1242,14 +1244,21 @@ void PurpleTdClient::showReactionChanges(const td::td_api::updateMessageInteract
+     const bool first = (known == m_reactions.end());
+     ReactionState &state = m_reactions[key];
+     state.summary = summary;
++    if (!first) {
++        const std::vector<int64_t> removed = reactionsRemoved(before, summary, m_data.options.myId);
++        if (!removed.empty())
++            showRemovedReactions(update.chat_id_, update.message_id_, removed, state.reactors);
++    }
+     if (!reactions)
+         return;
+ 
+-    std::map<int64_t, std::string> names;
++    std::map<int64_t, Reactor> names;
+     for (const auto &reaction: reactions->reactions_)
+         if (reaction)
+             for (const auto &sender: reaction->recent_sender_ids_)
+                 addName(names, m_data, sender);
++    for (const auto &name: names)
++        state.reactors[name.first] = name.second;
+ 
+     if (reactions->can_get_added_reactions_) {
+         // A message first seen now: only reactions of the last minute are news
+@@ -1269,10 +1278,12 @@ void PurpleTdClient::showReactionChanges(const td::td_api::updateMessageInteract
+                 ReactionState &state = m_reactions[key];
+                 std::vector<Reaction> fresh = addedSince(added, state.shownUntil);
+                 state.shownUntil = std::max(state.shownUntil, latestAdded(added));
+-                std::map<int64_t, std::string> all = names;
++                std::map<int64_t, Reactor> all = names;
+                 for (const auto &reaction: added.reactions_)
+                     if (reaction)
+                         addName(all, m_data, reaction->sender_id_);
++                for (const auto &name: all)
++                    state.reactors[name.first] = name.second;
+                 showReactions(key.first, key.second, fresh, all);
+             });
+         return;
+@@ -1288,9 +1299,58 @@ void PurpleTdClient::showReactionChanges(const td::td_api::updateMessageInteract
+                   reactionsAdded(before, summary, m_data.options.myId), names);
+ }
+ 
+-// One notice per reaction, quoting the start of the message reacted to.
++// Tells the UI of a reaction to the message from someone it knows, or that
++// they took it away (no emoji). True when the UI shows it itself.
++bool PurpleTdClient::announceReaction(const td::td_api::chat &chat, int64_t messageId, const Reactor &reactor,
++                                      const std::string &emoji, const std::string &text)
++{
++    const std::string target = m_outgoingTokens.tokenFor(chat.id_, messageId);
++    if (reactor.buddy.empty() || target.empty())
++        return false;
++    PurplePlugin *plugin = purple_find_prpl(config::pluginId);
++    const td::td_api::user *peer = m_data.getUser(getUserIdByPrivateChat(chat));
++    void *shown;
++    if (peer) {
++        const std::string who = getPurpleBuddyName(*peer);
++        shown = purple_signal_emit_return_1(plugin, "im-message-reacted", m_data.purpleAccount, who.c_str(),
++                                            reactor.buddy.c_str(), target.c_str(), emoji.c_str(), text.c_str());
++    } else {
++        const std::string room = getPurpleChatName(chat);
++        shown = purple_signal_emit_return_1(plugin, "chat-message-reacted", m_data.purpleAccount, room.c_str(),
++                                            reactor.buddy.c_str(), target.c_str(), emoji.c_str(), text.c_str());
++    }
++    return shown != nullptr;
++}
++
++// Reactions taken away: the UI drops them from the message. No line tells
++// of them, as before.
++void PurpleTdClient::showRemovedReactions(int64_t chatId, int64_t messageId, const std::vector<int64_t> &removed,
++                                          const std::map<int64_t, Reactor> &reactors)
++{
++    auto request = td::td_api::make_object<td::td_api::getMessage>();
++    request->chat_id_    = chatId;
++    request->message_id_ = messageId;
++    m_transceiver.sendQuery(std::move(request),
++        [this, messageId, removed, reactors](uint64_t, td::td_api::object_ptr<td::td_api::Object> object) {
++            if (!object || (object->get_id() != td::td_api::message::ID))
++                return;
++            const auto &message = static_cast<const td::td_api::message &>(*object);
++            const td::td_api::chat *chat = m_data.getChat(getChatId(message));
++            if (!chat)
++                return;
++            for (int64_t sender: removed) {
++                auto reactor = reactors.find(sender);
++                if (reactor != reactors.end())
++                    announceReaction(*chat, messageId, reactor->second, std::string(), std::string());
++            }
++        });
++}
++
++// One notice per reaction, quoting the start of the message reacted to. A
++// UI that keeps reactions on their message shows those of named people
++// itself; the rest are lines.
+ void PurpleTdClient::showReactions(int64_t chatId, int64_t messageId, const std::vector<Reaction> &reactions,
+-                                   const std::map<int64_t, std::string> &names)
++                                   const std::map<int64_t, Reactor> &reactors)
+ {
+     if (reactions.empty())
+         return;
+@@ -1298,7 +1358,7 @@ void PurpleTdClient::showReactions(int64_t chatId, int64_t messageId, const std:
+     request->chat_id_    = chatId;
+     request->message_id_ = messageId;
+     m_transceiver.sendQuery(std::move(request),
+-        [this, chatId, messageId, reactions, names](uint64_t, td::td_api::object_ptr<td::td_api::Object> object) {
++        [this, chatId, messageId, reactions, reactors](uint64_t, td::td_api::object_ptr<td::td_api::Object> object) {
+             if (!object || (object->get_id() != td::td_api::message::ID))
+                 return;
+             const auto &message = static_cast<const td::td_api::message &>(*object);
+@@ -1311,9 +1371,9 @@ void PurpleTdClient::showReactions(int64_t chatId, int64_t messageId, const std:
+             const time_t shownAt = time(NULL);
+             unsigned index = 0;
+             for (const Reaction &reaction: reactions) {
+-                auto name = names.find(reaction.sender);
++                auto reactor = reactors.find(reaction.sender);
+                 // TRANSLATOR: In-chat notification, who reacted when Telegram does not tell
+-                std::string who = (name != names.end()) ? name->second : std::string(_("Someone"));
++                std::string who = (reactor != reactors.end()) ? reactor->second.display : std::string(_("Someone"));
+                 // TRANSLATOR: In-chat notification, a reaction given as a custom emoji
+                 std::string how = reaction.emoji.empty() ? std::string(_("a custom emoji")) : reaction.emoji;
+                 // TRANSLATOR: In-chat notification: who, which emoji, and the start of the message
+@@ -1325,7 +1385,11 @@ void PurpleTdClient::showReactions(int64_t chatId, int64_t messageId, const std:
+                 std::string token = reactionToken(chatId, messageId, shownAt, index++);
+                 {
+                     MessageTokenScope tokenScope(m_data.purpleAccount, token);
+-                    showChatNotification(m_data, *chat, escaped);
++                    // A custom emoji has none to keep on the message
++                    const bool shown = !reaction.emoji.empty() && (reactor != reactors.end()) &&
++                                       announceReaction(*chat, messageId, reactor->second, reaction.emoji, notice);
++                    if (!shown)
++                        showChatNotification(m_data, *chat, escaped);
+                 }
+                 m_chatLines.shown(chatId, token);
+                 g_free(escaped);
+diff --git a/td-client.h b/td-client.h
+index 5b76337..194ac09 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -17,6 +17,13 @@ enum class BasicGroupMembership: uint8_t {
+     NonCreator,
+ };
+ 
++// Someone who reacted: the name to show, and their libpurple buddy name,
++// empty for a chat or someone unknown.
++struct Reactor {
++    std::string display;
++    std::string buddy;
++};
++
+ class PurpleTdClient {
+ public:
+     PurpleTdClient(PurpleAccount *acct, ITransceiverBackend *testBackend);
+@@ -111,7 +118,11 @@ private:
+     void       showEditedMessage(const td::td_api::updateMessageEdited &update);
+     void       showReactionChanges(const td::td_api::updateMessageInteractionInfo &update);
+     void       showReactions(int64_t chatId, int64_t messageId, const std::vector<Reaction> &reactions,
+-                             const std::map<int64_t, std::string> &names);
++                             const std::map<int64_t, Reactor> &reactors);
++    void       showRemovedReactions(int64_t chatId, int64_t messageId, const std::vector<int64_t> &removed,
++                                    const std::map<int64_t, Reactor> &reactors);
++    bool       announceReaction(const td::td_api::chat &chat, int64_t messageId, const Reactor &reactor,
++                                const std::string &emoji, const std::string &text);
+ 
+     void       updateUserStatus(UserId userId, td::td_api::object_ptr<td::td_api::UserStatus> status);
+     void       updateUser(td::td_api::object_ptr<td::td_api::user> user);
+@@ -179,6 +190,7 @@ private:
+     struct ReactionState {
+         std::vector<ReactionSummary> summary;
+         int32_t                      shownUntil = 0; // date of the latest shown
++        std::map<int64_t, Reactor>   reactors;       // everyone named so far
+     };
+     std::map<std::pair<int64_t, int64_t>, ReactionState> m_reactions;
+     OutgoingTokens m_outgoingTokens;
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index f394d51..c449557 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -952,6 +952,22 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING));
++    // A reaction to the message shown with this token, by the reactor's buddy
++    // name; an empty emoji takes theirs away. The line's own token comes with
++    // "message-token". A UI that shows the reaction itself returns TRUE;
++    // otherwise the text is written as a line, and a removal shows nothing:
++    //   "im-message-reacted"   gboolean (PurpleAccount *, const char *who, const char *reactor,
++    //                                    const char *token, const char *emoji, const char *text)
++    //   "chat-message-reacted" gboolean (PurpleAccount *, const char *room, const char *reactor,
++    //                                    const char *token, const char *emoji, const char *text)
++    for (const char *reacted: {"im-message-reacted", "chat-message-reacted"})
++        purple_signal_register(plugin, reacted,
++                               purple_marshal_BOOLEAN__POINTER_POINTER_POINTER_POINTER_POINTER_POINTER,
++                               purple_value_new(PURPLE_TYPE_BOOLEAN), 6,
++                               purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                               purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
++                               purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
++                               purple_value_new(PURPLE_TYPE_STRING));
+     // "message-deleted": a message deleted for everyone, by its token
+     //   void (PurpleAccount *account, const char *token)
+     purple_signal_register(plugin, "message-deleted", purple_marshal_VOID__POINTER_POINTER, NULL, 2,
+@@ -986,6 +1002,8 @@ static gboolean tgprpl_unload (PurplePlugin *plugin)
+     purple_signal_unregister(plugin, "im-message-edited");
+     purple_signal_unregister(plugin, "message-deleted");
+     purple_signal_unregister(plugin, "chat-message-edited");
++    purple_signal_unregister(plugin, "im-message-reacted");
++    purple_signal_unregister(plugin, "chat-message-reacted");
+     unregisterMessageTokenSignal(plugin);
+     return TRUE;
+ }
+diff --git a/test/message-reaction-test.cpp b/test/message-reaction-test.cpp
+index b2aa3b0..cd2b015 100644
+--- a/test/message-reaction-test.cpp
++++ b/test/message-reaction-test.cpp
+@@ -65,3 +65,31 @@ TEST(ReactionsAdded, NameNewReactorsAndCountTheRest)
+     EXPECT_EQ((std::vector<Reaction>{{8, "👍"}, {0, "❤"}}),
+               reactionsAdded(summaryOf(before), summaryOf(after), self));
+ }
++
++// A reactor named before is gone when the message's reactors are all named
++// now and they are not among them. Changing one's emoji is no removal, and
++// ours are not news to us.
++TEST(ReactionsRemoved, AreNamedReactorsNoLongerThere)
++{
++    const int64_t self = 1;
++    td::td_api::messageReactions before;
++    before.reactions_.push_back(counted("👍", 2, {7, 8}));
++    before.reactions_.push_back(counted("❤", 1, {9}));
++    before.reactions_.push_back(counted("😂", 1, {self}));
++    td::td_api::messageReactions after;
++    after.reactions_.push_back(counted("👍", 1, {7}));
++    after.reactions_.push_back(counted("😮", 1, {9}));
++
++    EXPECT_EQ((std::vector<int64_t>{8}), reactionsRemoved(summaryOf(before), summaryOf(after), self));
++}
++
++// A recent list cut short may have only dropped the reactor.
++TEST(ReactionsRemoved, AreUnknownWhileSomeReactorsAreUnnamed)
++{
++    td::td_api::messageReactions before;
++    before.reactions_.push_back(counted("👍", 2, {7, 8}));
++    td::td_api::messageReactions after;
++    after.reactions_.push_back(counted("👍", 4, {9, 10, 7}));
++
++    EXPECT_EQ(std::vector<int64_t>(), reactionsRemoved(summaryOf(before), summaryOf(after), 1));
++}
+-- 
+2.56.1
+
