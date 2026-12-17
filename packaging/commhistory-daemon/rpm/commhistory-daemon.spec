@@ -4,7 +4,7 @@ Name:       commhistory-daemon
 Summary:    Communications event history database daemon
 Version:    0.9.6
 # Above Jolla's 0.9.6-1.17.4.jolla so it replaces the installed build.
-Release:    1.17.4.14
+Release:    1.17.4.15
 License:    LGPLv2
 URL:        https://github.com/sailfishos/commhistory-daemon
 # Sailfish OS upstream, tag 0.9.6.
@@ -24,6 +24,7 @@ Patch10:    0011-Keep-reactions-on-the-message-they-react-to.patch
 Patch11:    0012-Keep-our-own-reactions-under-the-account-s-own-ID.patch
 Patch12:    0013-Mark-a-chat-read-when-any-connection-manager-says-it.patch
 Patch13:    0014-Tell-of-a-reaction-in-our-own-words-and-only-when-wa.patch
+Patch14:    0015-Quote-nothing-of-the-message-a-reaction-s-line-tells.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5DBus)
 BuildRequires:  pkgconfig(Qt5Contacts)

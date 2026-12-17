@@ -1,0 +1,174 @@
+From 331f3f22addf3ad3b2585de69f1bd1eabdfe1120 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 21:23:53 +0200
+Subject: [PATCH] Quote nothing of the message a reaction's line tells of
+
+The line quoted the start of the message reacted to. A disappearing
+message is deleted when it expires, but the line stays, keeping part of
+its text. The line now tells the emoji only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/locstrings.h                              |  5 +----
+ src/reactions.cpp                             | 15 ++-----------
+ src/reactions.h                               | 10 +++------
+ src/textchannellistener.cpp                   |  2 +-
+ tests/ut_reactions/ut_reactions.cpp           | 22 +++----------------
+ .../ut_textchannellistener.cpp                |  4 ++--
+ 6 files changed, 12 insertions(+), 46 deletions(-)
+
+diff --git a/src/locstrings.h b/src/locstrings.h
+index e33ada9..023087c 100644
+--- a/src/locstrings.h
++++ b/src/locstrings.h
+@@ -53,11 +53,8 @@
+ //% "Voicemail"
+ #define txt_qtn_msg_voicemail_group qtTrId("qtn_msg_voicemail_group")
+ 
+-//% "Reacted %1 to “%2”"
+-//: A line in a chat telling of a reaction. %1 is the emoji, %2 the start of the message reacted to
+-#define txt_qtn_msg_reacted_to(EMOJI, QUOTE) qtTrId("qtn_msg_reacted_to").arg(EMOJI, QUOTE)
+ //% "Reacted %1"
+-//: A line in a chat telling of a reaction to a message not kept. %1 is the emoji
++//: A line in a chat telling of a reaction to a message. %1 is the emoji
+ #define txt_qtn_msg_reacted(EMOJI) qtTrId("qtn_msg_reacted").arg(EMOJI)
+ 
+ //% "Contact card"
+diff --git a/src/reactions.cpp b/src/reactions.cpp
+index d0ad2af..ab5db10 100644
+--- a/src/reactions.cpp
++++ b/src/reactions.cpp
+@@ -49,25 +49,14 @@ CommHistory::Event reactedTo(CommHistory::Event target, const QString &reactor,
+     return target;
+ }
+ 
+-QString quoteOf(const QString &text)
+-{
+-    constexpr int Longest = 30;
+-    QStringList lines = text.split(QLatin1Char('\n'));
+-    while (!lines.isEmpty() && lines.first().startsWith(QLatin1String("> ")))
+-        lines.removeFirst();
+-    const QString line = lines.join(QLatin1Char(' ')).simplified();
+-    return line.size() > Longest ? line.left(Longest) + QChar(0x2026) : line;
+-}
+-
+ bool addsLine(const Reaction &reaction, bool ours, bool linesWanted)
+ {
+     return linesWanted && !ours && !reaction.emoji.isEmpty();
+ }
+ 
+-QString reactionLine(const QString &emoji, const CommHistory::Event &target)
++QString reactionLine(const QString &emoji)
+ {
+-    return target.isValid() ? txt_qtn_msg_reacted_to(emoji, quoteOf(target.freeText()))
+-                            : txt_qtn_msg_reacted(emoji);
++    return txt_qtn_msg_reacted(emoji);
+ }
+ 
+ } // namespace RTComLogger
+diff --git a/src/reactions.h b/src/reactions.h
+index cdc93c0..f02e433 100644
+--- a/src/reactions.h
++++ b/src/reactions.h
+@@ -35,18 +35,14 @@ Reaction reactionOf(const Tp::MessagePart &header);
+ CommHistory::Event reactedTo(CommHistory::Event target, const QString &reactor,
+                              const QString &emoji);
+ 
+-// The start of a message's text for quoting it: lines quoting an earlier
+-// message left out, the rest on one line, at most 30 characters.
+-QString quoteOf(const QString &text);
+-
+ // Whether a reaction adds a line telling of it to the chat: someone else's
+ // (not ours) giving an emoji, when lines are wanted, as for a view that
+ // does not show reactions on their message.
+ bool addsLine(const Reaction &reaction, bool ours, bool linesWanted);
+ 
+-// The line telling of a reaction: the emoji, and a quote of the message
+-// reacted to when it is known (valid).
+-QString reactionLine(const QString &emoji, const CommHistory::Event &target);
++// The line telling of a reaction: the emoji only, nothing of the message
++// reacted to, which may disappear while the line stays.
++QString reactionLine(const QString &emoji);
+ 
+ } // namespace RTComLogger
+ 
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 12d96bf..aa1dfa2 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -746,7 +746,7 @@ void TextChannelListener::handleMessages()
+                     }
+                     // told in our words, from the reaction kept, not in any
+                     // text the connection manager sent with it
+-                    event.setFreeText(reactionLine(reaction.emoji, target));
++                    event.setFreeText(reactionLine(reaction.emoji));
+                 }
+ 
+                 if (!supersedes.isEmpty()) {
+diff --git a/tests/ut_reactions/ut_reactions.cpp b/tests/ut_reactions/ut_reactions.cpp
+index fc0cfae..c2ae129 100644
+--- a/tests/ut_reactions/ut_reactions.cpp
++++ b/tests/ut_reactions/ut_reactions.cpp
+@@ -20,7 +20,6 @@ using RTComLogger::Reaction;
+ using RTComLogger::reactedTo;
+ using RTComLogger::reactionOf;
+ using RTComLogger::reactionLine;
+-using RTComLogger::quoteOf;
+ using RTComLogger::addsLine;
+ 
+ namespace {
+@@ -97,26 +96,11 @@ private slots:
+         QVERIFY(reactionOf(header({{QStringLiteral("message-token"), QStringLiteral("t2")}})).target.isEmpty());
+     }
+ 
+-    // A reaction's line quotes the start of its message, leaving out the
+-    // lines quoting an earlier message.
+-    void aQuoteIsTheStartOfTheMessage()
+-    {
+-        QCOMPARE(quoteOf(QStringLiteral("> earlier\nLunch   at noon?\nOr later")),
+-                 QStringLiteral("Lunch at noon? Or later"));
+-        QCOMPARE(quoteOf(QStringLiteral("A message much longer than thirty characters")),
+-                 QStringLiteral("A message much longer than thi\u2026"));
+-    }
+-
+-    // The line tells the emoji and quotes the message, or tells only the
+-    // emoji when the message is not known.
++    // The line tells the emoji only: nothing of the message, which may
++    // disappear while the line stays.
+     void aLineTellsOfTheReaction()
+     {
+-        Event target;
+-        target.setId(1);
+-        target.setFreeText(QStringLiteral("Lunch?"));
+-        QCOMPARE(reactionLine(QStringLiteral("👍"), target),
+-                 txt_qtn_msg_reacted_to(QStringLiteral("👍"), QStringLiteral("Lunch?")));
+-        QCOMPARE(reactionLine(QStringLiteral("👍"), Event()), txt_qtn_msg_reacted(QStringLiteral("👍")));
++        QCOMPARE(reactionLine(QStringLiteral("👍")), txt_qtn_msg_reacted(QStringLiteral("👍")));
+     }
+ 
+     // A line tells of someone else's reaction, when lines are wanted; taking
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.cpp b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+index 3d438c9..113a4e0 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.cpp
++++ b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+@@ -1274,7 +1274,7 @@ void Ut_TextChannelListener::reactions()
+     QVERIFY(g.lastEventId() != target);
+     // commhistoryd tells of the reaction itself, whatever the text brought
+     QCOMPARE(fetchEvent(g.lastEventId()).freeText(),
+-             txt_qtn_msg_reacted_to(QStringLiteral("👍"), QStringLiteral("Lunch?")));
++             txt_qtn_msg_reacted(QStringLiteral("👍")));
+ 
+     // also when the reaction brings no text
+     QVERIFY(receive(QString(), {{QStringLiteral("silent"), true},
+@@ -1282,7 +1282,7 @@ void Ut_TextChannelListener::reactions()
+                                 {QStringLiteral("x-reaction"), QStringLiteral("❤️")}}));
+     g = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true);
+     QCOMPARE(fetchEvent(g.lastEventId()).freeText(),
+-             txt_qtn_msg_reacted_to(QStringLiteral("❤️"), QStringLiteral("Lunch?")));
++             txt_qtn_msg_reacted(QStringLiteral("❤️")));
+     const int line = g.lastEventId();
+ 
+     QVERIFY(receive(QString(), {{QStringLiteral("silent"), true},
+-- 
+2.56.1
+
