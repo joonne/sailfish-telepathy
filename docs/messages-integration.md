@@ -34,7 +34,7 @@ connection manager (CM) ── Text channels over D-Bus ──▶ Mission Contro
   - Messages requests rooms with `ensureTextChatroom(TargetID)`.
   - Haze broke this twice: it resolved the requested handle in the wrong handle repository, and it opened a send-less conversation instead of joining.
 - **Group name:** list both `Channel.Interface.Room2` and `Channel.Interface.RoomConfig1`, and publish `RoomConfig1.Title`. Emit `PropertiesChanged` when the title changes.
-  - commhistoryd copies the title into the group's `chatName`, which Messages shows in the conversation list and in notifications.
+  - commhistoryd copies the title into the group's `chatName`. Messages' conversation list reads it as the model's `chatName` role, which libcommhistory's `ContactGroupModel` only has from 1.22.2.4 (patch 0003); before that the list showed the room's remote ID. Notifications use it too.
   - Without both interfaces, commhistoryd ignores `Title`.
 - **Senders:** an incoming room message's sender is the member's contact handle. commhistory stores that member's ID as the event's remote UID, while the group's remote UID stays the room ID.
 - **Own room messages** follow the one-to-one rules above: self handle, no scrollback, no echo report.

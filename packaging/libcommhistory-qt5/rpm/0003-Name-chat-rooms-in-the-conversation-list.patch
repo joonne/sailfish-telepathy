@@ -1,0 +1,121 @@
+From ef5fe7c5ad246403edfbbffb99bdc5c364d9e043 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 13:31:54 +0200
+Subject: [PATCH] Name chat rooms in the conversation list
+
+ContactGroupModel had no chatName role, so a view reading model.chatName
+(as Jolla's Messages conversation list does) got nothing and showed a
+room by its remote ID. The new chatName role gives the name of the
+conversation's group, such as a room's title; it is empty for a person.
+It is added last, keeping the other roles' values.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/contactgroupmodel.cpp              |  8 +++++++
+ src/contactgroupmodel.h                |  3 ++-
+ tests/ut_groupmodel/groupmodeltest.cpp | 29 ++++++++++++++++++++++++++
+ tests/ut_groupmodel/groupmodeltest.h   |  1 +
+ 4 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/src/contactgroupmodel.cpp b/src/contactgroupmodel.cpp
+index 9ebef35..48ac660 100644
+--- a/src/contactgroupmodel.cpp
++++ b/src/contactgroupmodel.cpp
+@@ -338,6 +338,7 @@ QHash<int,QByteArray> ContactGroupModel::roleNames() const
+     roles[SubscriberIdentityRole] = "subscriberIdentity";
+     roles[ContactGroupRole] = "contactGroup";
+     roles[TimeSectionRole] = "timeSection";
++    roles[ChatNameRole] = "chatName";
+     return roles;
+ }
+ 
+@@ -414,6 +415,13 @@ QVariant ContactGroupModel::data(const QModelIndex &index, int role) const
+         return g->startTime();
+     case SubscriberIdentityRole:
+         return g->subscriberIdentity();
++    case ChatNameRole:
++        // A chat room's name, such as its title; empty for a person.
++        for (GroupObject *group : g->groups()) {
++            if (!group->chatName().isEmpty())
++                return group->chatName();
++        }
++        return QString();
+     default:
+         qCWarning(lcCommHistory) << "ContactGroupModel::data: invalid role??" << role;
+         return QVariant();
+diff --git a/src/contactgroupmodel.h b/src/contactgroupmodel.h
+index 6056a94..9cf5578 100644
+--- a/src/contactgroupmodel.h
++++ b/src/contactgroupmodel.h
+@@ -71,7 +71,8 @@ public:
+         DisplayNamesRole,
+         SubscriberIdentityRole,
+         ContactGroupRole,
+-        TimeSectionRole
++        TimeSectionRole,
++        ChatNameRole
+     };
+ 
+     /*!
+diff --git a/tests/ut_groupmodel/groupmodeltest.cpp b/tests/ut_groupmodel/groupmodeltest.cpp
+index 7c37780..10be32f 100644
+--- a/tests/ut_groupmodel/groupmodeltest.cpp
++++ b/tests/ut_groupmodel/groupmodeltest.cpp
+@@ -25,6 +25,8 @@
+ #include <QDBusConnection>
+ #include "groupmodeltest.h"
+ #include "groupmodel.h"
++#include "groupmanager.h"
++#include "contactgroupmodel.h"
+ #include "event.h"
+ #include "common.h"
+ #include "databaseio.h"
+@@ -796,6 +798,33 @@ void GroupModelTest::limitOffset()
+     QCOMPARE(ids, tailIds);
+ }
+ 
++// A conversation list names a chat room by its chatName, as for one group
++void GroupModelTest::contactGroupChatName()
++{
++    Group room;
++    room.setChatType(Group::ChatTypeRoom);
++    room.setChatName("Book club");
++    addTestGroup(room, ACCOUNT1, QString("bookclub@conference.localhost"));
++    QVERIFY(room.id() != -1);
++
++    GroupManager manager;
++    manager.setResolveContacts(GroupManager::DoNotResolve);
++    ContactGroupModel model;
++    model.setManager(&manager);
++    QVERIFY(manager.getGroups());
++
++    QCOMPARE(model.roleNames().value(ContactGroupModel::ChatNameRole), QByteArray("chatName"));
++    QTRY_VERIFY(model.rowCount() > 0);
++    QString chatName;
++    for (int row = 0; row < model.rowCount(); ++row) {
++        const QList<QObject *> groups =
++            model.data(model.index(row, 0), ContactGroupModel::GroupsRole).value<QList<QObject *> >();
++        if (!groups.isEmpty() && qobject_cast<GroupObject *>(groups.first())->id() == room.id())
++            chatName = model.data(model.index(row, 0), ContactGroupModel::ChatNameRole).toString();
++    }
++    QCOMPARE(chatName, QString("Book club"));
++}
++
+ void GroupModelTest::cleanupTestCase()
+ {
+     deleteAll();
+diff --git a/tests/ut_groupmodel/groupmodeltest.h b/tests/ut_groupmodel/groupmodeltest.h
+index d13e064..73d8d7d 100644
+--- a/tests/ut_groupmodel/groupmodeltest.h
++++ b/tests/ut_groupmodel/groupmodeltest.h
+@@ -63,6 +63,7 @@ private slots:
+     void limitOffset();
+     void noRemoteId();
+     void endTimeUpdate();
++    void contactGroupChatName();
+     void cleanupTestCase();
+     void cleanup();
+ 
+-- 
+2.56.1
+

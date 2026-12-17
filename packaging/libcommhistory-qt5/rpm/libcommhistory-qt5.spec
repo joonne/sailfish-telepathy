@@ -4,7 +4,7 @@ Name:       libcommhistory-qt5
 Summary:    Communications event history database API
 Version:    1.13.1
 # Above Jolla's 1.13.1-1.22.2.jolla so it replaces the installed build.
-Release:    1.22.2.3
+Release:    1.22.2.4
 License:    LGPLv2
 URL:        https://github.com/sailfishos/libcommhistory
 # Sailfish OS upstream, tag 1.13.1.
@@ -12,6 +12,7 @@ Source0:    https://github.com/sailfishos/libcommhistory/archive/%{commit}.tar.g
 # Sailfish fork (~/code/projects/libcommhistory, branch sailfish).
 Patch0:     0001-Keep-a-room-s-recipients-to-the-room-itself.patch
 Patch1:     0002-Expose-an-event-s-extra-properties-to-views.patch
+Patch2:     0003-Name-chat-rooms-in-the-conversation-list.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Contacts)
 BuildRequires:  pkgconfig(Qt5Qml)
@@ -20,6 +21,8 @@ BuildRequires:  pkgconfig(Qt5Test)
 BuildRequires:  pkgconfig(qtcontacts-sqlite-qt5-extensions) >= 0.3.0
 BuildRequires:  pkgconfig(contactcache-qt5) >= 0.3.0
 BuildRequires:  libphonenumber-devel
+# dbus-daemon, for a private bus in the tests
+BuildRequires:  dbus
 
 %description
 Library for accessing the communications (IM, SMS and call) history database.
@@ -66,6 +69,25 @@ LD_LIBRARY_PATH=src ./tests/ut_grouprecipients/ut_grouprecipients
 # The model tests need a session bus, which the build has not; this one reads
 # back from the test database only.
 LD_LIBRARY_PATH=src ./tests/ut_eventmodel/ut_eventmodel testExtraPropertiesRole
+# This one needs a bus: a private one, with no user lookups.
+conf=$(mktemp)
+cat > "$conf" <<'BUSCONF'
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>ANONYMOUS</auth>
+  <allow_anonymous/>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUSCONF
+set -- $(dbus-daemon --config-file="$conf" --print-address --print-pid --fork)
+DBUS_SESSION_BUS_ADDRESS=$1 LD_LIBRARY_PATH=src ./tests/ut_groupmodel/ut_groupmodel contactGroupChatName; result=$?
+kill $2; rm -f "$conf"
+[ $result -eq 0 ]
 
 %install
 %qmake_install
