@@ -1,0 +1,401 @@
+From 0280d291b88272970e1f4125fb0d502f5589336d Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 13:02:29 +0200
+Subject: [PATCH] Tell who is typing in a conversation, and let it tell ours
+
+ConversationChannel's typing property lists the IDs of the others
+composing in the conversation, from its channels' Telepathy chat states,
+and setChatState tells the conversation ours, for a UI to show typing
+and report the user's. Chat states are made ready apart from the
+message queue, so a channel without them still becomes ready.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp                   | 26 +++++++++
+ src/conversationchannel.h                     | 21 ++++++++
+ src/plugins.qmltypes                          | 16 ++++++
+ src/src.pro                                   |  6 ++-
+ src/typingcontacts.cpp                        | 27 ++++++++++
+ src/typingcontacts.h                          | 26 +++++++++
+ tests/tests.pro                               |  2 +-
+ tests/tests.xml.in                            |  3 ++
+ .../tst_typingcontacts/tst_typingcontacts.cpp | 54 +++++++++++++++++++
+ .../tst_typingcontacts/tst_typingcontacts.pro | 10 ++++
+ 10 files changed, 188 insertions(+), 3 deletions(-)
+ create mode 100644 src/typingcontacts.cpp
+ create mode 100644 src/typingcontacts.h
+ create mode 100644 tests/tst_typingcontacts/tst_typingcontacts.cpp
+ create mode 100644 tests/tst_typingcontacts/tst_typingcontacts.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index 973ffc6..271bea1 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -37,6 +37,7 @@
+ #include <TelepathyQt/TextChannel>
+ #include <TelepathyQt/Channel>
+ #include <TelepathyQt/PendingReady>
++#include <TelepathyQt/Connection>
+ #include <TelepathyQt/Contact>
+ #include <TelepathyQt/Account>
+ 
+@@ -158,6 +159,11 @@ void ConversationChannel::addChannel(const Tp::ChannelPtr &c)
+             this, &ConversationChannel::channelReady);
+     connect(textChannel.data(), &Tp::TextChannel::messageReceived,
+             this, &ConversationChannel::messageReceived);
++    // Apart from the message queue: a channel without chat states still
++    // becomes ready for messages.
++    textChannel->becomeReady(Tp::TextChannel::FeatureChatState);
++    connect(textChannel.data(), &Tp::TextChannel::chatStateChanged,
++            this, &ConversationChannel::chatStateChanged);
+     connect(textChannel.data(), &Tp::TextChannel::invalidated,
+             this, &ConversationChannel::channelInvalidated);
+ 
+@@ -284,6 +290,24 @@ void ConversationChannel::messageReceived(const Tp::ReceivedMessage &message)
+     textChannel->acknowledge(QList<Tp::ReceivedMessage>() << message);
+ }
+ 
++void ConversationChannel::chatStateChanged(const Tp::ContactPtr &contact, Tp::ChannelChatState state)
++{
++    Tp::TextChannel *textChannel(qobject_cast<Tp::TextChannel *>(sender()));
++    if (!textChannel || contact.isNull()
++            || contact == textChannel->connection()->selfContact())
++        return;
++    if (mTyping.update(contact->id(), state))
++        emit typingChanged();
++}
++
++void ConversationChannel::setChatState(ChatState state)
++{
++    for (const Tp::TextChannelPtr &textChannel : mChannels) {
++        if (textChannel->hasChatStateInterface())
++            textChannel->requestChatState(Tp::ChannelChatState(state));
++    }
++}
++
+ void ConversationChannel::sendMessage(const QString &text, int eventId)
+ {
+     Tp::MessagePart header;
+@@ -401,6 +425,8 @@ void ConversationChannel::channelInvalidated(Tp::DBusProxy *proxy,
+ 
+     qDebug() << "Channel invalidated:" << textChannel->objectPath() << errorName << errorMessage;
+     reportPendingFailed();
++    if (mTyping.clear())
++        emit typingChanged();
+ 
+     setState(Null);
+ }
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index c021147..779c5e8 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -40,13 +40,18 @@
+ #include <TelepathyQt/PendingSendMessage>
+ #include <TelepathyQt/ReceivedMessage>
+ 
++#include "typingcontacts.h"
++
+ /* ConversationChannel represents a telepathy channel for QML. */
+ class ConversationChannel : public QObject
+ {
+     Q_OBJECT
+     Q_ENUMS(State)
++    Q_ENUMS(ChatState)
+    
+     Q_PROPERTY(State state READ state NOTIFY stateChanged)
++    /* The IDs of the others typing in the conversation, in the order they started. */
++    Q_PROPERTY(QStringList typing READ typing NOTIFY typingChanged)
+     Q_PROPERTY(QString localUid READ localUid CONSTANT)
+     Q_PROPERTY(QString remoteUid READ remoteUid CONSTANT)
+     Q_PROPERTY(int sequence READ sequence NOTIFY sequenceChanged)
+@@ -61,6 +66,15 @@ public:
+         Error
+     };
+ 
++    /* Telepathy's chat states. */
++    enum ChatState {
++        ChatStateGone = Tp::ChannelChatStateGone,
++        ChatStateInactive = Tp::ChannelChatStateInactive,
++        ChatStateActive = Tp::ChannelChatStateActive,
++        ChatStatePaused = Tp::ChannelChatStatePaused,
++        ChatStateComposing = Tp::ChannelChatStateComposing
++    };
++
+     ConversationChannel(const QString &localUid, const QString &remoteUid, QObject *parent = 0);
+     virtual ~ConversationChannel();
+ 
+@@ -68,9 +82,13 @@ public:
+     QString localUid() const { return mLocalUid; }
+     QString remoteUid() const { return mRemoteUid; }
+     int sequence() const { return mSequence; }
++    QStringList typing() const { return mTyping.ids(); }
+ 
+     Q_INVOKABLE void ensureChannel();
+     Q_INVOKABLE bool eventIsPending(int eventId) const;
++    /* Tells the conversation our chat state, such as ChatStateComposing while
++     * the user writes; channels without chat states ignore it. */
++    Q_INVOKABLE void setChatState(ChatState state);
+ 
+     void addChannel(const Tp::ChannelPtr &channel);
+ 
+@@ -88,6 +106,7 @@ signals:
+     void sendingFailed(int eventId, ConversationChannel *sender);
+     void sendingSucceeded(int eventId, ConversationChannel *sender);
+     void sequenceChanged();
++    void typingChanged();
+ 
+ private slots:
+     void accountReadyForChannel(Tp::PendingOperation *op);
+@@ -97,6 +116,7 @@ private slots:
+     void channelReady(Tp::PendingOperation *op);
+ 
+     void messageReceived(const Tp::ReceivedMessage &message);
++    void chatStateChanged(const Tp::ContactPtr &contact, Tp::ChannelChatState state);
+ 
+     void channelInvalidated(Tp::DBusProxy *proxy, const QString &errorName, const QString &errorMessage);
+ 
+@@ -118,6 +138,7 @@ private:
+     int mSequence;
+ 
+     QBasicTimer mTimer;
++    TypingContacts mTyping;
+ 
+     virtual void timerEvent(QTimerEvent *timerEvent);
+ 
+diff --git a/src/plugins.qmltypes b/src/plugins.qmltypes
+index 6e09f95..fc68b19 100644
+--- a/src/plugins.qmltypes
++++ b/src/plugins.qmltypes
+@@ -94,7 +94,18 @@ Module {
+                 "Error": 5
+             }
+         }
++        Enum {
++            name: "ChatState"
++            values: {
++                "ChatStateGone": 0,
++                "ChatStateInactive": 1,
++                "ChatStateActive": 2,
++                "ChatStatePaused": 3,
++                "ChatStateComposing": 4
++            }
++        }
+         Property { name: "state"; type: "State"; isReadonly: true }
++        Property { name: "typing"; type: "QStringList"; isReadonly: true }
+         Property { name: "localUid"; type: "string"; isReadonly: true }
+         Property { name: "remoteUid"; type: "string"; isReadonly: true }
+         Property { name: "sequence"; type: "int"; isReadonly: true }
+@@ -103,6 +114,7 @@ Module {
+             Parameter { name: "newState"; type: "int" }
+         }
+         Signal { name: "requestSucceeded" }
++        Signal { name: "typingChanged" }
+         Signal {
+             name: "requestFailed"
+             Parameter { name: "errorName"; type: "string" }
+@@ -123,6 +135,10 @@ Module {
+             Parameter { name: "text"; type: "string" }
+             Parameter { name: "eventId"; type: "int" }
+         }
++        Method {
++            name: "setChatState"
++            Parameter { name: "state"; type: "ChatState" }
++        }
+         Method {
+             name: "sendMessage"
+             Parameter { name: "text"; type: "string" }
+diff --git a/src/src.pro b/src/src.pro
+index bf950fd..63c215d 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -22,7 +22,8 @@ SOURCES += plugin.cpp \
+     mmsmessageprogress.cpp \
+     declarativeaccount.cpp \
+     smssender.cpp \
+-    roomtarget.cpp
++    roomtarget.cpp \
++    typingcontacts.cpp
+ 
+ HEADERS += accountsmodel.h \
+     conversationchannel.h \
+@@ -31,7 +32,8 @@ HEADERS += accountsmodel.h \
+     mmsmessageprogress.h \
+     declarativeaccount.h \
+     smssender.h \
+-    roomtarget.h
++    roomtarget.h \
++    typingcontacts.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+   mmstransferlist.xml
+diff --git a/src/typingcontacts.cpp b/src/typingcontacts.cpp
+new file mode 100644
+index 0000000..bd8fd00
+--- /dev/null
++++ b/src/typingcontacts.cpp
+@@ -0,0 +1,27 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "typingcontacts.h"
++
++#include <TelepathyQt/Constants>
++
++bool TypingContacts::update(const QString &id, uint chatState)
++{
++    const bool typing = chatState == Tp::ChannelChatStateComposing;
++    if (typing == mIds.contains(id))
++        return false;
++    if (typing)
++        mIds.append(id);
++    else
++        mIds.removeAll(id);
++    return true;
++}
++
++bool TypingContacts::clear()
++{
++    if (mIds.isEmpty())
++        return false;
++    mIds.clear();
++    return true;
++}
+diff --git a/src/typingcontacts.h b/src/typingcontacts.h
+new file mode 100644
+index 0000000..2f4610e
+--- /dev/null
++++ b/src/typingcontacts.h
+@@ -0,0 +1,26 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef TYPINGCONTACTS_H
++#define TYPINGCONTACTS_H
++
++#include <QStringList>
++
++/* Who is typing in a conversation, from the Telepathy chat states of its
++ * other members: composing is typing, any other state is not. */
++class TypingContacts
++{
++public:
++    /* Whether the contacts typing changed. */
++    bool update(const QString &id, uint chatState);
++    bool clear();
++
++    /* In the order they started. */
++    QStringList ids() const { return mIds; }
++
++private:
++    QStringList mIds;
++};
++
++#endif
+diff --git a/tests/tests.pro b/tests/tests.pro
+index f7d5969..1c284c1 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index 92afff7..3f4aa61 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -7,6 +7,9 @@
+            <case manual="false" name="smscharactercounter">
+                <step>/opt/tests/@PACKAGENAME@/tst_smscharactercounter</step>
+            </case>
++           <case manual="false" name="typingcontacts">
++               <step>/opt/tests/@PACKAGENAME@/tst_typingcontacts</step>
++           </case>
+        </set>
+    </suite>
+ </testdefinition>
+diff --git a/tests/tst_typingcontacts/tst_typingcontacts.cpp b/tests/tst_typingcontacts/tst_typingcontacts.cpp
+new file mode 100644
+index 0000000..0b1aeae
+--- /dev/null
++++ b/tests/tst_typingcontacts/tst_typingcontacts.cpp
+@@ -0,0 +1,54 @@
++#include <QtTest>
++
++#include <TelepathyQt/Constants>
++
++#include "typingcontacts.h"
++
++class tst_TypingContacts : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void composingContactsAreTyping()
++    {
++        TypingContacts typing;
++
++        QVERIFY(typing.update(QStringLiteral("alice"), Tp::ChannelChatStateComposing));
++        QVERIFY(typing.update(QStringLiteral("bob"), Tp::ChannelChatStateComposing));
++
++        QCOMPARE(typing.ids(), (QStringList{QStringLiteral("alice"), QStringLiteral("bob")}));
++    }
++
++    // Paused, active, inactive or gone: no longer typing.
++    void anyOtherStateEndsTyping()
++    {
++        TypingContacts typing;
++        typing.update(QStringLiteral("alice"), Tp::ChannelChatStateComposing);
++
++        QVERIFY(typing.update(QStringLiteral("alice"), Tp::ChannelChatStatePaused));
++
++        QVERIFY(typing.ids().isEmpty());
++    }
++
++    void unchangedStateChangesNothing()
++    {
++        TypingContacts typing;
++        typing.update(QStringLiteral("alice"), Tp::ChannelChatStateComposing);
++
++        QVERIFY(!typing.update(QStringLiteral("alice"), Tp::ChannelChatStateComposing));
++        QVERIFY(!typing.update(QStringLiteral("bob"), Tp::ChannelChatStateActive));
++    }
++
++    void clearingEndsEveryonesTyping()
++    {
++        TypingContacts typing;
++        typing.update(QStringLiteral("alice"), Tp::ChannelChatStateComposing);
++
++        QVERIFY(typing.clear());
++        QVERIFY(typing.ids().isEmpty());
++        QVERIFY(!typing.clear());
++    }
++};
++
++QTEST_GUILESS_MAIN(tst_TypingContacts)
++#include "tst_typingcontacts.moc"
+diff --git a/tests/tst_typingcontacts/tst_typingcontacts.pro b/tests/tst_typingcontacts/tst_typingcontacts.pro
+new file mode 100644
+index 0000000..8ea8a37
+--- /dev/null
++++ b/tests/tst_typingcontacts/tst_typingcontacts.pro
+@@ -0,0 +1,10 @@
++include(../common.pri)
++TARGET = tst_typingcontacts
++
++CONFIG += link_pkgconfig
++PKGCONFIG += TelepathyQt5
++
++SOURCES += tst_typingcontacts.cpp
++
++SOURCES += ../../src/typingcontacts.cpp
++HEADERS += ../../src/typingcontacts.h
+-- 
+2.56.1
+
