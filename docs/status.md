@@ -177,7 +177,8 @@ The data Messages' QML would need for reactions, media, edits, typing and group 
    - R1, commhistory-daemon 1.17.4.14 (patch 0014): commhistoryd writes a reaction's line ("Reacted 👍 to “…”") from the reaction it keeps, ignoring any text the connection manager sends; dconf `/apps/commhistoryd/reaction-lines` (default on) turns the lines off for a Messages that shows reactions on their message — installed 2026-12-17, **monitored in use**. Removing a reaction does not yet remove its line.
    - R1b, commhistory-daemon 1.17.4.15 (patch 0015): the line tells the emoji only, quoting nothing of the message (a disappearing message's text would outlive it). R2, telepathy-signal 73: reactions come as their header alone. Done 2026-12-17.
    - Seen 2026-12-17 after installing R1: Telegram sends stayed "Sending…". Four Haze text channels had no handler, stuck in Mission Control's dispatch (observer commhistoryd, handler Messages); Messages reused them and never sent. Restarting Haze did not help; closing the unhandled channels did (Haze re-spawned them with pending messages, now dispatched). Cause unknown; suspected the commhistoryd restart during dispatch. If it recurs, find which client does not answer.
-   - R3 tdlib-purple: send reactions without text. R4 account-plugin: a switch for the dconf key on both settings pages.
+   - R3, telepathy-haze 20 (patch 0027): a reaction comes as its header alone; the plugin's text (tdlib-purple's quote) is not used. tdlib-purple is unchanged: its text stays the fallback line for UIs that do not show reactions. Done 2026-12-17.
+   - No account setting: whether lines are wanted depends on the Messages UI, so a Messages that shows reactions on their message turns the dconf key off itself (for Jolla: in its package or its own settings). The QML proof of concept sets it while mounted.
 
 ### Signal Desktop linking, L1–L6
 

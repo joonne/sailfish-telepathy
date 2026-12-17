@@ -1,0 +1,258 @@
+From b4f96b415698b6258460b00e3b6ae8ec59591c48 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 22:14:59 +0200
+Subject: [PATCH] Send a reaction as its header alone
+
+A reaction carried the plugin's text about it as a silent body, such as
+tdlib-purple's quote of the message. commhistoryd now tells of a
+reaction in its own words, so the message is its header alone
+(x-reaction-to, x-reaction, silent) and the plugin's text is not used.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/im-channel.c              |  7 +++----
+ src/im-channel.h              |  3 +--
+ src/message-reaction.c        |  4 +---
+ src/message-reaction.h        |  8 ++++----
+ src/mu-channel.c              |  6 +++---
+ src/mu-channel.h              |  2 +-
+ src/read-service.c            | 15 ++++++++-------
+ tests/test-message-reaction.c | 27 +++++++--------------------
+ 8 files changed, 28 insertions(+), 44 deletions(-)
+
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 3eaba35..f030755 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -841,18 +841,17 @@ haze_im_channel_receive_edit (HazeIMChannel *self, gboolean ours,
+  * telling of it, if any. */
+ void
+ haze_im_channel_receive_reaction (HazeIMChannel *self, gboolean ours,
+-    const gchar *line, const gchar *token, const gchar *emoji,
+-    const gchar *text)
++    const gchar *line, const gchar *token, const gchar *emoji)
+ {
+   TpBaseConnection *base_conn = (TpBaseConnection *) self->priv->conn;
+-  TpMessage *message = tp_cm_message_new (base_conn, 2);
++  TpMessage *message = tp_cm_message_new (base_conn, 1);
+ 
+   tp_cm_message_set_sender (message, ours
+       ? tp_base_connection_get_self_handle (base_conn) : self->priv->handle);
+   if (line != NULL)
+     tp_message_set_string (message, 0, "message-token", line);
+   tp_message_set_int64 (message, 0, "message-received", time (NULL));
+-  haze_message_set_reaction (message, token, emoji, text);
++  haze_message_set_reaction (message, token, emoji);
+   tp_message_mixin_take_received (G_OBJECT (self), message);
+ }
+ 
+diff --git a/src/im-channel.h b/src/im-channel.h
+index 74dcabc..8e7eef5 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -76,8 +76,7 @@ void haze_im_channel_report_read (HazeIMChannel *self, const gchar *token);
+ void haze_im_channel_receive_edit (HazeIMChannel *self, gboolean ours,
+     const gchar *token, const gchar *text);
+ void haze_im_channel_receive_reaction (HazeIMChannel *self, gboolean ours,
+-    const gchar *line, const gchar *token, const gchar *emoji,
+-    const gchar *text);
++    const gchar *line, const gchar *token, const gchar *emoji);
+ void haze_im_channel_receive (HazeIMChannel *self, const char *token,
+     const char *xhtml_message,
+     PurpleMessageFlags flags, time_t mtime);
+diff --git a/src/message-reaction.c b/src/message-reaction.c
+index bf77692..57f2ce7 100644
+--- a/src/message-reaction.c
++++ b/src/message-reaction.c
+@@ -11,13 +11,11 @@
+ 
+ void
+ haze_message_set_reaction (TpMessage *message, const gchar *token,
+-    const gchar *emoji, const gchar *text)
++    const gchar *emoji)
+ {
+   tp_message_set_uint32 (message, 0, "message-type",
+       TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL);
+   tp_message_set_string (message, 0, "x-reaction-to", token);
+   tp_message_set_string (message, 0, "x-reaction", emoji);
+   tp_message_set_boolean (message, 0, "silent", TRUE);
+-  tp_message_set_string (message, 1, "content-type", "text/plain");
+-  tp_message_set_string (message, 1, "content", text);
+ }
+diff --git a/src/message-reaction.h b/src/message-reaction.h
+index e2edfda..9ce5b30 100644
+--- a/src/message-reaction.h
++++ b/src/message-reaction.h
+@@ -13,12 +13,12 @@
+ 
+ G_BEGIN_DECLS
+ 
+-/* Makes the message, a header and a body, a reaction to the message with this
++/* Makes the message, a header alone, a reaction to the message with this
+  * token, or the sender taking theirs away (an empty emoji): commhistoryd keeps
+- * it on that message. The Telepathy spec has no reaction keys; x-reaction-to
+- * and x-reaction are ours. The text is a silent line telling of it. */
++ * it on that message and tells of it in its own words. The Telepathy spec has
++ * no reaction keys; x-reaction-to and x-reaction are ours. */
+ void haze_message_set_reaction (TpMessage *message, const gchar *token,
+-    const gchar *emoji, const gchar *text);
++    const gchar *emoji);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index f465de8..1092cc0 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -1136,7 +1136,7 @@ haze_mu_channel_receive_edit (HazeMUChannel *self, const char *sender,
+  * the line telling of it, if any. */
+ void
+ haze_mu_channel_receive_reaction (HazeMUChannel *self, const char *reactor,
+-    const char *line, const char *token, const char *emoji, const char *text)
++    const char *line, const char *token, const char *emoji)
+ {
+     TpBaseConnection *conn = (TpBaseConnection *) self->priv->conn;
+     TpHandleRepoIface *contact_handles =
+@@ -1148,7 +1148,7 @@ haze_mu_channel_receive_reaction (HazeMUChannel *self, const char *reactor,
+ 
+     if (handle == 0)
+         return;
+-    message = tp_cm_message_new (conn, 2);
++    message = tp_cm_message_new (conn, 1);
+     tp_cm_message_set_sender (message, handle);
+     if (!ours)
+         tp_message_set_string (message, 0, "sender-nickname",
+@@ -1156,6 +1156,6 @@ haze_mu_channel_receive_reaction (HazeMUChannel *self, const char *reactor,
+     if (line != NULL)
+         tp_message_set_string (message, 0, "message-token", line);
+     tp_message_set_int64 (message, 0, "message-received", time (NULL));
+-    haze_message_set_reaction (message, token, emoji, text);
++    haze_message_set_reaction (message, token, emoji);
+     tp_message_mixin_take_received ((GObject *) self, message);
+ }
+diff --git a/src/mu-channel.h b/src/mu-channel.h
+index 17110ea..764d419 100644
+--- a/src/mu-channel.h
++++ b/src/mu-channel.h
+@@ -84,7 +84,7 @@ void haze_mu_channel_receive_edit (HazeMUChannel *self, const char *sender,
+ 
+ void haze_mu_channel_receive_reaction (HazeMUChannel *self,
+     const char *reactor, const char *line, const char *token,
+-    const char *emoji, const char *text);
++    const char *emoji);
+ 
+ void haze_mu_channel_add_users (HazeMUChannel *self, GList *cbuddies,
+     gboolean new_arrivals);
+diff --git a/src/read-service.c b/src/read-service.c
+index 5667428..f4deecf 100644
+--- a/src/read-service.c
++++ b/src/read-service.c
+@@ -161,7 +161,8 @@ chat_message_edited (PurpleAccount *account, const char *room,
+ 
+ /* tdlib-purple: a reaction to the message with this token, by the reactor
+  * named (none for ours, made on any device), or its removal (no emoji).
+- * Shown here, kept on that message by commhistoryd, so the protocol writes
++ * Shown here, kept on that message by commhistoryd, which tells of it in its
++ * own words: the protocol's text for it is not used, and the protocol writes
+  * no line of its own. The line's token came just before. */
+ static gboolean
+ im_message_reacted (PurpleAccount *account, const char *who,
+@@ -172,15 +173,15 @@ im_message_reacted (PurpleAccount *account, const char *who,
+   HazeIMChannel *channel;
+ 
+   (void) data;
+-  if (conn == NULL || who == NULL || token == NULL || emoji == NULL
+-      || text == NULL)
++  (void) text;
++  if (conn == NULL || who == NULL || token == NULL || emoji == NULL)
+     return FALSE;
+   channel = haze_im_channel_factory_ensure (conn->im_factory, who);
+   if (channel == NULL)
+     return FALSE;
+   haze_im_channel_receive_reaction (channel,
+       reactor == NULL || reactor[0] == '\0', conn->message_token, token,
+-      emoji, text);
++      emoji);
+   return TRUE;
+ }
+ 
+@@ -193,14 +194,14 @@ chat_message_reacted (PurpleAccount *account, const char *room,
+   HazeMUChannel *channel;
+ 
+   (void) data;
+-  if (conn == NULL || room == NULL || token == NULL || emoji == NULL
+-      || text == NULL)
++  (void) text;
++  if (conn == NULL || room == NULL || token == NULL || emoji == NULL)
+     return FALSE;
+   channel = haze_mu_channel_manager_ensure (conn->muc_manager, room);
+   if (channel == NULL)
+     return FALSE;
+   haze_mu_channel_receive_reaction (channel, reactor, conn->message_token,
+-      token, emoji, text);
++      token, emoji);
+   return TRUE;
+ }
+ 
+diff --git a/tests/test-message-reaction.c b/tests/test-message-reaction.c
+index 1222ea4..5e46eaf 100644
+--- a/tests/test-message-reaction.c
++++ b/tests/test-message-reaction.c
+@@ -3,37 +3,24 @@
+ 
+ #include "src/message-reaction.h"
+ 
+-/* A message of a header and a body, as Haze makes one to receive. */
+-static TpMessage *
+-two_parts (void)
+-{
+-  TpMessage *message = tp_client_message_new ();
+-
+-  tp_message_append_part (message);
+-  return message;
+-}
+-
+ /* A reaction names the message reacted to by its token and the emoji, in our
+- * extension keys, and tells of itself with a silent line: commhistoryd keeps
+- * it on that message. */
++ * extension keys, and is silent: commhistoryd keeps it on that message and
++ * tells of it in its own words, so it comes as its header alone. */
+ static void
+ test_reaction_names_its_message_and_emoji (void)
+ {
+-  TpMessage *message = two_parts ();
++  TpMessage *message = tp_client_message_new ();
+   const GHashTable *header;
+-  const GHashTable *body;
+ 
+-  haze_message_set_reaction (message, "chat/42", "👍", "Ada reacted 👍");
++  haze_message_set_reaction (message, "chat/42", "👍");
+ 
++  g_assert_cmpuint (tp_message_count_parts (message), ==, 1);
+   header = tp_message_peek (message, 0);
+   g_assert_cmpstr (tp_asv_get_string (header, "x-reaction-to"), ==, "chat/42");
+   g_assert_cmpstr (tp_asv_get_string (header, "x-reaction"), ==, "👍");
+   g_assert_true (tp_asv_get_boolean (header, "silent", NULL));
+   g_assert_cmpuint (tp_asv_get_uint32 (header, "message-type", NULL), ==,
+       TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL);
+-  body = tp_message_peek (message, 1);
+-  g_assert_cmpstr (tp_asv_get_string (body, "content-type"), ==, "text/plain");
+-  g_assert_cmpstr (tp_asv_get_string (body, "content"), ==, "Ada reacted 👍");
+ 
+   g_object_unref (message);
+ }
+@@ -42,9 +29,9 @@ test_reaction_names_its_message_and_emoji (void)
+ static void
+ test_removal_has_no_emoji (void)
+ {
+-  TpMessage *message = two_parts ();
++  TpMessage *message = tp_client_message_new ();
+ 
+-  haze_message_set_reaction (message, "chat/42", "", "");
++  haze_message_set_reaction (message, "chat/42", "");
+ 
+   g_assert_cmpstr (tp_asv_get_string (tp_message_peek (message, 0), "x-reaction"), ==, "");
+ 
+-- 
+2.56.1
+
