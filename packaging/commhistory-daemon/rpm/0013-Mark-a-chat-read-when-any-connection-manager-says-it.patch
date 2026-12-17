@@ -1,0 +1,64 @@
+From 5399ada874df68beb216aeb80921bd4fc127660b Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 07:54:55 +0200
+Subject: [PATCH] Mark a chat read when any connection manager says it was read
+ elsewhere
+
+A chat read on another device was marked read here only on
+telepathy-haze's ReadElsewhere, on Haze's object path and interface.
+The same signal is now heard as io.github.sailfish_telepathy.Read on any
+object path, so any connection manager, such as telepathy-signal, can
+give it. Haze's own keeps working.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/readannouncer.cpp |  4 ++++
+ src/readannouncer.h   | 10 ++++++----
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/src/readannouncer.cpp b/src/readannouncer.cpp
+index 6b1987c..f89ada8 100644
+--- a/src/readannouncer.cpp
++++ b/src/readannouncer.cpp
+@@ -35,6 +35,10 @@ ReadAnnouncer::ReadAnnouncer(QObject *parent)
+         QString(), QStringLiteral("/io/github/sailfish_telepathy/Haze"),
+         QStringLiteral("io.github.sailfish_telepathy.Haze.Read"), QStringLiteral("ReadElsewhere"),
+         this, SLOT(onReadElsewhere(QString)));
++    // Any connection manager, on any object path of its own.
++    QDBusConnection::sessionBus().connect(
++        QString(), QString(), QStringLiteral("io.github.sailfish_telepathy.Read"),
++        QStringLiteral("ReadElsewhere"), this, SLOT(onReadElsewhere(QString)));
+     QDBusConnection::sessionBus().connect(
+         QString(), QStringLiteral("/io/github/sailfish_telepathy/Haze"),
+         QStringLiteral("io.github.sailfish_telepathy.Haze.History"), QStringLiteral("MessageDeleted"),
+diff --git a/src/readannouncer.h b/src/readannouncer.h
+index e87e779..8196ea2 100644
+--- a/src/readannouncer.h
++++ b/src/readannouncer.h
+@@ -23,8 +23,10 @@ namespace RTComLogger {
+ // conversation, so that they can tell the sender: the D-Bus signal
+ // io.github.sailfish_telepathy.History.ConversationRead(localUid, remoteUid,
+ // token of the latest received message) on the session bus. Also the other
+-// way: a chat read on another device (telepathy-haze's ReadElsewhere) is
+-// marked read here.
++// way: a chat read on another device is marked read here, up to the message
++// with the token a connection manager gives in the signal
++// io.github.sailfish_telepathy.Read.ReadElsewhere(token), on any object path
++// (telepathy-haze also gives it as io.github.sailfish_telepathy.Haze.Read).
+ class ReadAnnouncer : public QObject
+ {
+     Q_OBJECT
+@@ -34,8 +36,8 @@ public:
+ 
+ private Q_SLOTS:
+     void onGroupsUpdatedFull(const QList<CommHistory::Group> &groups);
+-    // telepathy-haze: the user read the chat on another device up to the
+-    // message with this token.
++    // The user read the chat on another device up to the message with this
++    // token.
+     void onReadElsewhere(const QString &token);
+     // telepathy-haze: the message with this token was deleted for everyone.
+     void onMessageDeleted(const QString &token);
+-- 
+2.56.1
+
