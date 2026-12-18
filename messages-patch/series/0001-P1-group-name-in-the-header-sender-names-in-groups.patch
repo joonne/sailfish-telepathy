@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 13:26:14 +0200
+Subject: [PATCH] P1: group name in the header, sender names in groups
+
+A chat room's header shows its name (the group's chatName, which the
+connection manager gives as the room's title) instead of the member list.
+In a room each received message names its sender, from the
+senderNickname extra property (EventModel's extraProperties role).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/ConversationPage.qml               |  3 ++-
+ pages/common/CurrentConversation.qml     |  6 ++++++
+ pages/conversation/IMMessageDelegate.qml | 22 ++++++++++++++++++++--
+ pages/conversation/MessagesView.qml      |  4 ++++
+ 4 files changed, 32 insertions(+), 3 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
+index f8ec827..78ada43 100644
+--- a/usr/share/jolla-messages/pages/ConversationPage.qml
++++ b/usr/share/jolla-messages/pages/ConversationPage.qml
+@@ -77,7 +77,8 @@ Page {
+         enabled: visible && (conversationPage.status === PageStatus.Active)
+                  && (conversation.hasPhoneNumber || !conversation.message.isSMS)
+         visible: active
+-        text: conversation.title
++        text: conversation.isRoom && conversation.chatName !== "" ? conversation.chatName
++                                                                   : conversation.title
+         showPhoneIcon: conversation.hasPhoneNumber
+         z: 1
+     }
+diff --git a/usr/share/jolla-messages/pages/common/CurrentConversation.qml b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
+index 87bc960..094e6d1 100644
+--- a/usr/share/jolla-messages/pages/common/CurrentConversation.qml
++++ b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
+@@ -16,6 +16,12 @@ Item {
+     property string title
+     property MessageChannel message: messageChannel
+     property QtObject contactGroup
++    // The conversation's own group in the history: for a chat room, its
++    // name (chatName) is the room's title from the connection manager.
++    readonly property QtObject chatGroup: contactGroup && contactGroup.groups.length > 0
++                                          ? contactGroup.groups[0] : null
++    readonly property bool isRoom: chatGroup !== null && chatGroup.chatType === CommHistory.ChatTypeRoom
++    readonly property string chatName: chatGroup ? chatGroup.chatName : ""
+     property bool hasConversation: hasPeople || message.hasChannel || contactGroup !== null
+     property bool modelPopulated
+     property string recipients: {
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index aa56138..9806661 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -11,12 +11,14 @@ ListItem {
+     property bool canRetry
+     property bool hasText: true
+     property int eventStatus
++    // The sender's name above the message, in a group; empty for none.
++    property string senderName
+ 
+     menu: messageContextMenu
+ 
+     contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
+                                          : Math.max(retryIcon.height,
+-                                                    textLabel.implicitHeight + errorLabel.height)
++                                                    senderLabel.height + textLabel.implicitHeight + errorLabel.height)
+                                            + Theme.paddingSmall
+     Behavior on contentHeight {
+         NumberAnimation {
+@@ -48,10 +50,26 @@ ListItem {
+         opacity: textLabel.opacity - Theme.opacityFaint
+     }
+ 
++    Label {
++        id: senderLabel
++
++        y: Theme.paddingSmall / 2
++        height: visible ? implicitHeight : 0
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++        }
++        visible: senderName !== ""
++        text: senderName
++        truncationMode: TruncationMode.Fade
++        font.pixelSize: Theme.fontSizeExtraSmall
++        color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++    }
++
+     LinkedText {
+         id: textLabel
+ 
+-        y: Theme.paddingSmall / 2
++        y: Theme.paddingSmall / 2 + senderLabel.height
+         anchors {
+             left: timeLabel.right
+             leftMargin: Theme.paddingMedium
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index 631f222..61c6e71 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -115,6 +115,10 @@ SilicaListView {
+             IMMessageDelegate {
+                 modelData: model
+                 eventStatus: wrapper.eventStatus
++                // In a group, each member's message names them.
++                senderName: conversation.isRoom && model.direction === CommHistory.Inbound
++                            && model.extraProperties
++                            ? (model.extraProperties.senderNickname || "") : ""
+             }
+         }
+     }

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 13:51:23 +0200
+Subject: [PATCH] P2: sent, delivered and read marks on IM messages
+
+Under the time of our IM message: a dimmed checkmark once sent
+(SentStatus), a checkmark once delivered (DeliveredStatus), and two in
+the highlight colour once read (readStatus Read), all from the
+connection manager's delivery reports as commhistoryd keeps them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 36 +++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 9806661..f9e3c87 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -18,7 +18,8 @@ ListItem {
+ 
+     contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
+                                          : Math.max(retryIcon.height,
+-                                                    senderLabel.height + textLabel.implicitHeight + errorLabel.height)
++                                                    senderLabel.height + textLabel.implicitHeight + errorLabel.height,
++                                                    timeLabel.y + timeLabel.height + receipt.height)
+                                            + Theme.paddingSmall
+     Behavior on contentHeight {
+         NumberAnimation {
+@@ -66,6 +67,39 @@ ListItem {
+         color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
+     }
+ 
++    // Our message's progress, under its time: sent (dimmed), delivered, or
++    // read by the recipient (two checkmarks), from delivery reports.
++    Item {
++        id: receipt
++
++        readonly property bool read: modelData !== null && modelData.readStatus === CommHistory.ReadStatusRead
++        readonly property bool delivered: read || eventStatus === CommHistory.DeliveredStatus
++        readonly property bool sent: delivered || eventStatus === CommHistory.SentStatus
++
++        anchors {
++            top: timeLabel.bottom
++            right: timeLabel.right
++        }
++        width: firstCheck.width + (read ? Theme.paddingMedium : 0)
++        height: visible ? firstCheck.height : 0
++        visible: !inbound && sent
++
++        HighlightImage {
++            id: firstCheck
++
++            source: "image://theme/icon-s-checkmark"
++            color: receipt.read ? Theme.highlightColor : timeLabel.color
++            opacity: receipt.delivered ? 1 : Theme.opacityLow
++        }
++
++        HighlightImage {
++            x: Theme.paddingMedium
++            visible: receipt.read
++            source: "image://theme/icon-s-checkmark"
++            color: Theme.highlightColor
++        }
++    }
++
+     LinkedText {
+         id: textLabel
+ 

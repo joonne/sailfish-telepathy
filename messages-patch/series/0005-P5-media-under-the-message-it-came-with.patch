@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 22:48:02 +0200
+Subject: [PATCH] P5: media under the message it came with
+
+commhistoryd keeps an IM message's media as its parts, as for MMS: a
+thumbnail or icon each under the text, opening MMS's parts page.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 34 +++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 129c051..2a7bfeb 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -19,6 +19,7 @@ ListItem {
+     contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
+                                          : Math.max(retryIcon.height,
+                                                     senderLabel.height + textLabel.implicitHeight
++                                                    + attachments.height + attachments.anchors.topMargin
+                                                     + reactionsLabel.height + errorLabel.height,
+                                                     timeLabel.y + timeLabel.height + receipt.height)
+                                            + Theme.paddingSmall
+@@ -132,6 +133,37 @@ ListItem {
+         opacity: (inbound || message.highlighted) ? 1 : Theme.opacityOverlay
+     }
+ 
++    // Media that came with the message, kept by commhistoryd as its parts
++    // as for MMS: a thumbnail or an icon each; tapping opens them.
++    Flow {
++        id: attachments
++
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++            top: textLabel.bottom
++            topMargin: visible ? Theme.paddingSmall : 0
++        }
++        spacing: Theme.paddingSmall
++        visible: modelData !== null && modelData.messageParts.length > 0
++
++        Repeater {
++            model: modelData ? modelData.messageParts : []
++
++            AttachmentDelegate {
++                messagePart: modelData
++                highlighted: message.highlighted
++            }
++        }
++    }
++
++    BackgroundItem {
++        anchors.fill: attachments
++        enabled: attachments.visible
++        onClicked: pageStack.animatorPush(Qt.resolvedUrl("../MessagePartsPage.qml"),
++                                          { 'modelData': modelData, 'eventStatus': eventStatus })
++    }
++
+     // The reactions on the message, kept by commhistoryd as a JSON object
+     // of reactor to emoji (extra property "reactions"): each emoji once,
+     // with how many chose it when more than one, the most chosen first.
+@@ -160,7 +192,7 @@ ListItem {
+         anchors {
+             left: textLabel.left
+             right: textLabel.right
+-            top: textLabel.bottom
++            top: attachments.bottom
+         }
+         verticalAlignment: Text.AlignBottom
+         visible: text !== ""

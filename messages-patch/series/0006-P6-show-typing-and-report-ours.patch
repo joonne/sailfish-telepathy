@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 18 Dec 2026 15:50:18 +0200
+Subject: [PATCH] P6: show typing and report ours
+
+---
+ pages/ConversationPage.qml                   | 16 +++++++++++
+ pages/common/MessageChannel.qml              |  2 ++
+ pages/conversation/ConversationTextInput.qml | 30 ++++++++++++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
+index 78ada43..25c001e 100644
+--- a/usr/share/jolla-messages/pages/ConversationPage.qml
++++ b/usr/share/jolla-messages/pages/ConversationPage.qml
+@@ -80,6 +80,22 @@ Page {
+         text: conversation.isRoom && conversation.chatName !== "" ? conversation.chatName
+                                                                    : conversation.title
+         showPhoneIcon: conversation.hasPhoneNumber
++        description: {
++            var count = conversation.message.typing.length
++            if (count === 0)
++                return ""
++            if (!conversation.isRoom)
++                //% "typing…"
++                return qsTrId("messages-la-typing") !== "messages-la-typing"
++                        ? qsTrId("messages-la-typing") : "typing…"
++            if (count === 1)
++                //% "Someone is typing…"
++                return qsTrId("messages-la-someone_typing") !== "messages-la-someone_typing"
++                        ? qsTrId("messages-la-someone_typing") : "Someone is typing…"
++            //% "%n people are typing…"
++            return qsTrId("messages-la-people_typing", count) !== "messages-la-people_typing"
++                    ? qsTrId("messages-la-people_typing", count) : count + " people are typing…"
++        }
+         z: 1
+     }
+ 
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index e1ecacd..aaa97cd 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -13,6 +13,8 @@ QtObject {
+ 
+     property bool broadcast: channels.length > 1
+     property bool hasChannel: channels.length > 0
++    // The others typing in a single conversation: their IDs, from the channel.
++    readonly property var typing: channels.length === 1 && channels[0].typing ? channels[0].typing : [ ]
+     readonly property bool isSMS: MessageUtils.isSMS(localUid)
+ 
+     property MmsHelper _mmsHelper: MmsHelper { }
+diff --git a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml b/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
+index cad24e6..e727588 100644
+--- a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
++++ b/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
+@@ -5,6 +5,7 @@ import Sailfish.Telephony 1.0
+ import org.nemomobile.contacts 1.0
+ import org.nemomobile.commhistory 1.0
+ import Sailfish.Contacts 1.0
++import org.nemomobile.messages.internal 1.0
+ 
+ ChatTextInput {
+     id: chatInputArea
+@@ -20,6 +21,35 @@ ChatTextInput {
+     }
+ 
+     property int originalEventId
++
++    // Tells the others in an IM conversation that we are typing: composing
++    // while the text changes, paused once it rests, active once it is gone.
++    readonly property var _imChannel: conversation.message.hasChannel && !conversation.message.isSMS
++                                      && !conversation.message.broadcast
++                                      ? conversation.message.channels[0] : null
++    property int _chatState: ConversationChannel.ChatStateActive
++    function _setChatState(state) {
++        if (_imChannel && state !== _chatState) {
++            _chatState = state
++            _imChannel.setChatState(state)
++        }
++    }
++    onTextChanged: {
++        if (text === "") {
++            pausedTimer.stop()
++            _setChatState(ConversationChannel.ChatStateActive)
++        } else {
++            _setChatState(ConversationChannel.ChatStateComposing)
++            pausedTimer.restart()
++        }
++    }
++    on_ImChannelChanged: _chatState = ConversationChannel.ChatStateActive
++
++    Timer {
++        id: pausedTimer
++        interval: 5000
++        onTriggered: chatInputArea._setChatState(ConversationChannel.ChatStatePaused)
++    }
+     property Page page: _findPage()
+     function _findPage() {
+         var parentItem = parent

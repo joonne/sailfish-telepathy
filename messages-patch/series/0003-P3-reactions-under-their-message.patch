@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 13:55:22 +0200
+Subject: [PATCH] P3: reactions under their message
+
+A line under the message text sums up its reactions, which commhistoryd
+keeps as a JSON object of reactor to emoji (extra property reactions):
+each emoji once, with its count when more than one, most chosen first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 43 ++++++++++++++++++++++--
+ 1 file changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index f9e3c87..0f67364 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -18,7 +18,8 @@ ListItem {
+ 
+     contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
+                                          : Math.max(retryIcon.height,
+-                                                    senderLabel.height + textLabel.implicitHeight + errorLabel.height,
++                                                    senderLabel.height + textLabel.implicitHeight
++                                                    + reactionsLabel.height + errorLabel.height,
+                                                     timeLabel.y + timeLabel.height + receipt.height)
+                                            + Theme.paddingSmall
+     Behavior on contentHeight {
+@@ -119,6 +120,44 @@ ListItem {
+         opacity: (inbound || message.highlighted) ? 1 : Theme.opacityOverlay
+     }
+ 
++    // The reactions on the message, kept by commhistoryd as a JSON object
++    // of reactor to emoji (extra property "reactions"): each emoji once,
++    // with how many chose it when more than one, the most chosen first.
++    Label {
++        id: reactionsLabel
++
++        function summary(json) {
++            if (!json)
++                return ""
++            var reactions
++            try {
++                reactions = JSON.parse(json)
++            } catch (error) {
++                return ""
++            }
++            var counts = {}
++            for (var reactor in reactions)
++                counts[reactions[reactor]] = (counts[reactions[reactor]] || 0) + 1
++            var emojis = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] })
++            return emojis.map(function (emoji) {
++                return counts[emoji] > 1 ? emoji + "\u2009" + counts[emoji] : emoji
++            }).join("  ")
++        }
++
++        height: visible ? implicitHeight + Theme.paddingSmall / 2 : 0
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++            top: textLabel.bottom
++        }
++        verticalAlignment: Text.AlignBottom
++        visible: text !== ""
++        text: modelData && modelData.extraProperties ? summary(modelData.extraProperties.reactions) : ""
++        font.pixelSize: Theme.fontSizeSmall
++        color: timeLabel.color
++        wrapMode: Text.Wrap
++    }
++
+     Label {
+         id: errorLabel
+ 
+@@ -126,7 +165,7 @@ ListItem {
+         anchors {
+             left: textLabel.left
+             right: retryIcon.left
+-            top: textLabel.bottom
++            top: reactionsLabel.bottom
+             rightMargin: Theme.paddingMedium
+         }
+         wrapMode: Text.Wrap

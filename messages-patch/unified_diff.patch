@@ -1,0 +1,311 @@
+diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
+index f8ec827..25c001e 100644
+--- a/usr/share/jolla-messages/pages/ConversationPage.qml
++++ b/usr/share/jolla-messages/pages/ConversationPage.qml
+@@ -77,8 +77,25 @@ Page {
+         enabled: visible && (conversationPage.status === PageStatus.Active)
+                  && (conversation.hasPhoneNumber || !conversation.message.isSMS)
+         visible: active
+-        text: conversation.title
++        text: conversation.isRoom && conversation.chatName !== "" ? conversation.chatName
++                                                                   : conversation.title
+         showPhoneIcon: conversation.hasPhoneNumber
++        description: {
++            var count = conversation.message.typing.length
++            if (count === 0)
++                return ""
++            if (!conversation.isRoom)
++                //% "typing…"
++                return qsTrId("messages-la-typing") !== "messages-la-typing"
++                        ? qsTrId("messages-la-typing") : "typing…"
++            if (count === 1)
++                //% "Someone is typing…"
++                return qsTrId("messages-la-someone_typing") !== "messages-la-someone_typing"
++                        ? qsTrId("messages-la-someone_typing") : "Someone is typing…"
++            //% "%n people are typing…"
++            return qsTrId("messages-la-people_typing", count) !== "messages-la-people_typing"
++                    ? qsTrId("messages-la-people_typing", count) : count + " people are typing…"
++        }
+         z: 1
+     }
+ 
+diff --git a/usr/share/jolla-messages/pages/common/CurrentConversation.qml b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
+index 87bc960..094e6d1 100644
+--- a/usr/share/jolla-messages/pages/common/CurrentConversation.qml
++++ b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
+@@ -16,6 +16,12 @@ Item {
+     property string title
+     property MessageChannel message: messageChannel
+     property QtObject contactGroup
++    // The conversation's own group in the history: for a chat room, its
++    // name (chatName) is the room's title from the connection manager.
++    readonly property QtObject chatGroup: contactGroup && contactGroup.groups.length > 0
++                                          ? contactGroup.groups[0] : null
++    readonly property bool isRoom: chatGroup !== null && chatGroup.chatType === CommHistory.ChatTypeRoom
++    readonly property string chatName: chatGroup ? chatGroup.chatName : ""
+     property bool hasConversation: hasPeople || message.hasChannel || contactGroup !== null
+     property bool modelPopulated
+     property string recipients: {
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index e1ecacd..aaa97cd 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -13,6 +13,8 @@ QtObject {
+ 
+     property bool broadcast: channels.length > 1
+     property bool hasChannel: channels.length > 0
++    // The others typing in a single conversation: their IDs, from the channel.
++    readonly property var typing: channels.length === 1 && channels[0].typing ? channels[0].typing : [ ]
+     readonly property bool isSMS: MessageUtils.isSMS(localUid)
+ 
+     property MmsHelper _mmsHelper: MmsHelper { }
+diff --git a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml b/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
+index cad24e6..e727588 100644
+--- a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
++++ b/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
+@@ -5,6 +5,7 @@ import Sailfish.Telephony 1.0
+ import org.nemomobile.contacts 1.0
+ import org.nemomobile.commhistory 1.0
+ import Sailfish.Contacts 1.0
++import org.nemomobile.messages.internal 1.0
+ 
+ ChatTextInput {
+     id: chatInputArea
+@@ -20,6 +21,35 @@ ChatTextInput {
+     }
+ 
+     property int originalEventId
++
++    // Tells the others in an IM conversation that we are typing: composing
++    // while the text changes, paused once it rests, active once it is gone.
++    readonly property var _imChannel: conversation.message.hasChannel && !conversation.message.isSMS
++                                      && !conversation.message.broadcast
++                                      ? conversation.message.channels[0] : null
++    property int _chatState: ConversationChannel.ChatStateActive
++    function _setChatState(state) {
++        if (_imChannel && state !== _chatState) {
++            _chatState = state
++            _imChannel.setChatState(state)
++        }
++    }
++    onTextChanged: {
++        if (text === "") {
++            pausedTimer.stop()
++            _setChatState(ConversationChannel.ChatStateActive)
++        } else {
++            _setChatState(ConversationChannel.ChatStateComposing)
++            pausedTimer.restart()
++        }
++    }
++    on_ImChannelChanged: _chatState = ConversationChannel.ChatStateActive
++
++    Timer {
++        id: pausedTimer
++        interval: 5000
++        onTriggered: chatInputArea._setChatState(ConversationChannel.ChatStatePaused)
++    }
+     property Page page: _findPage()
+     function _findPage() {
+         var parentItem = parent
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index aa56138..2a7bfeb 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -11,12 +11,17 @@ ListItem {
+     property bool canRetry
+     property bool hasText: true
+     property int eventStatus
++    // The sender's name above the message, in a group; empty for none.
++    property string senderName
+ 
+     menu: messageContextMenu
+ 
+     contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
+                                          : Math.max(retryIcon.height,
+-                                                    textLabel.implicitHeight + errorLabel.height)
++                                                    senderLabel.height + textLabel.implicitHeight
++                                                    + attachments.height + attachments.anchors.topMargin
++                                                    + reactionsLabel.height + errorLabel.height,
++                                                    timeLabel.y + timeLabel.height + receipt.height)
+                                            + Theme.paddingSmall
+     Behavior on contentHeight {
+         NumberAnimation {
+@@ -43,15 +48,76 @@ ListItem {
+         horizontalAlignment: Text.AlignRight
+ 
+         font.pixelSize: Theme.fontSizeExtraSmall
+-        text: modelData ? Format.formatDate(modelData.startTime, Formatter.TimeValue) : ""
++        // An edited message says so before its time (extra property "edited",
++        // set by commhistoryd).
++        readonly property bool edited: modelData !== null && modelData.extraProperties !== undefined
++                                       && String(modelData.extraProperties.edited) === "true"
++        readonly property string editedText: {
++            //% "edited"
++            var text = qsTrId("messages-la-message_edited")
++            return text === "messages-la-message_edited" ? "edited" : text
++        }
++
++        text: modelData ? (edited ? editedText + " \u00b7 " : "")
++                          + Format.formatDate(modelData.startTime, Formatter.TimeValue)
++                        : ""
+         color: (!inbound || message.highlighted) ? Theme.highlightColor : Theme.primaryColor
+         opacity: textLabel.opacity - Theme.opacityFaint
+     }
+ 
++    Label {
++        id: senderLabel
++
++        y: Theme.paddingSmall / 2
++        height: visible ? implicitHeight : 0
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++        }
++        visible: senderName !== ""
++        text: senderName
++        truncationMode: TruncationMode.Fade
++        font.pixelSize: Theme.fontSizeExtraSmall
++        color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++    }
++
++    // Our message's progress, under its time: sent (dimmed), delivered, or
++    // read by the recipient (two checkmarks), from delivery reports.
++    Item {
++        id: receipt
++
++        readonly property bool read: modelData !== null && modelData.readStatus === CommHistory.ReadStatusRead
++        readonly property bool delivered: read || eventStatus === CommHistory.DeliveredStatus
++        readonly property bool sent: delivered || eventStatus === CommHistory.SentStatus
++
++        anchors {
++            top: timeLabel.bottom
++            right: timeLabel.right
++        }
++        width: firstCheck.width + (read ? Theme.paddingMedium : 0)
++        height: visible ? firstCheck.height : 0
++        visible: !inbound && sent
++
++        HighlightImage {
++            id: firstCheck
++
++            source: "image://theme/icon-s-checkmark"
++            color: receipt.read ? Theme.highlightColor : timeLabel.color
++            opacity: receipt.delivered ? 1 : Theme.opacityLow
++        }
++
++        HighlightImage {
++            x: Theme.paddingMedium
++            visible: receipt.read
++            source: "image://theme/icon-s-checkmark"
++            color: Theme.highlightColor
++        }
++    }
++
+     LinkedText {
+         id: textLabel
+ 
+-        y: Theme.paddingSmall / 2
++        y: Theme.paddingSmall / 2 + senderLabel.height
+         anchors {
+             left: timeLabel.right
+             leftMargin: Theme.paddingMedium
+@@ -67,6 +133,75 @@ ListItem {
+         opacity: (inbound || message.highlighted) ? 1 : Theme.opacityOverlay
+     }
+ 
++    // Media that came with the message, kept by commhistoryd as its parts
++    // as for MMS: a thumbnail or an icon each; tapping opens them.
++    Flow {
++        id: attachments
++
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++            top: textLabel.bottom
++            topMargin: visible ? Theme.paddingSmall : 0
++        }
++        spacing: Theme.paddingSmall
++        visible: modelData !== null && modelData.messageParts.length > 0
++
++        Repeater {
++            model: modelData ? modelData.messageParts : []
++
++            AttachmentDelegate {
++                messagePart: modelData
++                highlighted: message.highlighted
++            }
++        }
++    }
++
++    BackgroundItem {
++        anchors.fill: attachments
++        enabled: attachments.visible
++        onClicked: pageStack.animatorPush(Qt.resolvedUrl("../MessagePartsPage.qml"),
++                                          { 'modelData': modelData, 'eventStatus': eventStatus })
++    }
++
++    // The reactions on the message, kept by commhistoryd as a JSON object
++    // of reactor to emoji (extra property "reactions"): each emoji once,
++    // with how many chose it when more than one, the most chosen first.
++    Label {
++        id: reactionsLabel
++
++        function summary(json) {
++            if (!json)
++                return ""
++            var reactions
++            try {
++                reactions = JSON.parse(json)
++            } catch (error) {
++                return ""
++            }
++            var counts = {}
++            for (var reactor in reactions)
++                counts[reactions[reactor]] = (counts[reactions[reactor]] || 0) + 1
++            var emojis = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] })
++            return emojis.map(function (emoji) {
++                return counts[emoji] > 1 ? emoji + "\u2009" + counts[emoji] : emoji
++            }).join("  ")
++        }
++
++        height: visible ? implicitHeight + Theme.paddingSmall / 2 : 0
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++            top: attachments.bottom
++        }
++        verticalAlignment: Text.AlignBottom
++        visible: text !== ""
++        text: modelData && modelData.extraProperties ? summary(modelData.extraProperties.reactions) : ""
++        font.pixelSize: Theme.fontSizeSmall
++        color: timeLabel.color
++        wrapMode: Text.Wrap
++    }
++
+     Label {
+         id: errorLabel
+ 
+@@ -74,7 +209,7 @@ ListItem {
+         anchors {
+             left: textLabel.left
+             right: retryIcon.left
+-            top: textLabel.bottom
++            top: reactionsLabel.bottom
+             rightMargin: Theme.paddingMedium
+         }
+         wrapMode: Text.Wrap
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index 631f222..61c6e71 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -115,6 +115,10 @@ SilicaListView {
+             IMMessageDelegate {
+                 modelData: model
+                 eventStatus: wrapper.eventStatus
++                // In a group, each member's message names them.
++                senderName: conversation.isRoom && model.direction === CommHistory.Inbound
++                            && model.extraProperties
++                            ? (model.extraProperties.senderNickname || "") : ""
+             }
+         }
+     }

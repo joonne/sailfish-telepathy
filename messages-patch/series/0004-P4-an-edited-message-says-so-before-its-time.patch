@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 22:41:12 +0200
+Subject: [PATCH] P4: an edited message says so before its time
+
+From the edited extra property commhistoryd sets; the translatable
+string falls back to English until the catalogue has it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 0f67364..129c051 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -47,7 +47,19 @@ ListItem {
+         horizontalAlignment: Text.AlignRight
+ 
+         font.pixelSize: Theme.fontSizeExtraSmall
+-        text: modelData ? Format.formatDate(modelData.startTime, Formatter.TimeValue) : ""
++        // An edited message says so before its time (extra property "edited",
++        // set by commhistoryd).
++        readonly property bool edited: modelData !== null && modelData.extraProperties !== undefined
++                                       && String(modelData.extraProperties.edited) === "true"
++        readonly property string editedText: {
++            //% "edited"
++            var text = qsTrId("messages-la-message_edited")
++            return text === "messages-la-message_edited" ? "edited" : text
++        }
++
++        text: modelData ? (edited ? editedText + " \u00b7 " : "")
++                          + Format.formatDate(modelData.startTime, Formatter.TimeValue)
++                        : ""
+         color: (!inbound || message.highlighted) ? Theme.highlightColor : Theme.primaryColor
+         opacity: textLabel.opacity - Theme.opacityFaint
+     }
