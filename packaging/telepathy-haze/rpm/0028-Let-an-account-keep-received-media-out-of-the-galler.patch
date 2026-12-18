@@ -1,0 +1,477 @@
+From 15b6cef997728df74667f9ff9389fa9d5ffc3af5 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 17 Dec 2026 23:21:38 +0200
+Subject: [PATCH] Let an account keep received media out of the gallery
+
+Received photos and files were always saved under Pictures, Videos,
+Music and Documents as well as going with their message. With the new
+save-to-gallery parameter off (on by default, for any protocol), they
+only go with their message, which commhistoryd keeps, and its line names
+their kind alone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/connection.c            |   3 ++
+ src/connection.h            |   4 ++
+ src/im-channel.c            |   3 +-
+ src/media-note.c            |   8 +--
+ src/media-note.h            |   3 ++
+ src/mu-channel.c            |   3 +-
+ src/protocol.c              |   9 ++++
+ src/received-media.c        | 102 +++++++++++++++++++++++++++++-------
+ src/received-media.h        |  20 +++++--
+ tests/test-received-media.c |  85 ++++++++++++++++++++++++++++--
+ 10 files changed, 208 insertions(+), 32 deletions(-)
+
+diff --git a/src/connection.c b/src/connection.c
+index 5bd650f..ce4e8e1 100644
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -41,6 +41,7 @@
+ #include "defines.h"
+ #include "connection-manager.h"
+ #include "connection.h"
++#include "received-media.h"
+ #include "connection-presence.h"
+ #include "connection-aliasing.h"
+ #include "connection-avatars.h"
+@@ -467,6 +468,8 @@ haze_connection_create_account (HazeConnection *self,
+     for (l = prpl_info->protocol_options; l != NULL; l = l->next)
+       set_option (self->account, l->data, params);
+ 
++    self->save_to_gallery = haze_save_to_gallery (params);
++    g_hash_table_remove (params, HAZE_SAVE_TO_GALLERY);
+     g_hash_table_foreach (params, (GHFunc) _warn_unhandled_parameter, "lala");
+ 
+     return TRUE;
+diff --git a/src/connection.h b/src/connection.h
+index 01ad455..a2e0030 100644
+--- a/src/connection.h
++++ b/src/connection.h
+@@ -73,6 +73,10 @@ struct _HazeConnection {
+      * "message-token" signal; NULL outside such a write. */
+     gchar *message_token;
+ 
++    /* Whether received media are also saved where the phone's own apps
++     * look (the save-to-gallery parameter, on by default). */
++    gboolean save_to_gallery;
++
+     HazeConnectionPrivate *priv;
+ };
+ 
+diff --git a/src/im-channel.c b/src/im-channel.c
+index f030755..8860f82 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -905,7 +905,8 @@ haze_im_channel_receive (HazeIMChannel *self,
+ {
+   gchar *with_placeholders, *line_broken, *text_plain;
+   GPtrArray *attachments = haze_attachments_new ();
+-  HazeMediaSink media = haze_received_media (attachments);
++  HazeMediaSink media = haze_received_media (attachments,
++      self->priv->conn->save_to_gallery);
+   HazeMessageRoute route = haze_message_route (flags);
+   TpHandle sender = haze_message_route_sender (route,
+       tp_base_connection_get_self_handle ((TpBaseConnection *) self->priv->conn),
+diff --git a/src/media-note.c b/src/media-note.c
+index 6100041..278cfdc 100644
+--- a/src/media-note.c
++++ b/src/media-note.c
+@@ -56,8 +56,8 @@ haze_media_folder (HazeMediaKind kind)
+     }
+ }
+ 
+-static const gchar *
+-placeholder (HazeMediaKind kind)
++const gchar *
++haze_media_placeholder (HazeMediaKind kind)
+ {
+   switch (kind)
+     {
+@@ -78,9 +78,9 @@ haze_media_note (HazeMediaKind kind, gboolean saved)
+ {
+   if (saved)
+     {
+-      return g_strdup_printf ("%s saved in %s", placeholder (kind), haze_media_folder (kind));
++      return g_strdup_printf ("%s saved in %s", haze_media_placeholder (kind), haze_media_folder (kind));
+     }
+-  return g_strdup_printf ("%s could not be saved", placeholder (kind));
++  return g_strdup_printf ("%s could not be saved", haze_media_placeholder (kind));
+ }
+ 
+ static gboolean
+diff --git a/src/media-note.h b/src/media-note.h
+index 52965da..4415e6f 100644
+--- a/src/media-note.h
++++ b/src/media-note.h
+@@ -26,6 +26,9 @@ HazeMediaKind haze_media_kind (const gchar *content_type);
+ /* Where the phone's own apps show this kind, under the home folder. */
+ const gchar *haze_media_folder (HazeMediaKind kind);
+ 
++/* The line that stands for media of this kind: "[image]" and so on. */
++const gchar *haze_media_placeholder (HazeMediaKind kind);
++
+ /* The message's line for the media: where it was saved, or that it was
+  * not. */
+ gchar *haze_media_note (HazeMediaKind kind, gboolean saved);
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 1092cc0..b7b6f13 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -980,7 +980,8 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+     TpBaseConnection *conn = (TpBaseConnection *) (priv->conn);
+     gchar *with_placeholders, *line_broken, *text_plain;
+     GPtrArray *attachments = haze_attachments_new ();
+-    HazeMediaSink media = haze_received_media (attachments);
++    HazeMediaSink media = haze_received_media (attachments,
++        priv->conn->save_to_gallery);
+     TpHandleRepoIface *contact_handles =
+         tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
+     TpHandle handle = tp_handle_ensure (contact_handles, who, NULL, NULL);
+diff --git a/src/protocol.c b/src/protocol.c
+index 8173bb9..30966aa 100644
+--- a/src/protocol.c
++++ b/src/protocol.c
+@@ -22,6 +22,7 @@
+ 
+ #include "config.h"
+ #include "protocol.h"
++#include "received-media.h"
+ 
+ #include <string.h>
+ 
+@@ -552,6 +553,10 @@ haze_protocol_get_parameters (TpBaseProtocol *protocol)
+           TP_CONN_MGR_PARAM_FLAG_SECRET,
+           NULL, 0, NULL, NULL,
+           (gpointer) "password", NULL };
++    TpCMParamSpec save_to_gallery_spec =
++        { HAZE_SAVE_TO_GALLERY, DBUS_TYPE_BOOLEAN_AS_STRING, G_TYPE_BOOLEAN,
++          TP_CONN_MGR_PARAM_FLAG_HAS_DEFAULT, GINT_TO_POINTER (TRUE), 0,
++          NULL, NULL, (gpointer) HAZE_SAVE_TO_GALLERY, NULL };
+     GArray *paramspecs;
+     GList *opts;
+ 
+@@ -572,6 +577,10 @@ haze_protocol_get_parameters (TpBaseProtocol *protocol)
+     if (!(self->priv->prpl_info->options & OPT_PROTO_NO_PASSWORD))
+       g_array_append_val (paramspecs, password_spec);
+ 
++    /* Haze's own, for any protocol: whether received media are saved to
++     * the gallery. */
++    g_array_append_val (paramspecs, save_to_gallery_spec);
++
+     for (opts = self->priv->prpl_info->protocol_options;
+         opts != NULL;
+         opts = opts->next)
+diff --git a/src/received-media.c b/src/received-media.c
+index 0175b8c..a4a1e47 100644
+--- a/src/received-media.c
++++ b/src/received-media.c
+@@ -12,6 +12,7 @@
+ #include <gio/gio.h>
+ #include <glib/gstdio.h>
+ #include <libpurple/imgstore.h>
++#include <telepathy-glib/telepathy-glib.h>
+ 
+ #include "media-note.h"
+ 
+@@ -37,6 +38,33 @@ folder_for (HazeMediaKind kind)
+   return folder;
+ }
+ 
++/* Adds the photo or sticker to go with its message, named in name: its
++ * type, or NULL when it is none we know. */
++static const gchar *
++attach_image (PurpleStoredImage *image, guint id, GPtrArray *attachments,
++    gchar **name)
++{
++  const gchar *type = haze_media_image_type (purple_imgstore_get_data (image),
++      purple_imgstore_get_size (image));
++  const gchar *extension;
++  GBytes *content;
++
++  if (type == NULL)
++    {
++      return NULL;
++    }
++  extension = g_str_equal (type, "image/png") ? "png"
++      : g_str_equal (type, "image/gif") ? "gif"
++      : g_str_equal (type, "image/webp") ? "webp" : "jpg";
++  *name = g_strdup_printf ("telegram-%" G_GINT64_FORMAT "-%u.%s",
++      g_get_real_time () / G_USEC_PER_SEC, id, extension);
++  content = g_bytes_new (purple_imgstore_get_data (image),
++      purple_imgstore_get_size (image));
++  haze_attachments_add (attachments, *name, type, content);
++  g_bytes_unref (content);
++  return type;
++}
++
+ /* The photo or sticker goes with its message; a photo is also saved in
+  * Pictures. */
+ static gchar *
+@@ -44,34 +72,21 @@ save_image (guint id, gpointer data)
+ {
+   PurpleStoredImage *image = purple_imgstore_find_by_id ((int) id);
+   const gchar *type;
+-  const gchar *extension;
+   gchar *folder;
+-  gchar *name;
++  gchar *name = NULL;
+   gchar *path;
+   gboolean saved;
+-  GBytes *content;
+ 
+   if (image == NULL)
+     {
+       return NULL;
+     }
+-  type = haze_media_image_type (purple_imgstore_get_data (image),
+-      purple_imgstore_get_size (image));
++  type = attach_image (image, id, data, &name);
+   if (type == NULL)
+     {
+       return NULL;
+     }
+ 
+-  extension = g_str_equal (type, "image/png") ? "png"
+-      : g_str_equal (type, "image/gif") ? "gif"
+-      : g_str_equal (type, "image/webp") ? "webp" : "jpg";
+-  name = g_strdup_printf ("telegram-%" G_GINT64_FORMAT "-%u.%s",
+-      g_get_real_time () / G_USEC_PER_SEC, id, extension);
+-  content = g_bytes_new (purple_imgstore_get_data (image),
+-      purple_imgstore_get_size (image));
+-  haze_attachments_add (data, name, type, content);
+-  g_bytes_unref (content);
+-
+   /* Telegram stickers are WebP: kept out of the photo album. */
+   if (g_str_equal (type, "image/webp"))
+     {
+@@ -95,6 +110,28 @@ save_image (guint id, gpointer data)
+   return haze_media_note (HAZE_MEDIA_IMAGE, saved);
+ }
+ 
++/* The photo or sticker only goes with its message, kept out of the gallery. */
++static gchar *
++keep_image (guint id, gpointer data)
++{
++  PurpleStoredImage *image = purple_imgstore_find_by_id ((int) id);
++  const gchar *type;
++  gchar *name = NULL;
++
++  if (image == NULL)
++    {
++      return NULL;
++    }
++  type = attach_image (image, id, data, &name);
++  g_free (name);
++  if (type == NULL)
++    {
++      return NULL;
++    }
++  return g_strdup (g_str_equal (type, "image/webp") ? "[sticker]"
++      : haze_media_placeholder (HAZE_MEDIA_IMAGE));
++}
++
+ static void
+ attach_file (GPtrArray *attachments, const gchar *path, const gchar *name,
+     const gchar *mime_type)
+@@ -147,10 +184,39 @@ save_file (const gchar *path, gpointer data)
+   return haze_media_note (kind, saved);
+ }
+ 
++/* The file only goes with its message, kept out of the gallery. */
++static gchar *
++keep_file (const gchar *path, gpointer data)
++{
++  gchar *content_type = g_content_type_guess (path, NULL, 0, NULL);
++  gchar *mime_type = g_content_type_get_mime_type (content_type);
++  HazeMediaKind kind = haze_media_kind (mime_type);
++  gchar *name = g_path_get_basename (path);
++
++  if (g_file_test (path, G_FILE_TEST_IS_REGULAR))
++    {
++      attach_file (data, path, name, mime_type);
++    }
++  g_free (name);
++  g_free (mime_type);
++  g_free (content_type);
++  return g_strdup (haze_media_placeholder (kind));
++}
++
++gboolean
++haze_save_to_gallery (GHashTable *params)
++{
++  gboolean valid = FALSE;
++  gboolean save = tp_asv_get_boolean (params, HAZE_SAVE_TO_GALLERY, &valid);
++
++  return valid ? save : TRUE;
++}
++
+ HazeMediaSink
+-haze_received_media (GPtrArray *attachments)
++haze_received_media (GPtrArray *attachments, gboolean save_to_gallery)
+ {
+-  HazeMediaSink sink = { save_image, save_file, attachments };
++  HazeMediaSink saving = { save_image, save_file, attachments };
++  HazeMediaSink keeping = { keep_image, keep_file, attachments };
+ 
+-  return sink;
++  return save_to_gallery ? saving : keeping;
+ }
+diff --git a/src/received-media.h b/src/received-media.h
+index 9c2e501..5c504a3 100644
+--- a/src/received-media.h
++++ b/src/received-media.h
+@@ -14,11 +14,21 @@
+ 
+ G_BEGIN_DECLS
+ 
+-/* Saves images from purple_imgstore and copies downloaded files into
+- * Pictures, Videos, Music and Documents under Telegram in the home folder,
+- * and adds each to attachments (haze_attachments_new()) to go with the
+- * message. */
+-HazeMediaSink haze_received_media (GPtrArray *attachments);
++/* Adds images from purple_imgstore and downloaded files to attachments
++ * (haze_attachments_new()) to go with the message. With save_to_gallery,
++ * each is also saved into Pictures, Videos, Music and Documents under
++ * Telegram in the home folder; without, the message's line names its kind
++ * alone. */
++HazeMediaSink haze_received_media (GPtrArray *attachments,
++    gboolean save_to_gallery);
++
++/* The connection parameter saying whether received media are saved to the
++ * gallery, for any protocol. */
++#define HAZE_SAVE_TO_GALLERY "save-to-gallery"
++
++/* Whether the parameters save received media to the gallery: on unless
++ * HAZE_SAVE_TO_GALLERY says not. */
++gboolean haze_save_to_gallery (GHashTable *params);
+ 
+ G_END_DECLS
+ 
+diff --git a/tests/test-received-media.c b/tests/test-received-media.c
+index c7acba5..319a936 100644
+--- a/tests/test-received-media.c
++++ b/tests/test-received-media.c
+@@ -29,7 +29,7 @@ static void
+ test_image_goes_with_the_message (void)
+ {
+   GPtrArray *attachments = haze_attachments_new ();
+-  HazeMediaSink sink = haze_received_media (attachments);
++  HazeMediaSink sink = haze_received_media (attachments, TRUE);
+   int id = purple_imgstore_add_with_id (g_memdup2 (png, sizeof png - 1), sizeof png - 1, NULL);
+   gchar *note = sink.image ((guint) id, sink.data);
+ 
+@@ -44,7 +44,7 @@ static void
+ test_sticker_goes_with_the_message (void)
+ {
+   GPtrArray *attachments = haze_attachments_new ();
+-  HazeMediaSink sink = haze_received_media (attachments);
++  HazeMediaSink sink = haze_received_media (attachments, TRUE);
+   int id = purple_imgstore_add_with_id (g_memdup2 (webp, sizeof webp - 1), sizeof webp - 1, NULL);
+   gchar *note = sink.image ((guint) id, sink.data);
+ 
+@@ -59,7 +59,7 @@ static void
+ test_file_goes_with_the_message (void)
+ {
+   GPtrArray *attachments = haze_attachments_new ();
+-  HazeMediaSink sink = haze_received_media (attachments);
++  HazeMediaSink sink = haze_received_media (attachments, TRUE);
+   gchar *folder = g_dir_make_tmp ("haze-download-XXXXXX", NULL);
+   gchar *path = g_build_filename (folder, "notes.txt", NULL);
+   TpMessage *message = tp_client_message_new ();
+@@ -79,6 +79,79 @@ test_file_goes_with_the_message (void)
+   g_ptr_array_unref (attachments);
+ }
+ 
++/* Files in the folder under the home folder, 0 when there is none. */
++static guint
++files_in (const gchar *folder)
++{
++  gchar *path = g_build_filename (g_get_home_dir (), folder, NULL);
++  GDir *dir = g_dir_open (path, 0, NULL);
++  guint count = 0;
++
++  if (dir != NULL)
++    {
++      while (g_dir_read_name (dir) != NULL)
++        count++;
++      g_dir_close (dir);
++    }
++  g_free (path);
++  return count;
++}
++
++/* Kept out of the gallery, a photo only goes with its message, whose line
++ * names its kind alone. */
++static void
++test_image_kept_out_of_the_gallery_only_goes_with_the_message (void)
++{
++  GPtrArray *attachments = haze_attachments_new ();
++  HazeMediaSink sink = haze_received_media (attachments, FALSE);
++  guint before = files_in ("Pictures/Telegram");
++  int id = purple_imgstore_add_with_id (g_memdup2 (png, sizeof png - 1), sizeof png - 1, NULL);
++  gchar *note = sink.image ((guint) id, sink.data);
++
++  g_assert_cmpstr (note, ==, "[image]");
++  g_assert_cmpstr (only_type (attachments), ==, "image/png");
++  g_assert_cmpuint (files_in ("Pictures/Telegram"), ==, before);
++  g_free (note);
++  g_ptr_array_unref (attachments);
++}
++
++/* Likewise a downloaded file: not copied into Documents. */
++static void
++test_file_kept_out_of_the_gallery_only_goes_with_the_message (void)
++{
++  GPtrArray *attachments = haze_attachments_new ();
++  HazeMediaSink sink = haze_received_media (attachments, FALSE);
++  gchar *folder = g_dir_make_tmp ("haze-download-XXXXXX", NULL);
++  gchar *path = g_build_filename (folder, "notes.txt", NULL);
++  guint before = files_in ("Documents/Telegram");
++  gchar *note;
++
++  g_assert_true (g_file_set_contents (path, "notes", 5, NULL));
++  note = sink.file (path, sink.data);
++
++  g_assert_cmpstr (note, ==, "[file]");
++  g_assert_cmpstr (only_type (attachments), ==, "text/plain");
++  g_assert_cmpuint (files_in ("Documents/Telegram"), ==, before);
++  g_free (note);
++  g_free (path);
++  g_free (folder);
++  g_ptr_array_unref (attachments);
++}
++
++/* Media are saved to the gallery unless the parameters say not. */
++static void
++test_media_are_saved_to_the_gallery_unless_told (void)
++{
++  GHashTable *params = tp_asv_new (NULL, NULL);
++
++  g_assert_true (haze_save_to_gallery (params));
++  tp_asv_set_boolean (params, HAZE_SAVE_TO_GALLERY, FALSE);
++  g_assert_false (haze_save_to_gallery (params));
++  tp_asv_set_boolean (params, HAZE_SAVE_TO_GALLERY, TRUE);
++  g_assert_true (haze_save_to_gallery (params));
++  g_hash_table_unref (params);
++}
++
+ int
+ main (int argc, char **argv)
+ {
+@@ -92,6 +165,12 @@ main (int argc, char **argv)
+   g_test_add_func ("/received-media/image", test_image_goes_with_the_message);
+   g_test_add_func ("/received-media/sticker", test_sticker_goes_with_the_message);
+   g_test_add_func ("/received-media/file", test_file_goes_with_the_message);
++  g_test_add_func ("/received-media/saved-to-the-gallery-unless-told",
++      test_media_are_saved_to_the_gallery_unless_told);
++  g_test_add_func ("/received-media/image-kept-out-of-the-gallery",
++      test_image_kept_out_of_the_gallery_only_goes_with_the_message);
++  g_test_add_func ("/received-media/file-kept-out-of-the-gallery",
++      test_file_kept_out_of_the_gallery_only_goes_with_the_message);
+   result = g_test_run ();
+   g_free (home);
+   return result;
+-- 
+2.56.1
+
