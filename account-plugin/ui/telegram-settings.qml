@@ -4,6 +4,7 @@ import Sailfish.Accounts 1.0
 import com.jolla.settings.accounts 1.0
 import Nemo.DBus 2.0
 import "TelegramGroups.js" as Groups
+import "GalleryMedia.js" as Media
 
 AccountSettingsAgent {
     id: root
@@ -33,7 +34,7 @@ AccountSettingsAgent {
 
         SilicaFlickable {
             anchors.fill: parent
-            contentHeight: header.height + mainSettings.height + groupsColumn.height
+            contentHeight: header.height + mainSettings.height + mediaColumn.height + groupsColumn.height
                            + Theme.paddingLarge
 
             StandardAccountSettingsPullDownMenu {
@@ -68,9 +69,27 @@ AccountSettingsAgent {
             }
 
             Column {
-                id: groupsColumn
+                id: mediaColumn
 
                 anchors.top: mainSettings.bottom
+                width: parent.width
+
+                TextSwitch {
+                    id: gallerySwitch
+                    text: qsTr("Save received media to Gallery")
+                    description: qsTr("Off: photos and files stay with their messages only. Applies when the account next connects.")
+                    onClicked: {
+                        account.setConfigurationValue(root.accountProvider.serviceNames[0],
+                                                      Media.key, checked)
+                        account.sync()
+                    }
+                }
+            }
+
+            Column {
+                id: groupsColumn
+
+                anchors.top: mediaColumn.bottom
                 width: parent.width
 
                 SectionHeader { text: qsTr("Telegram groups") }
@@ -182,6 +201,8 @@ AccountSettingsAgent {
                 mainSettings.accountUserName = account.configurationValue(
                             root.accountProvider.serviceNames[0], "telepathy/param-account")
                 haze.number = mainSettings.accountUserName
+                gallerySwitch.checked = Media.savesToGallery(account.configurationValue(
+                            root.accountProvider.serviceNames[0], Media.key))
             } else if (status === Account.Synced || status === Account.Error) {
                 root.delayDeletion = false
             }

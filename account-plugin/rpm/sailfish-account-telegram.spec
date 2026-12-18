@@ -1,7 +1,7 @@
 Name:       sailfish-account-telegram
 Summary:    Telegram account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    7
+Release:    8
 License:    GPL-2.0-or-later
 BuildArch:  noarch
 # For running the QML tests
@@ -35,7 +35,7 @@ make check
 %install
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/providers providers/telegram.provider
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/services services/telegram.service
-install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/telegram*.qml ui/Telegram*.qml ui/Telegram*.js
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/telegram*.qml ui/Telegram*.qml ui/Telegram*.js ui/GalleryMedia.js
 
 %post
 /usr/libexec/manage-groups add account-telegram || :
@@ -56,6 +56,7 @@ fi
 %{_datadir}/accounts/ui/TelegramInputDialog.qml
 %{_datadir}/accounts/ui/TelegramLogin.qml
 %{_datadir}/accounts/ui/TelegramGroups.js
+%{_datadir}/accounts/ui/GalleryMedia.js
 %{_datadir}/accounts/ui/TelegramAccount.js
 %{_datadir}/accounts/ui/TelegramSignIn.js
 %{_datadir}/accounts/ui/TelegramSignIn.qml

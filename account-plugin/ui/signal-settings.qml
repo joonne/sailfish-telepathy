@@ -4,6 +4,7 @@ import Sailfish.Accounts 1.0
 import Nemo.DBus 2.0
 import com.jolla.settings.accounts 1.0
 import "SignalDevices.js" as Devices
+import "GalleryMedia.js" as Media
 import "SignalGroups.js" as Groups
 import "SignalPin.js" as Pin
 
@@ -62,7 +63,7 @@ AccountSettingsAgent {
 
         SilicaFlickable {
             anchors.fill: parent
-            contentHeight: header.height + mainSettings.height + pinColumn.height
+            contentHeight: header.height + mainSettings.height + mediaColumn.height + pinColumn.height
                            + groupsColumn.height + devicesColumn.height + Theme.paddingLarge
 
             StandardAccountSettingsPullDownMenu {
@@ -99,9 +100,27 @@ AccountSettingsAgent {
             }
 
             Column {
-                id: pinColumn
+                id: mediaColumn
 
                 anchors.top: mainSettings.bottom
+                width: parent.width
+
+                TextSwitch {
+                    id: gallerySwitch
+                    text: qsTr("Save received media to Gallery")
+                    description: qsTr("Off: photos and files stay with their messages only. Applies when the account next connects.")
+                    onClicked: {
+                        account.setConfigurationValue(root.accountProvider.serviceNames[0],
+                                                      Media.key, checked)
+                        account.sync()
+                    }
+                }
+            }
+
+            Column {
+                id: pinColumn
+
+                anchors.top: mediaColumn.bottom
                 width: parent.width
 
                 SectionHeader { text: qsTr("PIN") }
@@ -334,6 +353,8 @@ AccountSettingsAgent {
                             root.accountProvider.serviceNames[0], "telepathy/param-account")
                 groups.number = mainSettings.accountUserName
                 devices.number = mainSettings.accountUserName
+                gallerySwitch.checked = Media.savesToGallery(account.configurationValue(
+                            root.accountProvider.serviceNames[0], Media.key))
                 register.hasPin(mainSettings.accountUserName,
                                 function (set) { root.hadPin = set })
             } else if (status === Account.Synced || status === Account.Error) {

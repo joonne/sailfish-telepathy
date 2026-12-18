@@ -1,7 +1,7 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    21
+Release:    22
 License:    GPL-2.0-or-later
 BuildArch:  noarch
 # For running the QML tests
@@ -38,7 +38,7 @@ make check
 %install
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/providers providers/signal.provider
 install -D -m 644 -t %{buildroot}%{_datadir}/accounts/services services/signal.service
-install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/signal*.qml ui/Signal*.qml ui/Signal*.js
+install -D -m 644 -t %{buildroot}%{_datadir}/accounts/ui ui/signal*.qml ui/Signal*.qml ui/Signal*.js ui/GalleryMedia.js
 
 %post
 /usr/libexec/manage-groups add account-signal || :
@@ -65,6 +65,7 @@ fi
 %{_datadir}/accounts/ui/SignalDevices.qml
 %{_datadir}/accounts/ui/SignalLinkDevicePage.qml
 %{_datadir}/accounts/ui/SignalPin.js
+%{_datadir}/accounts/ui/GalleryMedia.js
 %{_datadir}/accounts/ui/SignalPinDialog.qml
 %{_datadir}/accounts/ui/SignalRemovePinDialog.qml
 %{_datadir}/accounts/ui/SignalUnlockDialog.qml
