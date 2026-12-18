@@ -1,3 +1,29 @@
+diff --git a/usr/share/jolla-messages/messages.qml b/usr/share/jolla-messages/messages.qml
+index 4f0066a..66f33c6 100644
+--- a/usr/share/jolla-messages/messages.qml
++++ b/usr/share/jolla-messages/messages.qml
+@@ -10,6 +10,7 @@ import Sailfish.Silica 1.0
+ import Sailfish.Messages 1.0
+ import Sailfish.Share 1.0
+ import Nemo.DBus 2.0
++import Nemo.Configuration 1.0
+ import org.nemomobile.messages.internal 1.0
+ import org.nemomobile.commhistory 1.0
+ import org.nemomobile.contacts 1.0
+@@ -58,6 +59,13 @@ ApplicationWindow {
+         }
+     }
+ 
++    // Reactions show under their message here, so commhistoryd need not also
++    // write a line for each.
++    ConfigurationValue {
++        key: "/apps/commhistoryd/reaction-lines"
++        Component.onCompleted: value = false
++    }
++
+     CurrentConversation {
+         id: conversation
+         modelPopulated: resolvePeopleModel.populated
 diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
 index f8ec827..25c001e 100644
 --- a/usr/share/jolla-messages/pages/ConversationPage.qml
