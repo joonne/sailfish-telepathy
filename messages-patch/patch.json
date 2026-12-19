@@ -4,7 +4,7 @@
     "version": "0.1.0",
     "author": "joonne",
     "category": "messages",
-    "description": "Shows what sailfish-telepathy's Telegram and Signal accounts provide in Messages: group names in the header and sender names in groups, sent, delivered and read marks, reactions under their message, edited messages marked, photos and files under their message, and who is typing (and that you are).\nNeeds sailfish-telepathy installed.",
+    "description": "Shows what sailfish-telepathy's Telegram and Signal accounts provide in Messages: group names in the header and sender names in groups, sent, delivered and read marks, reactions under their message, edited messages marked, photos and files under their message, and who is typing (and that you are).\nNeeds sailfish-telepathy installed. After enabling or disabling it, restart Messages (Patchmanager offers to).",
     "sources": "https://github.com/joonne/sailfish-telepathy",
     "compatible": [ "5.2.0.22" ]
 }
