@@ -1,0 +1,95 @@
+From e33ee659c7c8d703e771d2b40e8e8995089d9368 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sat, 19 Dec 2026 17:21:23 +0200
+Subject: [PATCH] Tell our own chat state apart by the self handle
+
+Connection managers tell our own chat state back with the self handle.
+The self contact it was compared with is never loaded, as nothing
+requests Connection::FeatureSelfContact, so our own typing showed as
+someone else's. Compare the contact's handle with the connection's self
+handle, which the core feature provides.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp                     |  4 +++-
+ src/typingcontacts.cpp                          |  5 +++++
+ src/typingcontacts.h                            |  3 +++
+ tests/tst_typingcontacts/tst_typingcontacts.cpp | 13 +++++++++++++
+ 4 files changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index 271bea1..a8545d0 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -39,6 +39,7 @@
+ #include <TelepathyQt/PendingReady>
+ #include <TelepathyQt/Connection>
+ #include <TelepathyQt/Contact>
++#include <TelepathyQt/ReferencedHandles>
+ #include <TelepathyQt/Account>
+ 
+ #include <CommHistory/DatabaseIO>
+@@ -294,7 +295,8 @@ void ConversationChannel::chatStateChanged(const Tp::ContactPtr &contact, Tp::Ch
+ {
+     Tp::TextChannel *textChannel(qobject_cast<Tp::TextChannel *>(sender()));
+     if (!textChannel || contact.isNull()
+-            || contact == textChannel->connection()->selfContact())
++            || TypingContacts::isSelf(contact->handle().value(0),
++                                      textChannel->connection()->selfHandle()))
+         return;
+     if (mTyping.update(contact->id(), state))
+         emit typingChanged();
+diff --git a/src/typingcontacts.cpp b/src/typingcontacts.cpp
+index bd8fd00..772adc6 100644
+--- a/src/typingcontacts.cpp
++++ b/src/typingcontacts.cpp
+@@ -25,3 +25,8 @@ bool TypingContacts::clear()
+     mIds.clear();
+     return true;
+ }
++
++bool TypingContacts::isSelf(uint handle, uint selfHandle)
++{
++    return handle != 0 && handle == selfHandle;
++}
+diff --git a/src/typingcontacts.h b/src/typingcontacts.h
+index 2f4610e..3a486f9 100644
+--- a/src/typingcontacts.h
++++ b/src/typingcontacts.h
+@@ -16,6 +16,9 @@ public:
+     bool update(const QString &id, uint chatState);
+     bool clear();
+ 
++    /* Whether a chat state's contact is us: 0 is no handle. */
++    static bool isSelf(uint handle, uint selfHandle);
++
+     /* In the order they started. */
+     QStringList ids() const { return mIds; }
+ 
+diff --git a/tests/tst_typingcontacts/tst_typingcontacts.cpp b/tests/tst_typingcontacts/tst_typingcontacts.cpp
+index 0b1aeae..c5b274d 100644
+--- a/tests/tst_typingcontacts/tst_typingcontacts.cpp
++++ b/tests/tst_typingcontacts/tst_typingcontacts.cpp
+@@ -48,6 +48,19 @@ private slots:
+         QVERIFY(typing.ids().isEmpty());
+         QVERIFY(!typing.clear());
+     }
++
++    // Connection managers tell our own chat state back with the self handle.
++    void ourOwnHandleIsSelf()
++    {
++        QVERIFY(TypingContacts::isSelf(5, 5));
++        QVERIFY(!TypingContacts::isSelf(6, 5));
++    }
++
++    // Before the connection knows its self handle, nobody is self.
++    void noHandleIsNotSelf()
++    {
++        QVERIFY(!TypingContacts::isSelf(0, 0));
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(tst_TypingContacts)
+-- 
+2.56.1
+
