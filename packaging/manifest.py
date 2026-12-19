@@ -4,8 +4,9 @@ import json
 import re
 import sys
 
-# meta/pins.txt's groups, and the meta-packages themselves.
-GROUPS = ("messages", "telegram", "signal", "meta")
+# meta/pins.txt's groups, and the meta-packages themselves. Add-ons are
+# pinned but no meta-package requires them.
+GROUPS = ("messages", "telegram", "signal", "addons", "meta")
 _RPM_FIELDS = ("name", "evr", "arch", "sha256", "licence", "group")
 
 
@@ -65,6 +66,7 @@ def _entry(rpm):
         "licence": rpm["licence"],
         # The messages group is the set of Jolla's packages rebuilt.
         "replaces_jolla_package": rpm["group"] == "messages",
+        "optional": rpm["group"] == "addons",
     }
 
 

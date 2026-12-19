@@ -13,7 +13,7 @@ expect() {
 }
 
 copy() {
-    rm -rf "$tmp/$1"
+    rm -rf "${tmp:?}/${1:?}"
     mkdir "$tmp/$1"
     cp -r "$here/patch.json" "$here/unified_diff.patch" "$here/series" "$tmp/$1/"
     echo "$tmp/$1"

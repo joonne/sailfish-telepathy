@@ -13,3 +13,5 @@ signal ../telepathy-signal/rpm/telepathy-signal.spec telepathy-signal
 signal signal-register/rpm/signal-register.spec signal-register
 signal account-plugin/rpm/sailfish-account-signal.spec sailfish-account-signal
 signal share-plugin/rpm/sailfish-share-signal.spec sailfish-share-signal
+# addons: optional, pinned for the release but required by no meta-package
+addons messages-patch/rpm/sailfish-telepathy-messages-patch.spec sailfish-telepathy-messages-patch

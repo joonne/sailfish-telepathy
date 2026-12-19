@@ -84,6 +84,8 @@ step sailfish-account-telegram sfdk -c target="$rust" -c no-snapshot -c specfile
 step sailfish-account-signal sfdk -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-signal.spec build
 cd "$st/share-plugin"
 step sailfish-share-signal sfdk -c target="$rust" -c no-snapshot build
+cd "$st/messages-patch"
+step sailfish-telepathy-messages-patch sfdk -c target="$rust" -c no-snapshot build
 cd "$ts"
 step "telepathy-signal crates" backend/vendor.sh
 step telepathy-signal sfdk -c target="$rust" -c no-snapshot build
@@ -96,7 +98,7 @@ echo "== manifest"
 python3 "$here/release_facts.py" facts "$st" "$ts" "$version" "$os_release" "$arch" "$out" \
     "$built_list" -- \
     "$st/packaging/RPMS" "$st/signal-register/RPMS" "$st/account-plugin/RPMS" \
-    "$st/share-plugin/RPMS" "$st/meta/RPMS" "$ts/RPMS"
+    "$st/share-plugin/RPMS" "$st/messages-patch/RPMS" "$st/meta/RPMS" "$ts/RPMS"
 python3 "$here/manifest.py" "$out/facts.json" "$out"
 rm "$out/facts.json"
 

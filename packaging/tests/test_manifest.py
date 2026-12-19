@@ -31,6 +31,7 @@ class ManifestTest(unittest.TestCase):
                     "sha256": "01" * 32,
                     "licence": "GPL-2.0-or-later",
                     "replaces_jolla_package": False,
+                    "optional": False,
                 }
             ],
         )
@@ -56,6 +57,19 @@ class ManifestTest(unittest.TestCase):
             rpms=[rpm("libcommhistory-qt5", group="messages"), rpm("telepathy-haze", group="telegram")],
         )
         self.assertEqual([r["replaces_jolla_package"] for r in json.loads(text)["rpms"]], [True, False])
+
+    def test_marks_the_add_ons_optional(self):
+        text = manifest.manifest(
+            version="0.1.0",
+            os_release="5.2.0.22",
+            arch="aarch64",
+            commits={},
+            rpms=[rpm("sailfish-telepathy-messages-patch", group="addons"), rpm("telepathy-haze", group="telegram")],
+        )
+        self.assertEqual(
+            [(r["name"], r["optional"]) for r in json.loads(text)["rpms"]],
+            [("sailfish-telepathy-messages-patch", True), ("telepathy-haze", False)],
+        )
 
     def test_lists_rpms_by_name_whatever_order_they_came_in(self):
         text = manifest.manifest(
@@ -102,6 +116,11 @@ class FactsTest(unittest.TestCase):
     def test_a_checksum_that_is_no_sha256_stops_the_release(self):
         with self.assertRaisesRegex(ValueError, "sha256"):
             manifest.parse_facts(json.dumps(dict(FACTS, rpms=[rpm("libpurple", sha256="abc")])))
+
+    def test_an_add_on_parses(self):
+        add_on = rpm("sailfish-telepathy-messages-patch", group="addons")
+        facts = manifest.parse_facts(json.dumps(dict(FACTS, rpms=[add_on])))
+        self.assertEqual(facts["rpms"][0]["group"], "addons")
 
     def test_an_unknown_group_stops_the_release(self):
         with self.assertRaisesRegex(ValueError, "group"):
