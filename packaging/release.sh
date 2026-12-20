@@ -74,24 +74,24 @@ for package in $built; do
     esac
 done
 cd "$st/login-helper"
-step telegram-tdlib-login sfdk -c target="$plain" -c no-vcs-apply \
+step telegram-tdlib-login sfdk -c no-fix-version -c target="$plain" -c no-vcs-apply \
     -c output-dir="$st/packaging/RPMS" -c search-output-dir build
 cd "$st/signal-register"
 step "signal-register crates" ./vendor.sh
-step signal-register sfdk -c target="$rust" -c no-snapshot build
+step signal-register sfdk -c no-fix-version -c target="$rust" -c no-snapshot build
 cd "$st/account-plugin"
-step sailfish-account-telegram sfdk -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-telegram.spec build
-step sailfish-account-signal sfdk -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-signal.spec build
+step sailfish-account-telegram sfdk -c no-fix-version -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-telegram.spec build
+step sailfish-account-signal sfdk -c no-fix-version -c target="$rust" -c no-snapshot -c specfile=rpm/sailfish-account-signal.spec build
 cd "$st/share-plugin"
-step sailfish-share-signal sfdk -c target="$rust" -c no-snapshot build
+step sailfish-share-signal sfdk -c no-fix-version -c target="$rust" -c no-snapshot build
 cd "$st/messages-patch"
-step sailfish-telepathy-messages-patch sfdk -c target="$rust" -c no-snapshot build
+step sailfish-telepathy-messages-patch sfdk -c no-fix-version -c target="$rust" -c no-snapshot build
 cd "$ts"
 step "telepathy-signal crates" backend/vendor.sh
-step telepathy-signal sfdk -c target="$rust" -c no-snapshot build
+step telepathy-signal sfdk -c no-fix-version -c target="$rust" -c no-snapshot build
 cd "$st/meta"
 step "meta-package pins" ./pins.sh --check
-step meta-packages sfdk -c target="$plain" -c specfile=rpm/sailfish-telepathy.spec build
+step meta-packages sfdk -c no-fix-version -c target="$plain" -c specfile=rpm/sailfish-telepathy.spec build
 cd "$root"
 
 echo "== manifest"
