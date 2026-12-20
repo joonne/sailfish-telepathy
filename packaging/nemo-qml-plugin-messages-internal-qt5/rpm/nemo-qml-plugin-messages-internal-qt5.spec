@@ -4,7 +4,7 @@ Name:       nemo-qml-plugin-messages-internal-qt5
 Summary:    QML plugin for internal messages functionality
 Version:    0.1.32
 # Above Jolla's 0.1.32-1.8.1.jolla so it replaces the installed build.
-Release:    1.8.1.4
+Release:    1.8.1.5
 License:    BSD
 URL:        https://github.com/sailfishos/nemo-qml-plugin-messages
 # Sailfish OS upstream, tag 0.1.32.
@@ -13,6 +13,7 @@ Source0:    https://github.com/sailfishos/nemo-qml-plugin-messages/archive/%{com
 Patch0:     0001-Reply-to-chat-rooms-through-room-channels.patch
 Patch1:     0002-Tell-who-is-typing-in-a-conversation-and-let-it-tell.patch
 Patch2:     0003-Tell-our-own-chat-state-apart-by-the-self-handle.patch
+Patch3:     0004-Ask-for-the-conversation-s-channel-when-we-start-typ.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Contacts)

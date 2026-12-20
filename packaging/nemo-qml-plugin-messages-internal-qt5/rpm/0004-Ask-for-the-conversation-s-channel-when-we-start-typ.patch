@@ -1,0 +1,141 @@
+From e9a67bf30cfe2bd4c2f1e92d1e7389fae123b7e4 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sun, 20 Dec 2026 14:42:47 +0200
+Subject: [PATCH] Ask for the conversation's channel when we start typing
+
+Our chat state was told only on channels the conversation already had,
+and one is asked for only to send a message: after the app started,
+typing in a conversation told no one until a message was sent. Starting
+to type now asks for the channel as sending does, and a channel that
+becomes ready is told we are typing if we still are. No other state is
+worth a channel: the peer saw no typing to end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp                   |  6 ++++
+ src/conversationchannel.h                     |  1 +
+ src/typingcontacts.cpp                        |  6 ++++
+ src/typingcontacts.h                          | 15 +++++++++
+ .../tst_typingcontacts/tst_typingcontacts.cpp | 32 +++++++++++++++++++
+ 5 files changed, 60 insertions(+)
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index a8545d0..350fc03 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -253,6 +253,10 @@ void ConversationChannel::channelReady(Tp::PendingOperation *op)
+         mPendingMessages.clear();
+     }
+ 
++    // Typing started before the channel was there.
++    if (mOwnChatState.composing() && textChannel->hasChatStateInterface())
++        textChannel->requestChatState(Tp::ChannelChatStateComposing);
++
+     // Blindly acknowledge all messages, assuming commhistory handled them
+     if (!textChannel->messageQueue().isEmpty())
+         textChannel->acknowledge(textChannel->messageQueue());
+@@ -304,6 +308,8 @@ void ConversationChannel::chatStateChanged(const Tp::ContactPtr &contact, Tp::Ch
+ 
+ void ConversationChannel::setChatState(ChatState state)
+ {
++    if (mOwnChatState.set(state, !mChannels.isEmpty()))
++        ensureChannel();
+     for (const Tp::TextChannelPtr &textChannel : mChannels) {
+         if (textChannel->hasChatStateInterface())
+             textChannel->requestChatState(Tp::ChannelChatState(state));
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 779c5e8..b58524d 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -139,6 +139,7 @@ private:
+ 
+     QBasicTimer mTimer;
+     TypingContacts mTyping;
++    OwnChatState mOwnChatState;
+ 
+     virtual void timerEvent(QTimerEvent *timerEvent);
+ 
+diff --git a/src/typingcontacts.cpp b/src/typingcontacts.cpp
+index 772adc6..2016eb6 100644
+--- a/src/typingcontacts.cpp
++++ b/src/typingcontacts.cpp
+@@ -30,3 +30,9 @@ bool TypingContacts::isSelf(uint handle, uint selfHandle)
+ {
+     return handle != 0 && handle == selfHandle;
+ }
++
++bool OwnChatState::set(uint chatState, bool hasChannel)
++{
++    mComposing = chatState == Tp::ChannelChatStateComposing;
++    return mComposing && !hasChannel;
++}
+diff --git a/src/typingcontacts.h b/src/typingcontacts.h
+index 3a486f9..7c16ec9 100644
+--- a/src/typingcontacts.h
++++ b/src/typingcontacts.h
+@@ -26,4 +26,19 @@ private:
+     QStringList mIds;
+ };
+ 
++/* Our own chat state in a conversation, which is told on its channels. */
++class OwnChatState
++{
++public:
++    /* Records our state; whether a channel must be asked for to tell it,
++     * as only composing is worth one. */
++    bool set(uint chatState, bool hasChannel);
++
++    /* Whether we are typing, to tell a channel that just became ready. */
++    bool composing() const { return mComposing; }
++
++private:
++    bool mComposing = false;
++};
++
+ #endif
+diff --git a/tests/tst_typingcontacts/tst_typingcontacts.cpp b/tests/tst_typingcontacts/tst_typingcontacts.cpp
+index c5b274d..bd6da3a 100644
+--- a/tests/tst_typingcontacts/tst_typingcontacts.cpp
++++ b/tests/tst_typingcontacts/tst_typingcontacts.cpp
+@@ -61,6 +61,38 @@ private slots:
+     {
+         QVERIFY(!TypingContacts::isSelf(0, 0));
+     }
++
++    // Typing is told on the conversation's channel: one is asked for when
++    // we start typing before there is any.
++    void composingWithoutAChannelAsksForOne()
++    {
++        OwnChatState own;
++
++        QVERIFY(own.set(Tp::ChannelChatStateComposing, false));
++        QVERIFY(!own.set(Tp::ChannelChatStateComposing, true));
++    }
++
++    // Nothing else is worth a channel: the peer saw no typing to end.
++    void anyOtherStateAsksForNoChannel()
++    {
++        OwnChatState own;
++
++        QVERIFY(!own.set(Tp::ChannelChatStatePaused, false));
++        QVERIFY(!own.set(Tp::ChannelChatStateActive, false));
++    }
++
++    // A channel that becomes ready is told we are typing, if we still are.
++    void aReadyChannelIsToldWhileWeAreComposing()
++    {
++        OwnChatState own;
++        QVERIFY(!own.composing());
++
++        own.set(Tp::ChannelChatStateComposing, false);
++        QVERIFY(own.composing());
++
++        own.set(Tp::ChannelChatStateActive, false);
++        QVERIFY(!own.composing());
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(tst_TypingContacts)
+-- 
+2.56.1
+
