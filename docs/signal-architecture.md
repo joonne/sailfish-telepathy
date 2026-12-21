@@ -1,7 +1,7 @@
 # Signal on Sailfish: architecture decision record
 
 **Status:** proposed, 2026-11-26. Nothing is built yet.
-**Scope:** Signal text messaging in stock Messages, with Sailfish as the **primary and only** Signal device: it registers with a phone number and has no linked devices.
+**Scope:** Signal text messaging in stock Messages. Sailfish is either the **primary** Signal device, registered with a phone number, or (since 2026-12-21) a **linked** device of Signal on another phone; see [Linked device](#linked-device).
 **Read first:** [messages-integration.md](messages-integration.md), the protocol-independent contract a connection manager has to meet.
 **Code:** the connection manager lives in its own repository, [joonne/telepathy-signal](https://github.com/joonne/telepathy-signal) (split from this one on 2026-12-01 with its history).
 
@@ -31,6 +31,16 @@ Settings › Accounts › Signal (QML: number, captcha WebView, code)
     ↕ D-Bus
 signal-register helper (same Rust back end) ─▶ writes the registered store
 ```
+
+## Linked device
+
+Decided 2026-12-21: as well as registering, the Settings account can link Sailfish to Signal on another phone. It uses the same building blocks: the account in Settings, signal-register, the Presage store per number and the connection manager.
+
+- **signal-register links.** `Link(phone)` calls Presage's `link_secondary_device` and shows its `sgnl://linkdevice` URL as a QR code (state `qr`), which the other phone scans in Settings > Linked devices.
+- **Never in a number's store.** `link_secondary_device` starts by clearing the store's registration, which on a primary store would reset its identity. So linking runs in a fresh `.linking/` folder. That folder becomes the number's store only if the scanning phone uses the number entered and the number has no store here yet; otherwise it is deleted.
+- **The connection manager is unchanged** in how it opens the store (`load_registered`). A linked device receives what the main phone sends and reads as sync messages, which it handles already for Signal Desktop.
+- **Primary-only features** are hidden for a linked account: linking further devices and the PIN with registration lock.
+- **Never re-register or re-link by itself.** If the main phone unlinks Sailfish, the account reports an authentication error and Settings offers to link again. Registering the number here instead would move Signal off the other phone.
 
 ## Why not Haze + purple-presage
 

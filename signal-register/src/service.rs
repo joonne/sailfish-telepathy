@@ -28,6 +28,11 @@ pub trait Registrar: Send + Sync + 'static {
         captcha: Option<String>,
     ) -> impl Future<Output = Event> + Send;
     fn confirm(&self, code: String) -> impl Future<Output = Event> + Send;
+    /// Asks Signal for a link that makes this phone a secondary device of
+    /// the number's Signal on another phone.
+    fn link(&self, phone: String) -> impl Future<Output = Event> + Send;
+    /// Waits for the other phone to scan the link.
+    fn await_link(&self) -> impl Future<Output = Event> + Send;
     /// Restores the locked number's key with `pin` and registers with it.
     fn unlock(&self, pin: SignalPin) -> impl Future<Output = Event> + Send;
     /// Forgets the number's account once it has been removed.
@@ -127,6 +132,8 @@ fn runner<R: Registrar>(registrar: Arc<R>) -> Box<dyn Fn(Backend) -> Option<Repl
                 Some(Box::pin(async move { registrar.confirm(code).await }))
             }
             Backend::Unlock { pin } => Some(Box::pin(async move { registrar.unlock(pin).await })),
+            Backend::Link { phone } => Some(Box::pin(async move { registrar.link(phone).await })),
+            Backend::AwaitLink => Some(Box::pin(async move { registrar.await_link().await })),
             Backend::Abort => None,
         }
     })
@@ -229,6 +236,16 @@ struct Service {
 impl Service {
     async fn start(&self, #[zbus(header)] header: Header<'_>, phone: String) -> fdo::Result<()> {
         handle(self.shared.clone(), Event::Start(phone))
+            .await
+            .map_err(rejected)?;
+        if let Some(caller) = header.sender() {
+            watch_caller(self.shared.clone(), caller.to_owned()).await;
+        }
+        Ok(())
+    }
+
+    async fn link(&self, #[zbus(header)] header: Header<'_>, phone: String) -> fdo::Result<()> {
+        handle(self.shared.clone(), Event::Link(phone))
             .await
             .map_err(rejected)?;
         if let Some(caller) = header.sender() {

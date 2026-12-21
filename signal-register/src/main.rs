@@ -1,5 +1,5 @@
 //! D-Bus activated helper that registers this device as the primary Signal
-//! device. Exits shortly after the registration ends, or when left unused.
+//! device, or links it to Signal on another phone. Exits shortly after the registration ends, or when left unused.
 //!
 //! No tracing subscriber is installed on purpose: Presage and libsignal log
 //! phone numbers and identifiers, and nothing here should reach the journal.

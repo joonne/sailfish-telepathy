@@ -109,3 +109,92 @@ async fn a_number_whose_store_has_no_lock_has_no_pin() {
 
     assert!(!registrar.has_pin("+447700900123".into()).await);
 }
+
+// Presage starts linking by clearing the store's registration: it must
+// only ever get a fresh one, never a number's store.
+#[test]
+fn linking_gets_a_fresh_private_store_of_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("temp dir");
+    let left = signal_register::presage_registrar::prepare_linking(root.path()).unwrap();
+    std::fs::write(&left, b"an earlier attempt").unwrap();
+
+    let path = signal_register::presage_registrar::prepare_linking(root.path()).unwrap();
+
+    assert_eq!(path, root.path().join(".linking/store.db3"));
+    assert!(!path.exists());
+    let mode = std::fs::metadata(path.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn a_link_for_the_number_becomes_its_store() {
+    use signal_register::presage_registrar::{finish_link, prepare_linking};
+    let root = tempfile::tempdir().expect("temp dir");
+    std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
+
+    let finished = finish_link(root.path(), "+447700900123", "+447700900123");
+
+    assert_eq!(finished, Ok(()));
+    assert_eq!(
+        std::fs::read(root.path().join("+447700900123/store.db3")).unwrap(),
+        b"linked"
+    );
+    assert!(!root.path().join(".linking").exists());
+}
+
+#[test]
+fn a_link_for_another_number_is_dropped() {
+    use signal_register::presage_registrar::{finish_link, prepare_linking};
+    let root = tempfile::tempdir().expect("temp dir");
+    std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
+
+    let finished = finish_link(root.path(), "+447700900123", "+447700900999");
+
+    assert_eq!(finished, Err(Failure::OtherNumber));
+    assert!(!root.path().join("+447700900123").exists());
+    assert!(!root.path().join("+447700900999").exists());
+    assert!(!root.path().join(".linking").exists());
+}
+
+#[test]
+fn a_link_never_replaces_a_numbers_store() {
+    use signal_register::presage_registrar::{finish_link, prepare_linking, prepare_store};
+    let root = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        prepare_store(root.path(), "+447700900123").unwrap(),
+        b"primary",
+    )
+    .unwrap();
+    std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
+
+    let finished = finish_link(root.path(), "+447700900123", "+447700900123");
+
+    assert_eq!(finished, Err(Failure::AlreadyOnThisPhone));
+    assert_eq!(
+        std::fs::read(root.path().join("+447700900123/store.db3")).unwrap(),
+        b"primary"
+    );
+    assert!(!root.path().join(".linking").exists());
+}
+
+#[tokio::test]
+async fn linking_a_number_with_a_store_here_is_refused_before_asking_signal() {
+    let root = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        signal_register::presage_registrar::prepare_store(root.path(), "+447700900123").unwrap(),
+        b"primary",
+    )
+    .unwrap();
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    assert_eq!(
+        registrar.link("+447700900123".into()).await,
+        Event::Failed(Failure::AlreadyOnThisPhone)
+    );
+    assert!(!root.path().join(".linking").exists());
+}

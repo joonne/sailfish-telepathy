@@ -21,6 +21,10 @@ pub enum State {
     Unlocking {
         runs_out_in: Option<u64>,
     },
+    /// Waiting for Signal's link for the other phone to scan.
+    Linking,
+    /// The QR code is shown; waiting for the other phone to scan it.
+    Scanning,
     Done,
     Failed,
 }
@@ -36,6 +40,8 @@ impl State {
                 | State::Confirming
                 | State::Pin { .. }
                 | State::Unlocking { .. }
+                | State::Linking
+                | State::Scanning
         )
     }
 }
@@ -43,6 +49,10 @@ impl State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Start(String),
+    /// Link this phone to the number's Signal on another phone.
+    Link(String),
+    /// Signal's link, as QR code rows of 1 (dark) and 0 (light).
+    LinkReady(String),
     CaptchaRequired,
     Submit(String),
     CodeSent,
@@ -79,6 +89,8 @@ pub enum Failure {
     Unreachable,
     /// The number's store here is registered: its account was not removed.
     AlreadyOnThisPhone,
+    /// The phone that scanned the link uses Signal with another number.
+    OtherNumber,
     /// An error no other failure stands for, named by its cause.
     Unexpected(Cause),
     Other,
@@ -124,6 +136,9 @@ impl Failure {
             Failure::AlreadyOnThisPhone => {
                 "This number already has a Signal account on this phone. Remove it in Settings > Accounts, then try again."
             }
+            Failure::OtherNumber => {
+                "The phone that scanned the code uses Signal with another number. In Signal on that phone, remove this phone from Linked devices, then try again with its number."
+            }
             Failure::Unexpected(_) | Failure::Other => "Registration failed",
         }
     }
@@ -153,6 +168,12 @@ pub enum Backend {
     Unlock {
         pin: Pin,
     },
+    /// Ask Signal for a link that makes this phone a secondary device.
+    Link {
+        phone: String,
+    },
+    /// Wait for the other phone to scan the link.
+    AwaitLink,
     Abort,
 }
 
@@ -179,8 +200,8 @@ pub fn step(state: State, event: Event) -> Result<(State, Vec<Effect>), Rejected
 
 fn accept(state: &State, event: &Event) -> Result<(), Rejected> {
     match (state, event) {
-        (State::Done, Event::Start(_)) => Err(Rejected::AlreadyRegistered),
-        (state, Event::Start(_)) if state.is_waiting() => Err(Rejected::Busy),
+        (State::Done, Event::Start(_) | Event::Link(_)) => Err(Rejected::AlreadyRegistered),
+        (state, Event::Start(_) | Event::Link(_)) if state.is_waiting() => Err(Rejected::Busy),
         (State::Captcha { .. } | State::Code, Event::Submit(_)) => Ok(()),
         (State::Pin { .. }, Event::Submit(pin)) if Pin::parse(pin).is_some() => Ok(()),
         (State::Pin { .. }, Event::Submit(_)) => Err(Rejected::NotAPin),
@@ -196,6 +217,20 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
         (_, Event::Start(phone)) => (
             State::Captcha { phone },
             vec![Effect::StateChanged("captcha", String::new())],
+        ),
+        (_, Event::Link(phone)) => (
+            State::Linking,
+            vec![
+                Effect::StateChanged("connecting", String::new()),
+                Effect::Backend(Backend::Link { phone }),
+            ],
+        ),
+        (State::Linking, Event::LinkReady(qr)) => (
+            State::Scanning,
+            vec![
+                Effect::StateChanged("qr", qr),
+                Effect::Backend(Backend::AwaitLink),
+            ],
         ),
         (State::Connecting { phone }, Event::CaptchaRequired) => (
             State::Captcha { phone },
@@ -213,7 +248,7 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
                 Effect::Backend(Backend::Confirm { code }),
             ],
         ),
-        (State::Confirming | State::Unlocking { .. }, Event::Registered) => (
+        (State::Confirming | State::Unlocking { .. } | State::Scanning, Event::Registered) => (
             State::Done,
             vec![Effect::StateChanged("done", String::new())],
         ),

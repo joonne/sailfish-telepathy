@@ -456,3 +456,106 @@ fn an_unexpected_failure_says_what_it_was() {
         assert_eq!(effects, vec![Effect::StateChanged("failed", detail.into())]);
     }
 }
+
+// Linking makes this phone a secondary device of the user's Signal on
+// another phone: no captcha or code, the other phone scans a QR code.
+#[test]
+fn link_asks_signal_for_a_link_to_show_as_a_qr_code() {
+    let (state, effects) = step(State::Idle, Event::Link(phone())).unwrap();
+
+    assert_eq!(state, State::Linking);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StateChanged("connecting", String::new()),
+            Effect::Backend(Backend::Link { phone: phone() }),
+        ]
+    );
+}
+
+fn qr() -> String {
+    "1110111\n1000001\n1110111".into()
+}
+
+#[test]
+fn a_link_from_signal_is_shown_and_waited_on() {
+    let (state, effects) = step(State::Linking, Event::LinkReady(qr())).unwrap();
+
+    assert_eq!(state, State::Scanning);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StateChanged("qr", qr()),
+            Effect::Backend(Backend::AwaitLink),
+        ]
+    );
+}
+
+#[test]
+fn a_scanned_link_is_done() {
+    let (state, effects) = step(State::Scanning, Event::Registered).unwrap();
+
+    assert_eq!(state, State::Done);
+    assert_eq!(effects, vec![Effect::StateChanged("done", String::new())]);
+}
+
+#[test]
+fn a_link_that_fails_while_shown_fails_the_linking() {
+    let (state, effects) = step(State::Scanning, Event::Failed(Failure::Unreachable)).unwrap();
+
+    assert_eq!(state, State::Failed);
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "Could not reach Signal. Check the connection and try again.".into()
+        )]
+    );
+}
+
+#[test]
+fn cancelling_a_shown_link_stops_waiting_for_it() {
+    let (state, effects) = step(State::Scanning, Event::Cancel).unwrap();
+
+    assert_eq!(state, State::Failed);
+    assert_eq!(effects[0], Effect::Backend(Backend::Abort));
+}
+
+#[test]
+fn linking_again_once_done_is_refused() {
+    assert_eq!(
+        step(State::Done, Event::Link(phone())),
+        Err(Rejected::AlreadyRegistered)
+    );
+}
+
+#[test]
+fn linking_while_registering_is_refused() {
+    assert_eq!(step(State::Code, Event::Link(phone())), Err(Rejected::Busy));
+    assert_eq!(
+        step(State::Scanning, Event::Start(phone())),
+        Err(Rejected::Busy)
+    );
+}
+
+#[test]
+fn nothing_is_submitted_while_linking() {
+    assert_eq!(
+        step(State::Scanning, Event::Submit("123456".into())),
+        Err(Rejected::NotExpected)
+    );
+}
+
+#[test]
+fn a_link_scanned_by_another_number_says_so() {
+    let (state, effects) = step(State::Scanning, Event::Failed(Failure::OtherNumber)).unwrap();
+
+    assert_eq!(state, State::Failed);
+    assert_eq!(
+        effects,
+        vec![Effect::StateChanged(
+            "failed",
+            "The phone that scanned the code uses Signal with another number. In Signal on that phone, remove this phone from Linked devices, then try again with its number.".into()
+        )]
+    );
+}

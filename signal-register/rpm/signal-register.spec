@@ -1,7 +1,7 @@
 Name:       signal-register
-Summary:    D-Bus service that registers Sailfish OS as the primary Signal device
+Summary:    D-Bus service that registers or links Sailfish OS as a Signal device
 Version:    0.1.0
-Release:    12
+Release:    13
 License:    AGPL-3.0-or-later
 Source0:    %{name}-%{version}.tar.gz
 # vendor/, vendor-config.toml and THIRD-PARTY-LICENSES come from ./vendor.sh,
@@ -24,7 +24,7 @@ BuildRequires:  pkgconfig(openssl)
 %description
 Registers this device with Signal as the primary device for a phone number:
 captcha, SMS code and confirmation, driven over D-Bus by the Signal account in
-Settings. Stores the registration with Presage for the Signal connection
+Settings. Or links it to Signal on another phone, which scans a QR code. Stores the registration with Presage for the Signal connection
 manager. Sets the account's PIN: backs the account key up to Signal and turns
 on registration lock.
 

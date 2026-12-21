@@ -25,7 +25,8 @@ use crate::pin::{PinFailure, RemovalFailure, pin_failure_for, removal_failure_fo
 use crate::registration::{Cause, Event, Failure};
 use crate::service::Registrar;
 
-/// Registers a new primary device with Signal. Presage's futures are not
+/// Registers a new primary device with Signal, or links this one to
+/// Signal on another phone. Presage's futures are not
 /// `Send`, so it runs on its own thread; this handle forwards requests to it.
 pub struct PresageRegistrar {
     requests: mpsc::UnboundedSender<Request>,
@@ -46,6 +47,13 @@ enum Request {
     },
     Unlock {
         pin: Pin,
+        reply: oneshot::Sender<Event>,
+    },
+    Link {
+        phone: String,
+        reply: oneshot::Sender<Event>,
+    },
+    AwaitLink {
         reply: oneshot::Sender<Event>,
     },
     SetPin {
@@ -119,6 +127,26 @@ impl Registrar for PresageRegistrar {
         .await
     }
 
+    async fn link(&self, phone: String) -> Event {
+        sweep(&self.connection, &self.root).await;
+        if self.root.join(&phone).exists() {
+            return Event::Failed(Failure::AlreadyOnThisPhone);
+        }
+        self.ask(
+            |reply| Request::Link { phone, reply },
+            Event::Failed(Failure::Other),
+        )
+        .await
+    }
+
+    async fn await_link(&self) -> Event {
+        self.ask(
+            |reply| Request::AwaitLink { reply },
+            Event::Failed(Failure::Other),
+        )
+        .await
+    }
+
     async fn unlock(&self, pin: Pin) -> Event {
         self.ask(
             |reply| Request::Unlock { pin, reply },
@@ -156,8 +184,39 @@ impl Registrar for PresageRegistrar {
 async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Request>) {
     let mut confirmation = None;
     let mut locked = None;
+    let mut linking: Option<Linking> = None;
     while let Some(request) = requests.recv().await {
         match request {
+            Request::Link { phone, mut reply } => {
+                // An earlier link stops before the next one clears its store.
+                linking = None;
+                let started = start_link(&root, phone);
+                tokio::select! {
+                    shown = started => match shown {
+                        Ok((event, started)) => {
+                            linking = started;
+                            let _ = reply.send(event);
+                        }
+                        Err(event) => { let _ = reply.send(event); }
+                    },
+                    () = reply.closed() => {}
+                }
+            }
+            Request::AwaitLink { mut reply } => {
+                let Some(Linking { task, done }) = linking.take() else {
+                    let _ = reply.send(Event::Failed(Failure::Other));
+                    continue;
+                };
+                tokio::select! {
+                    event = done => {
+                        let _ = reply.send(event.unwrap_or(Event::Failed(Failure::Other)));
+                    }
+                    () = reply.closed() => {
+                        drop(task);
+                        let _ = std::fs::remove_dir_all(root.join(LINKING));
+                    }
+                }
+            }
             Request::Register {
                 phone,
                 captcha,
@@ -199,6 +258,80 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
                 let _ = reply.send(remove_pin(&root, &phone).await);
             }
         }
+    }
+}
+
+/// The name this phone gets in the list of linked devices.
+const DEVICE_NAME: &str = "Sailfish OS";
+
+/// A link shown for the other phone to scan, being waited on. Dropping
+/// it stops the link.
+struct Linking {
+    task: Aborted,
+    done: oneshot::Receiver<Event>,
+}
+
+/// A task that stops when this is dropped, as when the caller cancels.
+struct Aborted(tokio::task::JoinHandle<()>);
+
+impl Drop for Aborted {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Asks Signal for a link in a fresh store, and keeps the link waiting
+/// for the scan on this thread. Answers with the QR code to show, or the
+/// event the attempt failed with.
+async fn start_link(root: &Path, phone: String) -> Result<(Event, Option<Linking>), Event> {
+    let failed = Event::Failed(Failure::Other);
+    let path = prepare_linking(root).map_err(|_| failed.clone())?;
+    let store = SqliteStore::open_with_passphrase(
+        path.to_str().ok_or(failed.clone())?,
+        None,
+        OnNewIdentity::Trust,
+    )
+    .await
+    .map_err(|_| failed.clone())?;
+    let (url_sender, url) = futures_channel::oneshot::channel();
+    let (finished, done) = oneshot::channel();
+    let root = root.to_path_buf();
+    let task = Aborted(tokio::task::spawn_local(async move {
+        let linked = Manager::link_secondary_device(
+            store,
+            SignalServers::Production,
+            DEVICE_NAME.into(),
+            url_sender,
+        )
+        .await;
+        let event = match linked {
+            Ok(manager) => {
+                let number = manager
+                    .registration_data()
+                    .phone_number
+                    .format()
+                    .mode(phonenumber::Mode::E164)
+                    .to_string();
+                drop(manager);
+                match finish_link(&root, &phone, &number) {
+                    Ok(()) => Event::Registered,
+                    Err(failure) => Event::Failed(failure),
+                }
+            }
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(root.join(LINKING));
+                event_for(&error)
+            }
+        };
+        let _ = finished.send(event);
+    }));
+    match url.await {
+        Ok(url) => match crate::qr::rows(url.as_str()) {
+            Some(rows) => Ok((Event::LinkReady(rows), Some(Linking { task, done }))),
+            None => Err(failed),
+        },
+        // The link failed before Signal gave one: the task says why.
+        Err(_) => Err(done.await.unwrap_or(failed)),
     }
 }
 
@@ -402,6 +535,46 @@ pub fn prepare_store(root: &Path, phone: &str) -> std::io::Result<PathBuf> {
         .create(&directory)?;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
     Ok(directory.join("store.db3"))
+}
+
+/// The folder a link is made in, under the stores' `root`. Its name is no
+/// phone number, so neither sweeping nor the connection manager takes it
+/// for a store.
+const LINKING: &str = ".linking";
+
+/// Creates an empty `<root>/.linking/`, readable only by this user, and
+/// returns the store path inside it: Presage clears the store a link
+/// starts from, so it never gets a number's own.
+pub fn prepare_linking(root: &Path) -> std::io::Result<PathBuf> {
+    let directory = root.join(LINKING);
+    match std::fs::remove_dir_all(&directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    Ok(directory.join("store.db3"))
+}
+
+/// Makes the finished link `phone`'s store, if the phone that scanned it
+/// uses Signal with `linked` = `phone` and `phone` has no store here yet.
+/// Otherwise the link is deleted.
+pub fn finish_link(root: &Path, phone: &str, linked: &str) -> Result<(), Failure> {
+    let staging = root.join(LINKING);
+    let finished = if linked != phone {
+        Err(Failure::OtherNumber)
+    } else if root.join(phone).exists() {
+        Err(Failure::AlreadyOnThisPhone)
+    } else {
+        std::fs::rename(&staging, root.join(phone)).map_err(|_| Failure::Other)
+    };
+    if finished.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    finished
 }
 
 /// A wait Signal gave, in whole seconds; a negative one is no wait to report.

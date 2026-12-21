@@ -14,6 +14,14 @@ const PATH: &str = "/io/github/sailfish_telepathy/SignalRegister";
 struct WantsCaptcha;
 
 impl Registrar for WantsCaptcha {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -99,6 +107,14 @@ async fn submit_before_start_is_refused() {
 struct Silent;
 
 impl Registrar for Silent {
+    async fn link(&self, _phone: String) -> Event {
+        std::future::pending().await
+    }
+
+    async fn await_link(&self) -> Event {
+        std::future::pending().await
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         std::future::pending().await
     }
@@ -160,6 +176,14 @@ struct Scripted {
 }
 
 impl Registrar for Scripted {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -318,6 +342,14 @@ struct Forgetful {
 }
 
 impl Registrar for Forgetful {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -383,6 +415,14 @@ struct ForgetsWhenTold {
 }
 
 impl Registrar for ForgetsWhenTold {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -449,6 +489,14 @@ impl Pins {
 }
 
 impl Registrar for Pins {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -572,6 +620,14 @@ async fn setting_a_pin_keeps_the_service_running_until_done() {
 struct KnowsPins(&'static str);
 
 impl Registrar for KnowsPins {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -625,6 +681,14 @@ struct Locked {
 }
 
 impl Registrar for Locked {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
         unreachable!("no PIN removed in this test")
     }
@@ -749,6 +813,14 @@ impl Removes {
 }
 
 impl Registrar for Removes {
+    async fn link(&self, _phone: String) -> Event {
+        unreachable!("no linking in this test")
+    }
+
+    async fn await_link(&self) -> Event {
+        unreachable!("no linking in this test")
+    }
+
     async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
         unreachable!("no registration in this test")
     }
@@ -841,4 +913,108 @@ async fn removing_a_pin_keeps_the_service_running_until_done() {
 
     assert!(settled.is_err(), "settled while a PIN was being removed");
     removing.abort();
+}
+
+/// Gives a link once asked, and reports it scanned once waited on.
+#[derive(Clone, Default)]
+struct Links {
+    linked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Registrar for Links {
+    async fn link(&self, phone: String) -> Event {
+        self.linked.lock().unwrap().push(phone);
+        Event::LinkReady("111\n101\n111".into())
+    }
+
+    async fn await_link(&self) -> Event {
+        Event::Registered
+    }
+
+    async fn remove_pin(&self, _phone: String) -> Result<(), RemovalFailure> {
+        unreachable!("no PIN removed in this test")
+    }
+
+    async fn forget(&self, _phone: String) {}
+
+    async fn unlock(&self, _pin: Pin) -> Event {
+        unreachable!("no locked number in this test")
+    }
+
+    async fn has_pin(&self, _phone: String) -> bool {
+        unreachable!("no PIN asked about in this test")
+    }
+
+    async fn set_pin(&self, _phone: String, _pin: Pin) -> Result<(), PinFailure> {
+        unreachable!("no PIN in this test")
+    }
+
+    async fn register(&self, _phone: String, _captcha: Option<String>) -> Event {
+        unreachable!("no registration in this test")
+    }
+
+    async fn confirm(&self, _code: String) -> Event {
+        unreachable!("no code in this test")
+    }
+}
+
+#[tokio::test]
+async fn link_shows_the_qr_code_until_it_is_scanned() {
+    let bus = TestBus::start();
+    let registrar = Links::default();
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+    let mut states = proxy
+        .receive_signal("StateChanged")
+        .await
+        .expect("subscribe");
+
+    let () = proxy
+        .call("Link", &("+358401234567",))
+        .await
+        .expect("Link accepted");
+
+    assert_eq!(
+        next_state(&mut states).await,
+        ("connecting".into(), "".into())
+    );
+    assert_eq!(
+        next_state(&mut states).await,
+        ("qr".into(), "111\n101\n111".into())
+    );
+    assert_eq!(next_state(&mut states).await, ("done".into(), "".into()));
+    assert_eq!(*registrar.linked.lock().unwrap(), vec!["+358401234567"]);
+}
+
+#[tokio::test]
+async fn caller_leaving_the_bus_cancels_the_linking() {
+    let bus = TestBus::start();
+    let _service = service::serve(bus.connect().await, Silent)
+        .await
+        .expect("service starts");
+    let watcher = client(&bus).await;
+    let mut states = watcher
+        .receive_signal("StateChanged")
+        .await
+        .expect("subscribe");
+    let caller = bus.connect().await;
+    let () = zbus::Proxy::new(&caller, SERVICE, PATH, SERVICE)
+        .await
+        .expect("proxy")
+        .call("Link", &("+358401234567",))
+        .await
+        .expect("Link accepted");
+    assert_eq!(
+        next_state(&mut states).await,
+        ("connecting".into(), "".into())
+    );
+
+    caller.close().await.expect("caller leaves");
+
+    assert_eq!(
+        next_state(&mut states).await,
+        ("failed".into(), "Registration cancelled".into())
+    );
 }

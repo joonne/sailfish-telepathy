@@ -1,12 +1,21 @@
 <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
-<!-- Registers this device as the primary Signal device for a phone number.
-     Object path: /io/github/sailfish_telepathy/SignalRegister
-     Registration is cancelled when the caller of Start leaves the bus. -->
+<!-- Registers this device as the primary Signal device for a phone number,
+     or links it as a secondary device of the number's Signal on another
+     phone. Object path: /io/github/sailfish_telepathy/SignalRegister
+     Registration is cancelled when the caller of Start or Link leaves the
+     bus. -->
 <node>
   <interface name="io.github.sailfish_telepathy.SignalRegister">
     <!-- phone: E.164 number. -->
     <method name="Start">
+      <arg type="s" name="phone" direction="in"/>
+    </method>
+    <!-- Links this device to Signal on another phone that uses the number:
+         state "qr" shows the code for that phone to scan (Settings > Linked
+         devices), then "done". The number's store is written only if the
+         scanning phone has the same number. phone: E.164 number. -->
+    <method name="Link">
       <arg type="s" name="phone" direction="in"/>
     </method>
     <!-- value: the captcha token in state "captcha", the SMS code in state
@@ -44,8 +53,10 @@
     <method name="RemovePin">
       <arg type="s" name="phone" direction="in"/>
     </method>
-    <!-- state: connecting | captcha | code | pin | done | failed.
+    <!-- state: connecting | captcha | code | pin | qr | done | failed.
          "pin": the number has registration lock; Submit its PIN.
+         "qr": detail is the QR code to show, as rows of 1 (dark) and
+         0 (light) separated by newlines, without the quiet zone.
          detail: a user-readable message for "failed", for "pin" after a
          wrong or unsent PIN, and for "done" when registration lock did not
          come back on; otherwise empty. -->
