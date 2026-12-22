@@ -1,7 +1,7 @@
 Name:       sailfish-account-signal
 Summary:    Signal account for Sailfish OS Settings and Messages
 Version:    0.1.0
-Release:    22
+Release:    25
 License:    GPL-2.0-or-later
 BuildArch:  noarch
 # For running the QML tests
@@ -21,8 +21,8 @@ Requires(postun): /usr/libexec/manage-groups
 
 %description
 Adds Signal to Settings > Accounts. Registering there makes this device the
-primary Signal device and Signal chats appear in the Messages app through
-Telepathy.
+primary Signal device, or linking there makes it a linked device of Signal on
+another phone, and Signal chats appear in the Messages app through Telepathy.
 
 Restart the device after installing: apps get access to the account through
 the account-signal group, which running processes do not pick up.
@@ -63,6 +63,7 @@ fi
 %{_datadir}/accounts/ui/SignalGroups.qml
 %{_datadir}/accounts/ui/SignalDevices.js
 %{_datadir}/accounts/ui/SignalDevices.qml
+%{_datadir}/accounts/ui/SignalLinkCodePage.qml
 %{_datadir}/accounts/ui/SignalLinkDevicePage.qml
 %{_datadir}/accounts/ui/SignalPin.js
 %{_datadir}/accounts/ui/GalleryMedia.js

@@ -4,13 +4,17 @@ import Sailfish.Accounts 1.0
 import com.jolla.settings.accounts 1.0
 import "SignalRegistration.js" as Registration
 
-// Registers this device for Signal first, then creates the account, so a
-// failed registration leaves nothing behind.
+// Registers this device for Signal, or links it to Signal on another phone,
+// first, then creates the account, so a failed attempt leaves nothing behind.
 AccountCreationAgent {
     id: root
 
     property bool _configured
     property string _phone
+    // The QR code page is on top of the progress page.
+    property bool _codeShown
+    // The account is ready, but the page stack was animating.
+    property bool _finishPending
     property var _pendingPage: null
     property string _progress
     property string _error
@@ -18,6 +22,22 @@ AccountCreationAgent {
     function _fail(message) {
         _error = message.length > 0 ? message : qsTr("Registration failed")
         root.accountCreationError(_error)
+    }
+
+    // The progress page under the QR code page shows how the link ended.
+    function _showOutcome() {
+        if (!_codeShown)
+            return
+        _codeShown = false
+        pageStack.pop()
+    }
+
+    // The page stack ignores moves while animating, and the account can be
+    // ready while a page is still opening or closing.
+    function _finish() {
+        _finishPending = pageStack.busy
+        if (!_finishPending)
+            goToEndDestination()
     }
 
     // The page stack ignores pushes while animating, and the next step often
@@ -44,14 +64,26 @@ AccountCreationAgent {
             root._phone = Registration.parsePhone(phoneField.text)
             root._progress = qsTr("Connecting to Signal")
             root._error = ""
-            register.start(root._phone)
+            if (useBox.currentIndex === 1)
+                register.link(root._phone)
+            else
+                register.start(root._phone)
         }
 
         Column {
             width: parent.width
 
             DialogHeader {
-                acceptText: qsTr("Register")
+                acceptText: useBox.currentIndex === 1 ? qsTr("Link") : qsTr("Register")
+            }
+
+            ComboBox {
+                id: useBox
+                label: qsTr("Use Signal")
+                menu: ContextMenu {
+                    MenuItem { text: qsTr("only on this phone") }
+                    MenuItem { text: qsTr("linked to my other phone") }
+                }
             }
 
             Label {
@@ -59,9 +91,14 @@ AccountCreationAgent {
                 width: parent.width - 2 * x
                 wrapMode: Text.Wrap
                 color: Theme.highlightColor
-                text: qsTr("Signal will send a registration code by SMS. This device becomes your "
-                           + "Signal phone: Signal stops working on any other phone using this number, "
-                           + "and its message history is not moved here.")
+                text: useBox.currentIndex === 1
+                      ? qsTr("Signal stays on your other phone, and this device is linked to it, like "
+                             + "Signal Desktop. You scan a code with that phone; its message history "
+                             + "is not moved here.")
+                      : qsTr("Signal will send a registration code by SMS. This device becomes your "
+                             + "Signal phone: Signal stops working on any other phone using this number, "
+                             + "and its message history is not moved here. To keep Signal on that "
+                             + "phone, link to it instead.")
             }
 
             TextField {
@@ -84,6 +121,19 @@ AccountCreationAgent {
             progress: root._progress
             error: root._error
             onCancelRequested: register.cancel()
+        }
+    }
+
+    Component {
+        id: linkCodeComponent
+
+        SignalLinkCodePage {
+            code: register.detail
+            onCancelRequested: {
+                root._codeShown = false
+                if (register.registrationState === "qr")
+                    register.cancel()
+            }
         }
     }
 
@@ -136,10 +186,15 @@ AccountCreationAgent {
                 root._push(codeComponent)
             } else if (registrationState === "pin") {
                 root._push(unlockComponent)
+            } else if (registrationState === "qr") {
+                root._codeShown = true
+                root._push(linkCodeComponent)
             } else if (registrationState === "done") {
+                root._showOutcome()
                 root._progress = qsTr("Creating account")
                 root.accountManager.createAccount(root.accountProvider.name)
             } else if (registrationState === "failed") {
+                root._showOutcome()
                 root._fail(detail)
             }
         }
@@ -148,7 +203,11 @@ AccountCreationAgent {
 
     Connections {
         target: pageStack
-        onBusyChanged: root._pushPending()
+        onBusyChanged: {
+            root._pushPending()
+            if (root._finishPending)
+                root._finish()
+        }
     }
 
     Connections {
@@ -174,7 +233,7 @@ AccountCreationAgent {
                 sync()
             } else if (status === Account.Synced && root._configured) {
                 root.accountCreated(identifier)
-                root.goToEndDestination()
+                root._finish()
             } else if (status === Account.Error) {
                 root._fail(errorMessage)
             }

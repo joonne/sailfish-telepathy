@@ -25,3 +25,19 @@ function captchaFromErrorPage(documentUri) {
         return null
     }
 }
+
+// Reads signal-register's QR code: rows of 1 (dark) and 0 (light), one per
+// line. Returns { size, dark: rows of booleans }, or null if it is not a
+// square of them.
+function qrModules(text) {
+    var rows = text.split("\n")
+    var size = rows.length
+    if (text.length === 0 || !rows.every(function (row) { return /^[01]+$/.test(row) && row.length === size }))
+        return null
+    return {
+        size: size,
+        dark: rows.map(function (row) {
+            return row.split("").map(function (module) { return module === "1" })
+        })
+    }
+}

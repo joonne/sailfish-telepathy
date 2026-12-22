@@ -58,4 +58,22 @@ TestCase {
     function test_captchaFromErrorPage_ignores_other_pages(data) {
         compare(Registration.captchaFromErrorPage(data.uri), null)
     }
+
+    function test_qrModules_reads_rows_of_dark_and_light() {
+        compare(Registration.qrModules("110\n011\n101"),
+                { size: 3, dark: [[true, true, false], [false, true, true], [true, false, true]] })
+    }
+
+    function test_qrModules_refuses_what_is_no_square_code_data() {
+        return [
+            { tag: "empty", text: "" },
+            { tag: "not square", text: "110\n011" },
+            { tag: "ragged", text: "110\n01\n101" },
+            { tag: "other characters", text: "1x0\n011\n101" }
+        ]
+    }
+
+    function test_qrModules_refuses_what_is_no_square_code(data) {
+        compare(Registration.qrModules(data.text), null)
+    }
 }
