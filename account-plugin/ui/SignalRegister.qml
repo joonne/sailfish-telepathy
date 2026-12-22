@@ -25,6 +25,11 @@ DBusInterface {
         typedCall("HasPin", [{ "type": "s", "value": phone }],
                   function (set) { answer(set) }, function () {})
     }
+    // Answers with answer(linked): whether the account is a linked device.
+    function isLinked(phone, answer) {
+        typedCall("IsLinked", [{ "type": "s", "value": phone }],
+                  function (linked) { answer(linked) }, function () {})
+    }
     function removePin(phone, done, failed) {
         typedCall("RemovePin", [{ "type": "s", "value": phone }],
                   function () { done() }, function (error, message) { failed(message) })

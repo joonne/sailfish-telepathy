@@ -46,6 +46,14 @@
       <arg type="s" name="phone" direction="in"/>
       <arg type="b" name="set" direction="out"/>
     </method>
+    <!-- Whether the number's account here is linked to Signal on another
+         phone (so has no PIN or linked devices of its own), rather than
+         registered here: false for a number with no account here.
+         phone: E.164 number. -->
+    <method name="IsLinked">
+      <arg type="s" name="phone" direction="in"/>
+      <arg type="b" name="linked" direction="out"/>
+    </method>
     <!-- Turns the number's registration lock off, then deletes the backup
          of its account key under the PIN. Fails with a user-readable
          message; after one saying the backup was kept, the lock is off and

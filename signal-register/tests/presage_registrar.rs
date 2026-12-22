@@ -198,3 +198,24 @@ async fn linking_a_number_with_a_store_here_is_refused_before_asking_signal() {
     );
     assert!(!root.path().join(".linking").exists());
 }
+
+// Presage keeps no device id for a registered primary; Signal gives a
+// linked device its own, never the primary's 1.
+#[test]
+fn only_a_device_id_other_than_the_primarys_is_linked() {
+    use signal_register::presage_registrar::is_linked_device;
+
+    assert!(!is_linked_device(None));
+    assert!(!is_linked_device(Some(1)));
+    assert!(is_linked_device(Some(2)));
+}
+
+#[tokio::test]
+async fn a_number_without_a_store_is_not_linked() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    assert!(!registrar.is_linked("+447700900123".into()).await);
+    assert!(!root.path().join("+447700900123").exists());
+}

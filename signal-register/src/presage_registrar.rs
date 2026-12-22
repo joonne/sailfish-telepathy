@@ -65,6 +65,10 @@ enum Request {
         phone: String,
         reply: oneshot::Sender<bool>,
     },
+    IsLinked {
+        phone: String,
+        reply: oneshot::Sender<bool>,
+    },
     RemovePin {
         phone: String,
         reply: oneshot::Sender<Result<(), RemovalFailure>>,
@@ -168,6 +172,11 @@ impl Registrar for PresageRegistrar {
             .await
     }
 
+    async fn is_linked(&self, phone: String) -> bool {
+        self.ask(|reply| Request::IsLinked { phone, reply }, false)
+            .await
+    }
+
     async fn remove_pin(&self, phone: String) -> Result<(), RemovalFailure> {
         self.ask(
             |reply| Request::RemovePin { phone, reply },
@@ -252,6 +261,9 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
             }
             Request::HasPin { phone, reply } => {
                 let _ = reply.send(has_pin(&root, &phone).await);
+            }
+            Request::IsLinked { phone, reply } => {
+                let _ = reply.send(is_linked(&root, &phone).await);
             }
             // Runs to the end, as setting does.
             Request::RemovePin { phone, reply } => {
@@ -360,6 +372,26 @@ async fn has_pin(root: &Path, phone: &str) -> bool {
         Ok(store) => store.registration_lock().await.unwrap_or(false),
         Err(()) => false,
     }
+}
+
+/// Whether a registration's device id is a linked device's: Presage keeps
+/// none for a primary it registered, and Signal numbers the primary 1.
+pub fn is_linked_device(device_id: Option<u32>) -> bool {
+    device_id.is_some_and(|id| id != 1)
+}
+
+/// Whether the number's store here is a linked device's.
+async fn is_linked(root: &Path, phone: &str) -> bool {
+    if !has_store(root, phone) {
+        return false;
+    }
+    let Ok(store) = open_store(root, phone).await else {
+        return false;
+    };
+    matches!(
+        store.load_registration_data().await,
+        Ok(Some(data)) if is_linked_device(data.device_id)
+    )
 }
 
 /// Backs the registered number's account key up under `pin`, then turns

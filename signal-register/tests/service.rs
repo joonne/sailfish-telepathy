@@ -14,6 +14,10 @@ const PATH: &str = "/io/github/sailfish_telepathy/SignalRegister";
 struct WantsCaptcha;
 
 impl Registrar for WantsCaptcha {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -107,6 +111,10 @@ async fn submit_before_start_is_refused() {
 struct Silent;
 
 impl Registrar for Silent {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         std::future::pending().await
     }
@@ -176,6 +184,10 @@ struct Scripted {
 }
 
 impl Registrar for Scripted {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -342,6 +354,10 @@ struct Forgetful {
 }
 
 impl Registrar for Forgetful {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -415,6 +431,10 @@ struct ForgetsWhenTold {
 }
 
 impl Registrar for ForgetsWhenTold {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -489,6 +509,10 @@ impl Pins {
 }
 
 impl Registrar for Pins {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -620,6 +644,10 @@ async fn setting_a_pin_keeps_the_service_running_until_done() {
 struct KnowsPins(&'static str);
 
 impl Registrar for KnowsPins {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -681,6 +709,10 @@ struct Locked {
 }
 
 impl Registrar for Locked {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -813,6 +845,10 @@ impl Removes {
 }
 
 impl Registrar for Removes {
+    async fn is_linked(&self, _phone: String) -> bool {
+        unreachable!("no linked account asked about in this test")
+    }
+
     async fn link(&self, _phone: String) -> Event {
         unreachable!("no linking in this test")
     }
@@ -922,6 +958,10 @@ struct Links {
 }
 
 impl Registrar for Links {
+    async fn is_linked(&self, phone: String) -> bool {
+        phone == "+447700900123"
+    }
+
     async fn link(&self, phone: String) -> Event {
         self.linked.lock().unwrap().push(phone);
         Event::LinkReady("111\n101\n111".into())
@@ -1017,4 +1057,25 @@ async fn caller_leaving_the_bus_cancels_the_linking() {
         next_state(&mut states).await,
         ("failed".into(), "Registration cancelled".into())
     );
+}
+
+#[tokio::test]
+async fn is_linked_answers_whether_the_numbers_account_is_a_linked_device() {
+    let bus = TestBus::start();
+    let _service = service::serve(bus.connect().await, Links::default())
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+
+    let linked: bool = proxy
+        .call("IsLinked", &("+447700900123",))
+        .await
+        .expect("answer");
+    let other: bool = proxy
+        .call("IsLinked", &("+358401234567",))
+        .await
+        .expect("answer");
+
+    assert!(linked);
+    assert!(!other);
 }

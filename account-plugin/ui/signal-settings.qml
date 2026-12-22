@@ -17,6 +17,9 @@ AccountSettingsAgent {
     property string pinDetail
     // A PIN set before, as signal-register knows.
     property bool hadPin
+    // This phone is linked to Signal on another phone, which keeps the PIN
+    // and the linked devices.
+    property bool linkedDevice
 
     function _setPin(pin) {
         pinState = "setting"
@@ -122,6 +125,8 @@ AccountSettingsAgent {
 
                 anchors.top: mediaColumn.bottom
                 width: parent.width
+                visible: !root.linkedDevice
+                height: visible ? implicitHeight : 0
 
                 SectionHeader { text: qsTr("PIN") }
 
@@ -256,6 +261,8 @@ AccountSettingsAgent {
                 property var linked: Devices.linked(devices.entries)
 
                 anchors.top: groupsColumn.bottom
+                visible: !root.linkedDevice
+                height: visible ? implicitHeight : 0
                 width: parent.width
 
                 SectionHeader { text: qsTr("Linked devices") }
@@ -357,6 +364,8 @@ AccountSettingsAgent {
                             root.accountProvider.serviceNames[0], Media.key))
                 register.hasPin(mainSettings.accountUserName,
                                 function (set) { root.hadPin = set })
+                register.isLinked(mainSettings.accountUserName,
+                                  function (linked) { root.linkedDevice = linked })
             } else if (status === Account.Synced || status === Account.Error) {
                 root.delayDeletion = false
             }

@@ -46,6 +46,9 @@ pub trait Registrar: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), PinFailure>> + Send;
     /// Whether a PIN set here keeps registration lock on for the number.
     fn has_pin(&self, phone: String) -> impl Future<Output = bool> + Send;
+    /// Whether the number's account here is linked to Signal on another
+    /// phone, rather than registered here.
+    fn is_linked(&self, phone: String) -> impl Future<Output = bool> + Send;
     /// Turns the number's registration lock off and deletes its PIN backup.
     fn remove_pin(&self, phone: String) -> impl Future<Output = Result<(), RemovalFailure>> + Send;
 }
@@ -57,6 +60,8 @@ type SettingPin = Pin<Box<dyn Future<Output = Result<(), PinFailure>> + Send>>;
 type PinSetter = Box<dyn Fn(String, SignalPin) -> SettingPin + Send + Sync>;
 type AskingPin = Pin<Box<dyn Future<Output = bool> + Send>>;
 type PinAsker = Box<dyn Fn(String) -> AskingPin + Send + Sync>;
+type AskingLinked = Pin<Box<dyn Future<Output = bool> + Send>>;
+type LinkedAsker = Box<dyn Fn(String) -> AskingLinked + Send + Sync>;
 type RemovingPin = Pin<Box<dyn Future<Output = Result<(), RemovalFailure>> + Send>>;
 type PinRemover = Box<dyn Fn(String) -> RemovingPin + Send + Sync>;
 
@@ -66,6 +71,7 @@ struct Shared {
     forget: Forgetter,
     set_pin: PinSetter,
     has_pin: PinAsker,
+    is_linked: LinkedAsker,
     remove_pin: PinRemover,
     connection: Connection,
     task: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -109,6 +115,13 @@ fn pin_asker<R: Registrar>(registrar: Arc<R>) -> PinAsker {
     Box::new(move |phone| {
         let registrar = registrar.clone();
         Box::pin(async move { registrar.has_pin(phone).await })
+    })
+}
+
+fn linked_asker<R: Registrar>(registrar: Arc<R>) -> LinkedAsker {
+    Box::new(move |phone| {
+        let registrar = registrar.clone();
+        Box::pin(async move { registrar.is_linked(phone).await })
     })
 }
 
@@ -285,6 +298,11 @@ impl Service {
         (self.shared.has_pin)(phone).await
     }
 
+    async fn is_linked(&self, phone: String) -> bool {
+        let _busy = Busy::start(&self.shared.busy);
+        (self.shared.is_linked)(phone).await
+    }
+
     async fn remove_pin(&self, phone: String) -> fdo::Result<()> {
         let _busy = Busy::start(&self.shared.busy);
         (self.shared.remove_pin)(phone)
@@ -345,6 +363,7 @@ pub async fn serve<R: Registrar>(connection: Connection, registrar: R) -> zbus::
         forget: forgetter(registrar.clone()),
         set_pin: pin_setter(registrar.clone()),
         has_pin: pin_asker(registrar.clone()),
+        is_linked: linked_asker(registrar.clone()),
         remove_pin: pin_remover(registrar),
         connection: connection.clone(),
         task: std::sync::Mutex::new(None),
