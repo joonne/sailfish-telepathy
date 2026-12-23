@@ -136,7 +136,7 @@ fn a_link_for_the_number_becomes_its_store() {
     let root = tempfile::tempdir().expect("temp dir");
     std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
 
-    let finished = finish_link(root.path(), "+447700900123", "+447700900123");
+    let finished = finish_link(root.path(), "+447700900123", "+447700900123", false);
 
     assert_eq!(finished, Ok(()));
     assert_eq!(
@@ -152,7 +152,7 @@ fn a_link_for_another_number_is_dropped() {
     let root = tempfile::tempdir().expect("temp dir");
     std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
 
-    let finished = finish_link(root.path(), "+447700900123", "+447700900999");
+    let finished = finish_link(root.path(), "+447700900123", "+447700900999", false);
 
     assert_eq!(finished, Err(Failure::OtherNumber));
     assert!(!root.path().join("+447700900123").exists());
@@ -171,7 +171,7 @@ fn a_link_never_replaces_a_numbers_store() {
     .unwrap();
     std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
 
-    let finished = finish_link(root.path(), "+447700900123", "+447700900123");
+    let finished = finish_link(root.path(), "+447700900123", "+447700900123", false);
 
     assert_eq!(finished, Err(Failure::AlreadyOnThisPhone));
     assert_eq!(
@@ -193,7 +193,7 @@ async fn linking_a_number_with_a_store_here_is_refused_before_asking_signal() {
         PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
 
     assert_eq!(
-        registrar.link("+447700900123".into()).await,
+        registrar.link("+447700900123".into(), false).await,
         Event::Failed(Failure::AlreadyOnThisPhone)
     );
     assert!(!root.path().join(".linking").exists());
@@ -218,4 +218,47 @@ async fn a_number_without_a_store_is_not_linked() {
 
     assert!(!registrar.is_linked("+447700900123".into()).await);
     assert!(!root.path().join("+447700900123").exists());
+}
+
+// The account stays: its folder keeps what else the connection manager
+// keeps there, only the store is the new link's.
+#[test]
+fn a_link_again_replaces_only_the_numbers_store() {
+    use signal_register::presage_registrar::{finish_link, prepare_linking, prepare_store};
+    let root = tempfile::tempdir().expect("temp dir");
+    let old = prepare_store(root.path(), "+447700900123").unwrap();
+    std::fs::write(&old, b"unlinked").unwrap();
+    std::fs::write(old.with_extension("db3-wal"), b"old journal").unwrap();
+    std::fs::write(root.path().join("+447700900123/links"), b"kept").unwrap();
+    std::fs::write(prepare_linking(root.path()).unwrap(), b"linked").unwrap();
+
+    let finished = finish_link(root.path(), "+447700900123", "+447700900123", true);
+
+    assert_eq!(finished, Ok(()));
+    let folder = root.path().join("+447700900123");
+    assert_eq!(std::fs::read(folder.join("store.db3")).unwrap(), b"linked");
+    assert!(!folder.join("store.db3-wal").exists());
+    assert_eq!(std::fs::read(folder.join("links")).unwrap(), b"kept");
+    assert!(!root.path().join(".linking").exists());
+}
+
+#[tokio::test]
+async fn linking_again_a_number_whose_store_is_not_linked_is_refused() {
+    let root = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        signal_register::presage_registrar::prepare_store(root.path(), "+447700900123").unwrap(),
+        b"primary",
+    )
+    .unwrap();
+    let registrar =
+        PresageRegistrar::spawn(root.path().into(), common::TestBus::start().connect().await);
+
+    assert_eq!(
+        registrar.link("+447700900123".into(), true).await,
+        Event::Failed(Failure::NotLinked)
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("+447700900123/store.db3")).unwrap(),
+        b"primary"
+    );
 }

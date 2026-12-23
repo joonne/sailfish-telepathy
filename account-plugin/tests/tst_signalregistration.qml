@@ -76,4 +76,8 @@ TestCase {
     function test_qrModules_refuses_what_is_no_square_code(data) {
         compare(Registration.qrModules(data.text), null)
     }
+
+    function test_accountPath_is_mission_controls_signal_account() {
+        compare(Registration.accountPath(7), "/org/freedesktop/Telepathy/Account/signal/signal/signal_7")
+    }
 }

@@ -51,6 +51,8 @@ pub enum Event {
     Start(String),
     /// Link this phone to the number's Signal on another phone.
     Link(String),
+    /// Link again a number whose linked device was unlinked.
+    Relink(String),
     /// Signal's link, as QR code rows of 1 (dark) and 0 (light).
     LinkReady(String),
     CaptchaRequired,
@@ -91,6 +93,8 @@ pub enum Failure {
     AlreadyOnThisPhone,
     /// The phone that scanned the link uses Signal with another number.
     OtherNumber,
+    /// Linking again needs the number's account here to be a linked device.
+    NotLinked,
     /// An error no other failure stands for, named by its cause.
     Unexpected(Cause),
     Other,
@@ -139,6 +143,9 @@ impl Failure {
             Failure::OtherNumber => {
                 "The phone that scanned the code uses Signal with another number. In Signal on that phone, remove this phone from Linked devices, then try again with its number."
             }
+            Failure::NotLinked => {
+                "This Signal account is not linked to another phone. Remove it in Settings > Accounts, then add it again."
+            }
             Failure::Unexpected(_) | Failure::Other => "Registration failed",
         }
     }
@@ -168,9 +175,11 @@ pub enum Backend {
     Unlock {
         pin: Pin,
     },
-    /// Ask Signal for a link that makes this phone a secondary device.
+    /// Ask Signal for a link that makes this phone a secondary device;
+    /// `again` in place of the number's linked device store.
     Link {
         phone: String,
+        again: bool,
     },
     /// Wait for the other phone to scan the link.
     AwaitLink,
@@ -200,8 +209,12 @@ pub fn step(state: State, event: Event) -> Result<(State, Vec<Effect>), Rejected
 
 fn accept(state: &State, event: &Event) -> Result<(), Rejected> {
     match (state, event) {
-        (State::Done, Event::Start(_) | Event::Link(_)) => Err(Rejected::AlreadyRegistered),
-        (state, Event::Start(_) | Event::Link(_)) if state.is_waiting() => Err(Rejected::Busy),
+        (State::Done, Event::Start(_) | Event::Link(_) | Event::Relink(_)) => {
+            Err(Rejected::AlreadyRegistered)
+        }
+        (state, Event::Start(_) | Event::Link(_) | Event::Relink(_)) if state.is_waiting() => {
+            Err(Rejected::Busy)
+        }
         (State::Captcha { .. } | State::Code, Event::Submit(_)) => Ok(()),
         (State::Pin { .. }, Event::Submit(pin)) if Pin::parse(pin).is_some() => Ok(()),
         (State::Pin { .. }, Event::Submit(_)) => Err(Rejected::NotAPin),
@@ -218,13 +231,8 @@ fn transition(state: State, event: Event) -> (State, Vec<Effect>) {
             State::Captcha { phone },
             vec![Effect::StateChanged("captcha", String::new())],
         ),
-        (_, Event::Link(phone)) => (
-            State::Linking,
-            vec![
-                Effect::StateChanged("connecting", String::new()),
-                Effect::Backend(Backend::Link { phone }),
-            ],
-        ),
+        (_, Event::Link(phone)) => link(phone, false),
+        (_, Event::Relink(phone)) => link(phone, true),
         (State::Linking, Event::LinkReady(qr)) => (
             State::Scanning,
             vec![
@@ -319,6 +327,16 @@ fn wait_for_the_lock(runs_out_in: Option<u64>) -> String {
         ),
         None => "Wait for the registration lock to run out, up to a week, then try again.".into(),
     }
+}
+
+fn link(phone: String, again: bool) -> (State, Vec<Effect>) {
+    (
+        State::Linking,
+        vec![
+            Effect::StateChanged("connecting", String::new()),
+            Effect::Backend(Backend::Link { phone, again }),
+        ],
+    )
 }
 
 fn register(phone: String, captcha: String) -> (State, Vec<Effect>) {

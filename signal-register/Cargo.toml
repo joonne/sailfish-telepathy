@@ -43,3 +43,8 @@ boring-sys = { git = "https://github.com/joonne/boring", rev = "2d48f311befd302b
 # Unoptimized ML-KEM can overflow the stack (as in Presage's workspace).
 [profile.dev.package.libcrux-ml-kem]
 opt-level = 3
+
+# joonne fork: whisperfish rev bd40cb4 (the one Presage pins) + a websocket
+# refused with 401 or 403 is Unauthorized, the same as telepathy-signal.
+[patch."https://github.com/whisperfish/libsignal-service-rs"]
+libsignal-service = { git = "https://github.com/joonne/libsignal-service-rs", rev = "186cb27144460313da990573a8480d1510251a24" }

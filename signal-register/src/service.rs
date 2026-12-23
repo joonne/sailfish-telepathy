@@ -29,8 +29,9 @@ pub trait Registrar: Send + Sync + 'static {
     ) -> impl Future<Output = Event> + Send;
     fn confirm(&self, code: String) -> impl Future<Output = Event> + Send;
     /// Asks Signal for a link that makes this phone a secondary device of
-    /// the number's Signal on another phone.
-    fn link(&self, phone: String) -> impl Future<Output = Event> + Send;
+    /// the number's Signal on another phone; `again` in place of the
+    /// number's linked device store, which must be one.
+    fn link(&self, phone: String, again: bool) -> impl Future<Output = Event> + Send;
     /// Waits for the other phone to scan the link.
     fn await_link(&self) -> impl Future<Output = Event> + Send;
     /// Restores the locked number's key with `pin` and registers with it.
@@ -145,7 +146,9 @@ fn runner<R: Registrar>(registrar: Arc<R>) -> Box<dyn Fn(Backend) -> Option<Repl
                 Some(Box::pin(async move { registrar.confirm(code).await }))
             }
             Backend::Unlock { pin } => Some(Box::pin(async move { registrar.unlock(pin).await })),
-            Backend::Link { phone } => Some(Box::pin(async move { registrar.link(phone).await })),
+            Backend::Link { phone, again } => {
+                Some(Box::pin(async move { registrar.link(phone, again).await }))
+            }
             Backend::AwaitLink => Some(Box::pin(async move { registrar.await_link().await })),
             Backend::Abort => None,
         }
@@ -259,6 +262,16 @@ impl Service {
 
     async fn link(&self, #[zbus(header)] header: Header<'_>, phone: String) -> fdo::Result<()> {
         handle(self.shared.clone(), Event::Link(phone))
+            .await
+            .map_err(rejected)?;
+        if let Some(caller) = header.sender() {
+            watch_caller(self.shared.clone(), caller.to_owned()).await;
+        }
+        Ok(())
+    }
+
+    async fn relink(&self, #[zbus(header)] header: Header<'_>, phone: String) -> fdo::Result<()> {
+        handle(self.shared.clone(), Event::Relink(phone))
             .await
             .map_err(rejected)?;
         if let Some(caller) = header.sender() {

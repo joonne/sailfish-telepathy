@@ -41,3 +41,9 @@ function qrModules(text) {
         })
     }
 }
+
+// Mission Control's object path for a Signal account, named after the
+// Sailfish account id.
+function accountPath(accountId) {
+    return "/org/freedesktop/Telepathy/Account/signal/signal/signal_" + accountId
+}

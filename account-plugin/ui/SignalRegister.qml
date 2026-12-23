@@ -13,6 +13,7 @@ DBusInterface {
 
     function start(phone) { typedCall("Start", [{ "type": "s", "value": phone }], _sent, _failed) }
     function link(phone) { typedCall("Link", [{ "type": "s", "value": phone }], _sent, _failed) }
+    function relink(phone) { typedCall("Relink", [{ "type": "s", "value": phone }], _sent, _failed) }
     function submit(value) { typedCall("Submit", [{ "type": "s", "value": value }], _sent, _failed) }
     function cancel() { typedCall("Cancel", [], _sent, _failed) }
     // Answers with done() once set, or failed(message) with why not.

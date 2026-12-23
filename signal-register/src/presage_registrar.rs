@@ -51,6 +51,7 @@ enum Request {
     },
     Link {
         phone: String,
+        again: bool,
         reply: oneshot::Sender<Event>,
     },
     AwaitLink {
@@ -131,13 +132,22 @@ impl Registrar for PresageRegistrar {
         .await
     }
 
-    async fn link(&self, phone: String) -> Event {
+    async fn link(&self, phone: String, again: bool) -> Event {
         sweep(&self.connection, &self.root).await;
-        if self.root.join(&phone).exists() {
+        if again {
+            // Linking clears no store, but a primary's must never be replaced.
+            if !self.is_linked(phone.clone()).await {
+                return Event::Failed(Failure::NotLinked);
+            }
+        } else if self.root.join(&phone).exists() {
             return Event::Failed(Failure::AlreadyOnThisPhone);
         }
         self.ask(
-            |reply| Request::Link { phone, reply },
+            |reply| Request::Link {
+                phone,
+                again,
+                reply,
+            },
             Event::Failed(Failure::Other),
         )
         .await
@@ -196,10 +206,14 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
     let mut linking: Option<Linking> = None;
     while let Some(request) = requests.recv().await {
         match request {
-            Request::Link { phone, mut reply } => {
+            Request::Link {
+                phone,
+                again,
+                mut reply,
+            } => {
                 // An earlier link stops before the next one clears its store.
                 linking = None;
-                let started = start_link(&root, phone);
+                let started = start_link(&root, phone, again);
                 tokio::select! {
                     shown = started => match shown {
                         Ok((event, started)) => {
@@ -295,7 +309,11 @@ impl Drop for Aborted {
 /// Asks Signal for a link in a fresh store, and keeps the link waiting
 /// for the scan on this thread. Answers with the QR code to show, or the
 /// event the attempt failed with.
-async fn start_link(root: &Path, phone: String) -> Result<(Event, Option<Linking>), Event> {
+async fn start_link(
+    root: &Path,
+    phone: String,
+    again: bool,
+) -> Result<(Event, Option<Linking>), Event> {
     let failed = Event::Failed(Failure::Other);
     let path = prepare_linking(root).map_err(|_| failed.clone())?;
     let store = SqliteStore::open_with_passphrase(
@@ -325,7 +343,7 @@ async fn start_link(root: &Path, phone: String) -> Result<(Event, Option<Linking
                     .mode(phonenumber::Mode::E164)
                     .to_string();
                 drop(manager);
-                match finish_link(&root, &phone, &number) {
+                match finish_link(&root, &phone, &number, again) {
                     Ok(()) => Event::Registered,
                     Err(failure) => Event::Failed(failure),
                 }
@@ -591,22 +609,45 @@ pub fn prepare_linking(root: &Path) -> std::io::Result<PathBuf> {
     Ok(directory.join("store.db3"))
 }
 
+/// The files of a store: the database and SQLite's journals.
+const STORE_FILES: [&str; 3] = ["store.db3", "store.db3-wal", "store.db3-shm"];
+
 /// Makes the finished link `phone`'s store, if the phone that scanned it
-/// uses Signal with `linked` = `phone` and `phone` has no store here yet.
-/// Otherwise the link is deleted.
-pub fn finish_link(root: &Path, phone: &str, linked: &str) -> Result<(), Failure> {
+/// uses Signal with `linked` = `phone`: a new folder if `phone` has none
+/// here yet, or, linking `again`, in place of the store in its folder,
+/// keeping the rest. Otherwise the link is deleted.
+pub fn finish_link(root: &Path, phone: &str, linked: &str, again: bool) -> Result<(), Failure> {
     let staging = root.join(LINKING);
+    let folder = root.join(phone);
     let finished = if linked != phone {
         Err(Failure::OtherNumber)
-    } else if root.join(phone).exists() {
+    } else if again {
+        replace_store(&staging, &folder).map_err(|_| Failure::Other)
+    } else if folder.exists() {
         Err(Failure::AlreadyOnThisPhone)
     } else {
-        std::fs::rename(&staging, root.join(phone)).map_err(|_| Failure::Other)
+        std::fs::rename(&staging, &folder).map_err(|_| Failure::Other)
     };
     if finished.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
     finished
+}
+
+/// Moves the store in `staging` into `folder` in place of the one there.
+fn replace_store(staging: &Path, folder: &Path) -> std::io::Result<()> {
+    for file in STORE_FILES {
+        match std::fs::remove_file(folder.join(file)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    for file in STORE_FILES {
+        if staging.join(file).exists() {
+            std::fs::rename(staging.join(file), folder.join(file))?;
+        }
+    }
+    std::fs::remove_dir_all(staging)
 }
 
 /// A wait Signal gave, in whole seconds; a negative one is no wait to report.

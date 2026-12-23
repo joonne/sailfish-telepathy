@@ -18,7 +18,7 @@ impl Registrar for WantsCaptcha {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -115,7 +115,7 @@ impl Registrar for Silent {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         std::future::pending().await
     }
 
@@ -188,7 +188,7 @@ impl Registrar for Scripted {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -358,7 +358,7 @@ impl Registrar for Forgetful {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -435,7 +435,7 @@ impl Registrar for ForgetsWhenTold {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -513,7 +513,7 @@ impl Registrar for Pins {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -648,7 +648,7 @@ impl Registrar for KnowsPins {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -713,7 +713,7 @@ impl Registrar for Locked {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -849,7 +849,7 @@ impl Registrar for Removes {
         unreachable!("no linked account asked about in this test")
     }
 
-    async fn link(&self, _phone: String) -> Event {
+    async fn link(&self, _phone: String, _again: bool) -> Event {
         unreachable!("no linking in this test")
     }
 
@@ -962,8 +962,11 @@ impl Registrar for Links {
         phone == "+447700900123"
     }
 
-    async fn link(&self, phone: String) -> Event {
-        self.linked.lock().unwrap().push(phone);
+    async fn link(&self, phone: String, again: bool) -> Event {
+        self.linked
+            .lock()
+            .unwrap()
+            .push(format!("{phone}{}", if again { " again" } else { "" }));
         Event::LinkReady("111\n101\n111".into())
     }
 
@@ -1078,4 +1081,37 @@ async fn is_linked_answers_whether_the_numbers_account_is_a_linked_device() {
 
     assert!(linked);
     assert!(!other);
+}
+
+#[tokio::test]
+async fn relink_links_the_number_again() {
+    let bus = TestBus::start();
+    let registrar = Links::default();
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+    let proxy = client(&bus).await;
+    let mut states = proxy
+        .receive_signal("StateChanged")
+        .await
+        .expect("subscribe");
+
+    let () = proxy
+        .call("Relink", &("+358401234567",))
+        .await
+        .expect("Relink accepted");
+
+    assert_eq!(
+        next_state(&mut states).await,
+        ("connecting".into(), "".into())
+    );
+    assert_eq!(
+        next_state(&mut states).await,
+        ("qr".into(), "111\n101\n111".into())
+    );
+    assert_eq!(next_state(&mut states).await, ("done".into(), "".into()));
+    assert_eq!(
+        *registrar.linked.lock().unwrap(),
+        vec!["+358401234567 again"]
+    );
 }

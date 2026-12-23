@@ -18,6 +18,13 @@
     <method name="Link">
       <arg type="s" name="phone" direction="in"/>
     </method>
+    <!-- Links again a number whose account here is a linked device that
+         Signal on the other phone unlinked: as Link, but the new link
+         replaces the number's store, keeping the account. Fails if the
+         number's store is not a linked device's. phone: E.164 number. -->
+    <method name="Relink">
+      <arg type="s" name="phone" direction="in"/>
+    </method>
     <!-- value: the captcha token in state "captcha", the SMS code in state
          "code", the PIN (at least four digits) in state "pin". -->
     <method name="Submit">

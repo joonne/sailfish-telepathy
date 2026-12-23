@@ -468,7 +468,10 @@ fn link_asks_signal_for_a_link_to_show_as_a_qr_code() {
         effects,
         vec![
             Effect::StateChanged("connecting", String::new()),
-            Effect::Backend(Backend::Link { phone: phone() }),
+            Effect::Backend(Backend::Link {
+                phone: phone(),
+                again: false
+            }),
         ]
     );
 }
@@ -557,5 +560,32 @@ fn a_link_scanned_by_another_number_says_so() {
             "failed",
             "The phone that scanned the code uses Signal with another number. In Signal on that phone, remove this phone from Linked devices, then try again with its number.".into()
         )]
+    );
+}
+
+// Signal on the main phone unlinked this one: linking again replaces the
+// number's store, which only a linked device's may be.
+#[test]
+fn relink_links_again_in_place_of_the_numbers_store() {
+    let (state, effects) = step(State::Idle, Event::Relink(phone())).unwrap();
+
+    assert_eq!(state, State::Linking);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StateChanged("connecting", String::new()),
+            Effect::Backend(Backend::Link {
+                phone: phone(),
+                again: true
+            }),
+        ]
+    );
+}
+
+#[test]
+fn relinking_while_registering_is_refused() {
+    assert_eq!(
+        step(State::Code, Event::Relink(phone())),
+        Err(Rejected::Busy)
     );
 }
