@@ -1,0 +1,378 @@
+From 25e4ffcb64a85d409f496b83a1ecb79962344f08 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 10:04:41 +0200
+Subject: [PATCH] Tell a service when one of its accounts is deleted
+
+A service can name a D-Bus method in its cleanup/ settings (service,
+path, interface): deleting one of its accounts then calls
+AccountDeleted(a{ss}) with the account's Telepathy parameters, however
+the account was deleted, so the service can clean up what it keeps for
+the account elsewhere.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ mcp-account-manager-uoa/account-cleanup.c     | 54 ++++++++++++++
+ mcp-account-manager-uoa/account-cleanup.h     | 37 ++++++++++
+ .../mcp-account-manager-uoa.c                 | 67 ++++++++++++++++++
+ .../mcp-account-manager-uoa.pro               |  6 +-
+ tests/tests.pro                               | 14 +---
+ tests/tst_account_cleanup.c                   | 70 +++++++++++++++++++
+ tests/tst_account_cleanup.pro                 | 12 ++++
+ tests/tst_sign_in_failure.pro                 | 12 ++++
+ 8 files changed, 259 insertions(+), 13 deletions(-)
+ create mode 100644 mcp-account-manager-uoa/account-cleanup.c
+ create mode 100644 mcp-account-manager-uoa/account-cleanup.h
+ create mode 100644 tests/tst_account_cleanup.c
+ create mode 100644 tests/tst_account_cleanup.pro
+ create mode 100644 tests/tst_sign_in_failure.pro
+
+diff --git a/mcp-account-manager-uoa/account-cleanup.c b/mcp-account-manager-uoa/account-cleanup.c
+new file mode 100644
+index 0000000..9f8cdf3
+--- /dev/null
++++ b/mcp-account-manager-uoa/account-cleanup.c
+@@ -0,0 +1,54 @@
++#include "account-cleanup.h"
++
++#include <gio/gio.h>
++#include <string.h>
++
++#define PARAMETER_PREFIX "param-"
++
++AccountCleanup *
++account_cleanup_new (const gchar *service,
++    const gchar *path,
++    const gchar *interface)
++{
++  AccountCleanup *cleanup;
++
++  if (service == NULL || !g_dbus_is_name (service)
++      || path == NULL || !g_variant_is_object_path (path)
++      || interface == NULL || !g_dbus_is_interface_name (interface))
++    return NULL;
++
++  cleanup = g_new0 (AccountCleanup, 1);
++  cleanup->service = g_strdup (service);
++  cleanup->path = g_strdup (path);
++  cleanup->interface = g_strdup (interface);
++  return cleanup;
++}
++
++void
++account_cleanup_free (AccountCleanup *cleanup)
++{
++  if (cleanup == NULL)
++    return;
++  g_free (cleanup->service);
++  g_free (cleanup->path);
++  g_free (cleanup->interface);
++  g_free (cleanup);
++}
++
++GVariant *
++account_cleanup_parameters (GVariant *settings)
++{
++  GVariantBuilder parameters;
++  GVariantIter iter;
++  const gchar *key, *value;
++
++  g_variant_builder_init (&parameters, G_VARIANT_TYPE ("a{ss}"));
++  g_variant_iter_init (&iter, settings);
++  while (g_variant_iter_next (&iter, "{&s&s}", &key, &value))
++    {
++      if (g_str_has_prefix (key, PARAMETER_PREFIX))
++        g_variant_builder_add (&parameters, "{ss}",
++            key + strlen (PARAMETER_PREFIX), value);
++    }
++  return g_variant_builder_end (&parameters);
++}
+diff --git a/mcp-account-manager-uoa/account-cleanup.h b/mcp-account-manager-uoa/account-cleanup.h
+new file mode 100644
+index 0000000..591735f
+--- /dev/null
++++ b/mcp-account-manager-uoa/account-cleanup.h
+@@ -0,0 +1,37 @@
++#ifndef ACCOUNT_CLEANUP_H
++#define ACCOUNT_CLEANUP_H
++
++#include <glib.h>
++
++/* A service can ask to be told when one of its accounts is deleted, to
++ * clean up what it keeps for the account elsewhere, with these settings
++ * (in the service file's template, or the account's):
++ *
++ *   cleanup/service    a D-Bus name on the session bus, started if need be
++ *   cleanup/path       its object path
++ *   cleanup/interface  the interface of its AccountDeleted method
++ *
++ * Deleting the account then calls AccountDeleted(a{ss} parameters), with
++ * the account's Telepathy parameters ("account", not "param-account").
++ * The call goes however the account was deleted, after Settings' cancel
++ * window, and nothing waits for its answer. */
++typedef struct
++{
++  gchar *service;
++  gchar *path;
++  gchar *interface;
++} AccountCleanup;
++
++/* The call the settings ask for, or NULL if they name none or an invalid
++ * one. */
++AccountCleanup *account_cleanup_new (const gchar *service,
++    const gchar *path,
++    const gchar *interface);
++
++void account_cleanup_free (AccountCleanup *cleanup);
++
++/* The Telepathy parameters (a{ss}) among an account's Telepathy settings
++ * (a{ss}, keys without the "telepathy/" prefix). Floating. */
++GVariant *account_cleanup_parameters (GVariant *settings);
++
++#endif
+diff --git a/mcp-account-manager-uoa/mcp-account-manager-uoa.c b/mcp-account-manager-uoa/mcp-account-manager-uoa.c
+index 0ee555f..ace94df 100644
+--- a/mcp-account-manager-uoa/mcp-account-manager-uoa.c
++++ b/mcp-account-manager-uoa/mcp-account-manager-uoa.c
+@@ -32,6 +32,7 @@
+ 
+ #include "empathy-webcredentials-monitor.h"
+ #include "sign-in-failure.h"
++#include "account-cleanup.h"
+ 
+ #define EMPATHY_UOA_PROVIDER "im.telepathy.Account.Storage.UOA"
+ 
+@@ -473,6 +474,70 @@ create_account(AgAccountService *service,
+   g_free (account_name);
+ }
+ 
++/* A string setting of the account's, or NULL. */
++static gchar *
++_service_dup_string (AgAccountService *service,
++    const gchar *key)
++{
++  GVariant *value = ag_account_service_get_variant (service, key, NULL);
++
++  if (value == NULL || !g_variant_is_of_type (value, G_VARIANT_TYPE_STRING))
++    return NULL;
++  return g_variant_dup_string (value, NULL);
++}
++
++/* The account's Telepathy settings (a{ss}), as Mission Control gets them. */
++static GVariant *
++_service_telepathy_settings (AgAccountService *service)
++{
++  GVariantBuilder settings;
++  AgAccountSettingIter iter;
++  const gchar *k;
++  GVariant *v;
++
++  g_variant_builder_init (&settings, G_VARIANT_TYPE ("a{ss}"));
++  ag_account_service_settings_iter_init (service, &iter, KEY_PREFIX);
++  while (ag_account_settings_iter_get_next (&iter, &k, &v))
++    {
++      gchar *value = g_variant_is_of_type (v, G_VARIANT_TYPE_STRING)
++          ? g_variant_dup_string (v, NULL)
++          : g_variant_print (v, FALSE);
++
++      g_variant_builder_add (&settings, "{ss}", k, value);
++      g_free (value);
++    }
++  return g_variant_builder_end (&settings);
++}
++
++/* Tells the service that asked for it that its account was deleted
++ * (account-cleanup.h). Nothing waits for the answer. */
++static void
++_call_cleanup (McpAccountManagerUoa *self,
++    AgAccountService *service)
++{
++  gchar *name = _service_dup_string (service, "cleanup/service");
++  gchar *path = _service_dup_string (service, "cleanup/path");
++  gchar *interface = _service_dup_string (service, "cleanup/interface");
++  AccountCleanup *cleanup = account_cleanup_new (name, path, interface);
++
++  if (cleanup != NULL && self->priv->bus != NULL)
++    {
++      GVariant *settings = g_variant_ref_sink (_service_telepathy_settings (service));
++
++      DEBUG ("telling %s its account was deleted", cleanup->service);
++      g_dbus_connection_call (self->priv->bus, cleanup->service, cleanup->path,
++          cleanup->interface, "AccountDeleted",
++          g_variant_new ("(@a{ss})", account_cleanup_parameters (settings)),
++          NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
++      g_variant_unref (settings);
++    }
++
++  account_cleanup_free (cleanup);
++  g_free (name);
++  g_free (path);
++  g_free (interface);
++}
++
+ static void
+ _account_deleted_cb (AgManager *manager,
+     AgAccountId id,
+@@ -509,6 +574,8 @@ _account_deleted_cb (AgManager *manager,
+ 
+       DEBUG ("UOA account %s deleted", account_name);
+ 
++      /* While its settings are still at hand. */
++      _call_cleanup (self, service);
+       g_hash_table_iter_remove (&iter);
+       g_signal_emit_by_name (self, "deleted", account_name);
+ 
+diff --git a/mcp-account-manager-uoa/mcp-account-manager-uoa.pro b/mcp-account-manager-uoa/mcp-account-manager-uoa.pro
+index 4fbfdc8..8938fb1 100644
+--- a/mcp-account-manager-uoa/mcp-account-manager-uoa.pro
++++ b/mcp-account-manager-uoa/mcp-account-manager-uoa.pro
+@@ -8,11 +8,13 @@ PKGCONFIG += mission-control-plugins libaccounts-glib libsignon-glib
+ SOURCES = empathy-webcredentials-monitor.c \
+         mcp-account-manager-uoa.c \
+         mission-control-plugin.c \
+-        sign-in-failure.c
++        sign-in-failure.c \
++        account-cleanup.c
+ 
+ HEADERS = mcp-account-manager-uoa.h\
+         empathy-webcredentials-monitor.h \
+-        sign-in-failure.h
++        sign-in-failure.h \
++        account-cleanup.h
+ 
+ target.path = $$system(pkg-config --variable=plugindir mission-control-plugins)
+ INSTALLS += target
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 8f6fdcd..8217ffc 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,12 +1,4 @@
+-TEMPLATE = app
+-TARGET = tst_sign_in_failure
++TEMPLATE = subdirs
+ 
+-CONFIG += link_pkgconfig use_c_linker
+-CONFIG -= qt app_bundle
+-PKGCONFIG += glib-2.0 telepathy-glib
+-
+-INCLUDEPATH += ../mcp-account-manager-uoa
+-SOURCES = tst_sign_in_failure.c \
+-        ../mcp-account-manager-uoa/sign-in-failure.c
+-
+-# Run by the RPM build's %check; not installed.
++SUBDIRS = tst_sign_in_failure.pro \
++        tst_account_cleanup.pro
+diff --git a/tests/tst_account_cleanup.c b/tests/tst_account_cleanup.c
+new file mode 100644
+index 0000000..465ab1a
+--- /dev/null
++++ b/tests/tst_account_cleanup.c
+@@ -0,0 +1,70 @@
++#include <glib.h>
++
++#include "account-cleanup.h"
++
++#define SERVICE "io.github.example.Cleanup"
++#define PATH "/io/github/example/Cleanup"
++#define INTERFACE "io.github.example.Cleanup"
++
++static void
++test_a_named_service_is_called (void)
++{
++  AccountCleanup *cleanup = account_cleanup_new (SERVICE, PATH, INTERFACE);
++
++  g_assert_nonnull (cleanup);
++  g_assert_cmpstr (cleanup->service, ==, SERVICE);
++  g_assert_cmpstr (cleanup->path, ==, PATH);
++  g_assert_cmpstr (cleanup->interface, ==, INTERFACE);
++  account_cleanup_free (cleanup);
++}
++
++/* Most services name none: their accounts need no clean-up. */
++static void
++test_a_service_naming_none_is_not (void)
++{
++  g_assert_null (account_cleanup_new (NULL, NULL, NULL));
++  g_assert_null (account_cleanup_new (SERVICE, NULL, INTERFACE));
++  g_assert_null (account_cleanup_new ("", PATH, INTERFACE));
++}
++
++static void
++test_invalid_names_are_not_called (void)
++{
++  g_assert_null (account_cleanup_new ("not a bus name", PATH, INTERFACE));
++  g_assert_null (account_cleanup_new (SERVICE, "not/a/path", INTERFACE));
++  g_assert_null (account_cleanup_new (SERVICE, PATH, "nodots"));
++}
++
++static void
++test_the_parameters_are_the_telepathy_ones (void)
++{
++  GVariantBuilder b;
++  GVariant *settings, *parameters;
++  const gchar *value;
++
++  g_variant_builder_init (&b, G_VARIANT_TYPE ("a{ss}"));
++  g_variant_builder_add (&b, "{ss}", "param-account", "+447700900123");
++  g_variant_builder_add (&b, "{ss}", "manager", "example");
++  g_variant_builder_add (&b, "{ss}", "ConnectAutomatically", "true");
++  settings = g_variant_ref_sink (g_variant_builder_end (&b));
++
++  parameters = g_variant_ref_sink (account_cleanup_parameters (settings));
++
++  g_assert_cmpstr (g_variant_get_type_string (parameters), ==, "a{ss}");
++  g_assert_cmpuint (g_variant_n_children (parameters), ==, 1);
++  g_assert_true (g_variant_lookup (parameters, "account", "&s", &value));
++  g_assert_cmpstr (value, ==, "+447700900123");
++  g_variant_unref (parameters);
++  g_variant_unref (settings);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/account-cleanup/named", test_a_named_service_is_called);
++  g_test_add_func ("/account-cleanup/none", test_a_service_naming_none_is_not);
++  g_test_add_func ("/account-cleanup/invalid", test_invalid_names_are_not_called);
++  g_test_add_func ("/account-cleanup/parameters", test_the_parameters_are_the_telepathy_ones);
++  return g_test_run ();
++}
+diff --git a/tests/tst_account_cleanup.pro b/tests/tst_account_cleanup.pro
+new file mode 100644
+index 0000000..c7f4be4
+--- /dev/null
++++ b/tests/tst_account_cleanup.pro
+@@ -0,0 +1,12 @@
++TEMPLATE = app
++TARGET = tst_account_cleanup
++
++CONFIG += link_pkgconfig use_c_linker
++CONFIG -= qt app_bundle
++PKGCONFIG += gio-2.0
++
++INCLUDEPATH += ../mcp-account-manager-uoa
++SOURCES = tst_account_cleanup.c \
++        ../mcp-account-manager-uoa/account-cleanup.c
++
++# Run by the RPM build's %check; not installed.
+diff --git a/tests/tst_sign_in_failure.pro b/tests/tst_sign_in_failure.pro
+new file mode 100644
+index 0000000..8f6fdcd
+--- /dev/null
++++ b/tests/tst_sign_in_failure.pro
+@@ -0,0 +1,12 @@
++TEMPLATE = app
++TARGET = tst_sign_in_failure
++
++CONFIG += link_pkgconfig use_c_linker
++CONFIG -= qt app_bundle
++PKGCONFIG += glib-2.0 telepathy-glib
++
++INCLUDEPATH += ../mcp-account-manager-uoa
++SOURCES = tst_sign_in_failure.c \
++        ../mcp-account-manager-uoa/sign-in-failure.c
++
++# Run by the RPM build's %check; not installed.
+-- 
+2.56.1
+

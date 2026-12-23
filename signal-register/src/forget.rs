@@ -25,14 +25,15 @@ pub struct Patience {
 
 /// Calls `remove` once `accounts` (Mission Control's Signal numbers) no
 /// longer has `number`.
-pub async fn forget_when_removed<A, F>(
+pub async fn forget_when_removed<A, F, R>(
     number: &str,
     accounts: A,
-    remove: impl FnOnce(),
+    remove: impl FnOnce() -> R,
     patience: Patience,
 ) where
     A: Fn() -> F,
     F: Future<Output = Option<Vec<String>>>,
+    R: Future<Output = ()>,
 {
     for _ in 0..patience.checks {
         tokio::time::sleep(patience.every).await;
@@ -40,7 +41,7 @@ pub async fn forget_when_removed<A, F>(
             .await
             .is_some_and(|numbers| !numbers.iter().any(|n| n == number))
         {
-            remove();
+            remove().await;
             return;
         }
     }
@@ -60,13 +61,17 @@ pub fn signal_numbers(accounts: Vec<(String, Option<String>)>) -> Vec<String> {
 }
 
 /// Deletes `number`'s store under `root` once Mission Control, on
-/// `connection`, no longer lists a Signal account for it.
-pub async fn forget_account(
+/// `connection`, no longer lists a Signal account for it: after `leave`,
+/// which takes a linked device off the account while it has the store.
+pub async fn forget_account<L>(
     connection: &Connection,
     root: &Path,
     number: &str,
     patience: Patience,
-) {
+    leave: impl FnOnce() -> L,
+) where
+    L: Future<Output = ()>,
+{
     let Some(store) = store_dir(root, number) else {
         return;
     };
@@ -77,8 +82,9 @@ pub async fn forget_account(
                 .await
                 .map(signal_numbers)
         },
-        // Nothing to do if it cannot be deleted; a later registration replaces it.
-        || {
+        || async {
+            leave().await;
+            // Nothing to do if it cannot be deleted; a later registration replaces it.
             let _ = std::fs::remove_dir_all(&store);
         },
         patience,

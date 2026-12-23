@@ -1,7 +1,7 @@
 Name:       signal-register
 Summary:    D-Bus service that registers or links Sailfish OS as a Signal device
 Version:    0.1.0
-Release:    16
+Release:    18
 License:    AGPL-3.0-or-later
 Source0:    %{name}-%{version}.tar.gz
 # vendor/, vendor-config.toml and THIRD-PARTY-LICENSES come from ./vendor.sh,

@@ -73,8 +73,7 @@ AccountSettingsAgent {
                 allowSync: false
                 allowCredentialsUpdate: false
                 onAccountDeletionRequested: {
-                    // Its Signal data goes once the deletion is not cancelled.
-                    register.forget(mainSettings.accountUserName)
+                    // Its Signal data goes once deleted: services/signal.service.
                     root.accountDeletionRequested()
                     pageStack.pop()
                 }

@@ -34,7 +34,7 @@ async fn the_data_goes_once_the_account_is_gone() {
     forget_when_removed(
         NUMBER,
         listing(vec![Some(vec![NUMBER, OTHER]), Some(vec![OTHER])]),
-        || removed.set(true),
+        || async { removed.set(true) },
         PATIENCE,
     )
     .await;
@@ -49,7 +49,7 @@ async fn a_cancelled_removal_keeps_the_data() {
     forget_when_removed(
         NUMBER,
         listing(vec![Some(vec![NUMBER, OTHER])]),
-        || removed.set(true),
+        || async { removed.set(true) },
         PATIENCE,
     )
     .await;
@@ -61,7 +61,13 @@ async fn a_cancelled_removal_keeps_the_data() {
 async fn without_mission_control_nothing_is_removed() {
     let removed = Cell::new(false);
 
-    forget_when_removed(NUMBER, listing(vec![None]), || removed.set(true), PATIENCE).await;
+    forget_when_removed(
+        NUMBER,
+        listing(vec![None]),
+        || async { removed.set(true) },
+        PATIENCE,
+    )
+    .await;
 
     assert!(!removed.get());
 }
@@ -73,7 +79,7 @@ async fn the_account_is_looked_for_after_each_wait() {
     forget_when_removed(
         NUMBER,
         listing(vec![Some(vec![NUMBER]), Some(vec![NUMBER]), Some(vec![])]),
-        || {},
+        || async {},
         PATIENCE,
     )
     .await;

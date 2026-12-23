@@ -70,6 +70,11 @@ enum Request {
         phone: String,
         reply: oneshot::Sender<bool>,
     },
+    /// Takes the number's linked device off its account.
+    Leave {
+        phone: String,
+        reply: oneshot::Sender<()>,
+    },
     RemovePin {
         phone: String,
         reply: oneshot::Sender<Result<(), RemovalFailure>>,
@@ -196,7 +201,17 @@ impl Registrar for PresageRegistrar {
     }
 
     async fn forget(&self, phone: String) {
-        forget_account(&self.connection, &self.root, &phone, SETTINGS).await;
+        let leaving = phone.clone();
+        forget_account(&self.connection, &self.root, &phone, SETTINGS, || {
+            self.ask(
+                |reply| Request::Leave {
+                    phone: leaving,
+                    reply,
+                },
+                (),
+            )
+        })
+        .await;
     }
 }
 
@@ -278,6 +293,10 @@ async fn serve_requests(root: PathBuf, mut requests: mpsc::UnboundedReceiver<Req
             }
             Request::IsLinked { phone, reply } => {
                 let _ = reply.send(is_linked(&root, &phone).await);
+            }
+            Request::Leave { phone, reply } => {
+                leave(&root, &phone).await;
+                let _ = reply.send(());
             }
             // Runs to the end, as setting does.
             Request::RemovePin { phone, reply } => {
@@ -410,6 +429,25 @@ async fn is_linked(root: &Path, phone: &str) -> bool {
         store.load_registration_data().await,
         Ok(Some(data)) if is_linked_device(data.device_id)
     )
+}
+
+/// How long a removed account waits to leave Signal before its store goes
+/// anyway: offline, the main phone keeps listing it until removed there.
+const LEAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Takes the number's linked device off its account, so the main phone no
+/// longer lists it. Nothing for a primary, which has no account to leave.
+async fn leave(root: &Path, phone: &str) {
+    if !is_linked(root, phone).await {
+        return;
+    }
+    let Ok(store) = open_store(root, phone).await else {
+        return;
+    };
+    let Ok(manager) = Manager::load_registered(store).await else {
+        return;
+    };
+    let _ = tokio::time::timeout(LEAVE_WAIT, manager.unlink_self()).await;
 }
 
 /// Backs the registered number's account key up under `pin`, then turns

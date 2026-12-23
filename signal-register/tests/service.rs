@@ -395,21 +395,24 @@ impl Registrar for Forgetful {
     }
 }
 
+// Mission Control's accounts plugin calls this however Settings deleted the
+// account, with its Telepathy parameters.
 #[tokio::test]
-async fn forget_answers_at_once_and_forgets_in_the_background() {
+async fn a_deleted_account_is_forgotten() {
     let bus = TestBus::start();
     let registrar = Forgetful::default();
     let _service = service::serve(bus.connect().await, registrar.clone())
         .await
         .expect("service starts");
+    let parameters = std::collections::HashMap::from([("account", "+447700900123")]);
 
     let () = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        client(&bus).await.call("Forget", &("+447700900123",)),
+        client(&bus).await.call("AccountDeleted", &(parameters,)),
     )
     .await
     .expect("answered within 5 s")
-    .expect("Forget accepted");
+    .expect("AccountDeleted accepted");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while registrar.forgetting.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -422,6 +425,24 @@ async fn forget_answers_at_once_and_forgets_in_the_background() {
         *registrar.forgetting.lock().unwrap(),
         vec!["+447700900123".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn a_deleted_account_without_a_number_is_refused() {
+    let bus = TestBus::start();
+    let registrar = Forgetful::default();
+    let _service = service::serve(bus.connect().await, registrar.clone())
+        .await
+        .expect("service starts");
+    let parameters = std::collections::HashMap::<&str, &str>::new();
+
+    let answer: zbus::Result<()> = client(&bus)
+        .await
+        .call("AccountDeleted", &(parameters,))
+        .await;
+
+    assert!(answer.is_err());
+    assert!(registrar.forgetting.lock().unwrap().is_empty());
 }
 
 /// Forgets once told to.
@@ -472,7 +493,7 @@ impl Registrar for ForgetsWhenTold {
 }
 
 #[tokio::test]
-async fn forgetting_keeps_the_service_running_until_done() {
+async fn forgetting_a_deleted_account_keeps_the_service_running_until_done() {
     let bus = TestBus::start();
     let registrar = ForgetsWhenTold::default();
     let mut served = service::serve(bus.connect().await, registrar.clone())
@@ -480,7 +501,13 @@ async fn forgetting_keeps_the_service_running_until_done() {
         .expect("service starts");
     let () = client(&bus)
         .await
-        .call("Forget", &("+447700900123",))
+        .call(
+            "AccountDeleted",
+            &(std::collections::HashMap::from([(
+                "account",
+                "+447700900123",
+            )]),),
+        )
         .await
         .expect("Forget accepted");
 

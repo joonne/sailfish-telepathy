@@ -35,8 +35,6 @@ DBusInterface {
         typedCall("RemovePin", [{ "type": "s", "value": phone }],
                   function () { done() }, function (error, message) { failed(message) })
     }
-    // Fire and forget: signal-register waits out Settings' cancel window.
-    function forget(phone) { typedCall("Forget", [{ "type": "s", "value": phone }]) }
 
     // Nemo.DBus only waits for the reply, and so only reports errors, when the
     // success callback is a function.

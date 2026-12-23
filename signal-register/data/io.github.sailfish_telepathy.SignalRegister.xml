@@ -31,12 +31,16 @@
       <arg type="s" name="value" direction="in"/>
     </method>
     <method name="Cancel"/>
-    <!-- Called when Settings is asked to remove the account. Answers at once,
-         then deletes the number's Signal data once Mission Control no longer
-         lists the account (Settings' cancel window has passed); nothing if
-         it is still listed after about 30 s. phone: E.164 number. -->
-    <method name="Forget">
-      <arg type="s" name="phone" direction="in"/>
+    <!-- Called by Mission Control's accounts plugin when an account is
+         deleted, however Settings deleted it (the service file's cleanup/
+         settings). Answers at once, then deletes the number's Signal data
+         once Mission Control no longer lists the account; nothing if it is
+         still listed after about 30 s. A linked device first takes itself
+         off the account, so the other phone stops listing it, waiting up to
+         15 s for Signal. parameters: the account's Telepathy parameters, the
+         E.164 number in "account". -->
+    <method name="AccountDeleted">
+      <arg type="a{ss}" name="parameters" direction="in"/>
     </method>
     <!-- Backs the account key up to Signal under the PIN and turns on
          registration lock, so only the PIN registers the number elsewhere.

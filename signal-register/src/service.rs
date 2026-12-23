@@ -1,6 +1,7 @@
 //! The SignalRegister D-Bus service: feeds method calls and back-end results
 //! through the registration state machine and carries out its effects.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -286,14 +287,20 @@ impl Service {
             .map_err(rejected)
     }
 
-    /// Answers at once; Settings deletes the account only after this.
-    async fn forget(&self, phone: String) {
-        let forgetting = (self.shared.forget)(phone);
+    /// Answers at once, then forgets the account deleted in Settings,
+    /// however it was deleted: Mission Control's accounts plugin calls this
+    /// with its Telepathy parameters, the number in "account".
+    async fn account_deleted(&self, parameters: HashMap<String, String>) -> fdo::Result<()> {
+        let phone = parameters
+            .get("account")
+            .ok_or_else(|| fdo::Error::InvalidArgs("No account parameter".to_owned()))?;
+        let forgetting = (self.shared.forget)(phone.clone());
         let busy = Busy::start(&self.shared.busy);
         tokio::spawn(async move {
             forgetting.await;
             drop(busy);
         });
+        Ok(())
     }
 
     /// Answers once the PIN is set; the PIN is not kept.

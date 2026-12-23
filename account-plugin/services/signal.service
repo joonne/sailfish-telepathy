@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!-- No auth group: Mission Control's accounts bridge takes the Telepathy account
-     name from param-account, and signal-register stores the registration. -->
+     name from param-account, and signal-register stores the registration.
+     The bridge tells signal-register when the account is deleted (cleanup/),
+     to delete its store and take a linked device off the account. -->
 <service id="signal">
     <type>IM</type>
     <provider>signal</provider>
@@ -12,6 +14,11 @@
             <setting name="manager">signal</setting>
             <setting name="protocol">signal</setting>
             <setting name="ConnectAutomatically" type="b">true</setting>
+        </group>
+        <group name="cleanup">
+            <setting name="service">io.github.sailfish_telepathy.SignalRegister</setting>
+            <setting name="path">/io/github/sailfish_telepathy/SignalRegister</setting>
+            <setting name="interface">io.github.sailfish_telepathy.SignalRegister</setting>
         </group>
     </template>
 </service>
