@@ -1,6 +1,6 @@
 # Status and parity plan
 
-**Status:** 2026-12-04. Update this page when a feature lands or a device check passes.
+**Status:** 2026-12-23. Update this page when a feature lands or a device check passes.
 
 ## Signal and Telegram side by side
 
@@ -8,7 +8,7 @@
 
 | Feature | Signal | Telegram |
 |---|---|---|
-| Account in Settings | ✔ registers as the main device | ✔ phone, code, 2FA |
+| Account in Settings | ✔ registers as the main device, or links to Signal on another phone (S1–S5a) | ✔ phone, code, 2FA |
 | 1:1 and group text | ✔ | ✔ |
 | Contacts in People | ✔ profile names | ✔ |
 | Contact avatars | ◐ in notifications (P7); not shown in People or Messages | ◐ in notifications; not shown in People or Messages |
@@ -18,7 +18,7 @@
 | New group shows in Messages before its first message | ✔ | ✔ when opened from the account page (P6) |
 | Delivery and read ticks on sent messages | ✔ | ✔ read state in private chats (P2); Messages shows no ticks for chat messages |
 | Read receipts we send | ✔ when read in Messages (P1) | ✔ when read in Messages (P1), not on arrival |
-| Reading elsewhere clears the phone | — no other devices | ◐ (P3) |
+| Reading elsewhere clears the phone | ✔ (L5b; also as a linked device, S5) | ◐ (P3) |
 | Received media saved to Gallery, Videos, Music, Documents | ◐ | ✔ |
 | Sending files from the Share menu | ✔ | ✔ videos and audio go as documents |
 | Replies shown with the quote | ✔ | ✔ |
@@ -26,12 +26,12 @@
 | Delete for everyone | ✔ removed | ✔ removed (P4) |
 | Reactions | ◐ | ◐ |
 | Disappearing messages | ◐ | ◐ auto-delete follows from P4 deletes (P5) |
-| Other devices (Desktop) | ✗ the phone is the only device | ✔ |
+| Other devices (Desktop) | ✔ Desktop links to the phone (L1–L6) | ✔ |
 | Older history | — impossible as the only device | ✗ only gaps are fetched |
 | Recovery | ✔ a PIN backs the account key up and turns registration lock on; registering again with it keeps the account and brings back groups and contacts (P11) | ✔ when Telegram ends the session, Settings marks the account at once and signs it in again (P10) |
 | Calls | ✗ | ✗ see [calls.md](calls.md) |
 
-Signal is ahead on ticks (groups too) and group invitations. Telegram is ahead on starting chats, other devices and received media. Both show account pictures in notifications only.
+Signal is ahead on ticks (groups too) and group invitations. Telegram is ahead on starting chats and received media. Both show account pictures in notifications only.
 
 **Stock Messages behaviour, not a gap:** New Message finds Telegram and Signal contacts by name (contactsd's chat accounts on the contact card), but, as for SMS, it shows no earlier messages until the first one is sent: it is a composer (checked 2026-12-03).
 
@@ -192,6 +192,21 @@ The phone stays the primary device; Signal Desktop links to it (2026-12-16). Bef
    - **L5a, telepathy-signal 68 (presage fork dfdb041): reading on the phone tells Desktop** — built 2026-12-16; **not tested on the device yet** (install 68 and meta 35, read a message on the phone while it is unread on Desktop). Marking a message read sends the author a read receipt as before, and now also a read sync (`SyncMessage.read`) to our other devices. presage had no public way to send one; the fork gains `Manager::send_sync_message`. A message whose author is known only by phone number identity gets no sync, since Signal names the author by ACI.
    - **L5b, commhistoryd 1.17.4.13 (patch 0013) and telepathy-signal 69: reading on Desktop clears the phone** — done 2026-12-17: group messages read on Desktop turned read in Messages and their notifications went away. commhistoryd marked a chat read up to a token only on telepathy-haze's `ReadElsewhere` (Haze's path and interface); it now also hears `io.github.sailfish_telepathy.Read.ReadElsewhere(token)` on any object path, and Haze's keeps working. telepathy-signal turns each read sync from our own account into that signal on its account object, with the message's token (`author/sentAt`, under the chat a link keeps), and sends no read receipt of its own for it: the device it was read on did. A disappearing message's timer starts as the history marks it read.
 6. **L6, messages sent from the phone reach Desktop** — done 2026-12-16 without changes: libsignal-service sends our own devices a copy (checked with a group message).
+
+### Linking to another phone, S1–S5a
+
+Decided 2026-12-21: registering as the main device stays the main route, but Sailfish can also link to Signal on another phone with the same building blocks ([signal-architecture.md](signal-architecture.md), "Linked device"). Done 2026-12-21–23, all checked on the Jolla Phone linked to the Xperia.
+
+1. **S1, signal-register: `Link`** — links in a fresh staging folder, shows the code as QR rows, and moves the store into place only when Signal on the other phone uses the same number; a number already on this phone is refused.
+2. **S2, sailfish-account-signal: the choice and the QR page** — Add account › Signal asks "only on this phone" or "linked to my other phone"; the second shows the code to scan in Signal there.
+3. **S4a: a linked account's page** — `IsLinked`; no PIN section and no Linked devices section, which only the main device can use.
+4. **S3, telepathy-signal 80: contacts, and being unlinked** — a linked device with no contacts asks the main phone for them, then lists and names them; the log notes counts only. Unlinked on the main phone, the connection fails as an authentication failure (libsignal-service fork, `fork sailfish` 186cb27: a websocket refused as unauthorized is `Unauthorized`), so Settings marks the account "not signed in".
+5. **S4b, signal-update.qml: link again** — tapping that account scans a code again (`Relink`), which replaces only the store of a linked device, keeping the account and its history, then reconnects. A main device that needs signing in is told to remove and add the account.
+6. **S4c, telepathy-accounts-signon 1.8.4.5 (patch 0003) and signal-register 18: deleting the account** — Mission Control's accounts plugin calls a service's `AccountDeleted(a{ss})`, named by its service file's `cleanup/` settings, however Settings deleted the account (the list's Delete skipped the account page's own call before). signal-register's `AccountDeleted` replaces `Forget`: a linked device removes itself from the account (Signal allows a linked device to remove only itself), then its store goes.
+7. **S5, device checks** — messages sent on the main phone show as ours, and reading there clears the Jolla.
+8. **S5a, telepathy-signal 81 (presage fork ddc354f): people found by their accounts** — the main phone's contacts bring almost no profile keys (3 of 24); Signal keeps them in the Storage Service. Without them a lookup finds a number only by its phone number identity, and a message sent on the main phone opened a second, unnamed chat. A linked device now reads the keys there on connecting and when the main phone says its storage changed, then looks the numbers up again, and the chats join.
+
+The Messages patch is marked compatible with 5.2.0.23 (release 3): Messages is unchanged there and the patch applies cleanly.
 
 ## Order
 
