@@ -25,7 +25,7 @@ index 4f0066a..66f33c6 100644
          id: conversation
          modelPopulated: resolvePeopleModel.populated
 diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
-index f8ec827..25c001e 100644
+index f8ec827..9774017 100644
 --- a/usr/share/jolla-messages/pages/ConversationPage.qml
 +++ b/usr/share/jolla-messages/pages/ConversationPage.qml
 @@ -77,8 +77,25 @@ Page {
@@ -55,6 +55,98 @@ index f8ec827..25c001e 100644
          z: 1
      }
  
+@@ -141,10 +158,76 @@ Page {
+                 visible: !smsDisabledBanner.active
+             }
+ 
++            // The message being edited goes back to the editor.
++            Connections {
++                target: conversation.message
++                onEditingChanged: {
++                    if (conversation.message.editing) {
++                        textInput.text = conversation.message.editing.text
++                        textInput.cursorPosition = textInput.text.length
++                        textInput.forceActiveFocus()
++                    }
++                }
++            }
++
++            // The message being replied to, or edited, above the editor;
++            // tapping it gives up the reply or the edit.
++            BackgroundItem {
++                id: replyBar
++
++                y: smsDisabledBanner.active ? smsDisabledBanner.height : accountErrors.height
++                width: parent.width
++                height: visible ? Theme.itemSizeSmall : 0
++                visible: conversation.message.replyTo !== null || conversation.message.editing !== null
++                onClicked: {
++                    if (conversation.message.editing)
++                        textInput.text = ""
++                    conversation.message.replyTo = null
++                    conversation.message.editing = null
++                }
++
++                Label {
++                    anchors {
++                        left: parent.left
++                        leftMargin: Theme.horizontalPageMargin
++                        right: replyClose.left
++                        verticalCenter: parent.verticalCenter
++                    }
++                    truncationMode: TruncationMode.Fade
++                    maximumLineCount: 1
++                    color: Theme.secondaryHighlightColor
++                    font.pixelSize: Theme.fontSizeExtraSmall
++                    text: {
++                        var edited = conversation.message.editing
++                        if (edited) {
++                            //% "Editing"
++                            var editingText = qsTrId("messages-la-editing")
++                            return (editingText === "messages-la-editing" ? "Editing" : editingText)
++                                    + ": " + edited.text.split(/\s+/).join(" ")
++                        }
++                        var quote = conversation.message.replyTo
++                        if (!quote)
++                            return ""
++                        return (quote.name ? quote.name + ": " : "") + quote.text.split(/\s+/).join(" ")
++                    }
++                }
++
++                Icon {
++                    id: replyClose
++
++                    anchors {
++                        right: parent.right
++                        rightMargin: Theme.horizontalPageMargin
++                        verticalCenter: parent.verticalCenter
++                    }
++                    source: "image://theme/icon-m-clear"
++                }
++            }
++
+             ConversationTextInput {
+                 id: textInput
+ 
+-                y: smsDisabledBanner.active ? smsDisabledBanner.height : accountErrors.height
++                y: replyBar.y + replyBar.height
+                 editorFocus: conversationPage.editorFocus
+                 enabled: accountErrors.simErrorState.length === 0
+                          && (!textInput.needsSimFeatures || MessageUtils.messagingPermitted)
+@@ -157,7 +240,12 @@ Page {
+                         return
+                     }
+                     saveDraftState()
+-                    conversation.message.sendMessage(text)
++                    if (conversation.message.editing)
++                        conversation.message.sendEdit(text)
++                    else if (conversation.message.replyTo)
++                        conversation.message.sendReply(text)
++                    else
++                        conversation.message.sendMessage(text)
+                     text = ""
+                 }
+             }
 diff --git a/usr/share/jolla-messages/pages/common/CurrentConversation.qml b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
 index 87bc960..094e6d1 100644
 --- a/usr/share/jolla-messages/pages/common/CurrentConversation.qml
@@ -73,18 +165,143 @@ index 87bc960..094e6d1 100644
      property bool modelPopulated
      property string recipients: {
 diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-index e1ecacd..aaa97cd 100644
+index e1ecacd..df5259f 100644
 --- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
 +++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-@@ -13,6 +13,8 @@ QtObject {
+@@ -13,7 +13,17 @@ QtObject {
  
      property bool broadcast: channels.length > 1
      property bool hasChannel: channels.length > 0
 +    // The others typing in a single conversation: their IDs, from the channel.
 +    readonly property var typing: channels.length === 1 && channels[0].typing ? channels[0].typing : [ ]
      readonly property bool isSMS: MessageUtils.isSMS(localUid)
++    // The ID our reactions are kept under, in a single conversation.
++    readonly property string ownId: channels.length === 1 && channels[0].ownId ? channels[0].ownId : ""
++
++    // The message our next one replies to: { token, sender (empty for ours),
++    // name, text }, or null.
++    property var replyTo: null
++    // Our message the next one edits: { token, text }, or null.
++    property var editing: null
  
      property MmsHelper _mmsHelper: MmsHelper { }
+     property bool _sendInProgress
+@@ -22,6 +32,8 @@ QtObject {
+     signal messageBroadcast(int eventId)
+ 
+     function clear() {
++        replyTo = null
++        editing = null
+         localUid = ""
+         remoteUids = [ ]
+         channels = [ ]
+@@ -46,6 +58,8 @@ QtObject {
+             return 
+         }
+ 
++        replyTo = null
++        editing = null
+         remoteUids = [ remote ]
+         groupId = (group === undefined) ? -1 : group
+         updateChannel(local)
+@@ -129,6 +143,97 @@ QtObject {
+         }
+     }
+ 
++    // The text a message says, without the quote above it when it is a reply
++    // ("> Name wrote:" and "> quoted", as the connection managers write it).
++    function ownText(text) {
++        var lines = (text || "").split("\n")
++        if (lines.length > 2 && /^> .* wrote:$/.test(lines[0]) && lines[1].indexOf("> ") === 0)
++            return lines.slice(2).join("\n")
++        return text || ""
++    }
++
++    // Whether our event can still be edited: Signal takes edits for a day.
++    function canEdit(event) {
++        return channels.length === 1 && !isSMS && !!event && !!event.messageToken
++                && event.direction === CommHistory.Outbound
++                && (Date.now() - event.startTime.getTime()) < 24 * 60 * 60 * 1000
++    }
++
++    // Start editing our event: its text goes back to the editor.
++    function startEdit(event) {
++        if (!canEdit(event))
++            return
++        replyTo = null
++        editing = { token: event.messageToken, text: ownText(event.freeText) }
++    }
++
++    // Our edit, which the history keeps in place of the message's text.
++    function sendEdit(text) {
++        var target = editing
++        editing = null
++        if (!target || channels.length !== 1)
++            return
++        channels[0].sendEdit(text, target.token)
++    }
++
++    // Start a reply to the event, by its sender's name ("" for ours).
++    function startReply(event, name) {
++        if (channels.length !== 1 || !event.messageToken)
++            return
++        editing = null
++        replyTo = {
++            token: event.messageToken,
++            sender: event.direction === CommHistory.Inbound ? event.remoteUid : "",
++            name: event.direction === CommHistory.Inbound ? name : "",
++            text: ownText(event.freeText)
++        }
++    }
++
++    // Our reply, kept with the quote above it as replies to us are, sent
++    // naming the message it quotes.
++    function sendReply(text) {
++        var quote = replyTo
++        replyTo = null
++        if (!quote || channels.length !== 1) {
++            sendMessage(text)
++            return
++        }
++        var messageChannel = root
++        messageChannel._sendInProgress = true
++        var summary = quote.text.split(/\s+/).join(" ").trim()
++        //% "You"
++        var you = qsTrId("messages-la-reply_quote_you")
++        var name = quote.name || (you === "messages-la-reply_quote_you" ? "You" : you)
++        var stored = "> " + name + " wrote:\n> " + summary + "\n" + text
++        groupManager.createOutgoingMessageEvent(groupId, localUid, remoteUids[0], stored, function(eventId) {
++            channels[0].sendReply(text, eventId, quote.token, quote.sender, quote.text)
++            messageChannel._sendInProgress = false
++        })
++    }
++
++    // Our reaction to the event, or taking the emoji away with remove; the
++    // channel names the sender of an inbound one, none for ours.
++    function react(event, emoji, remove) {
++        if (channels.length !== 1 || !event.messageToken)
++            return
++        channels[0].sendReaction(event.messageToken,
++                                 event.direction === CommHistory.Inbound ? event.remoteUid : "",
++                                 emoji, remove)
++    }
++
++    // Our reaction kept on the event (extra property "reactions", reactor to
++    // emoji), or "" for none.
++    function ownReaction(event) {
++        var json = event && event.extraProperties ? event.extraProperties.reactions : undefined
++        if (!json || !ownId)
++            return ""
++        try {
++            return JSON.parse(json)[ownId] || ""
++        } catch (e) {
++            return ""
++        }
++    }
++
+     // event should be an object with properties similar to those from EventModel
+     function retryEvent(event) {
+         if (event.eventId < 0)
 diff --git a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml b/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
 index cad24e6..e727588 100644
 --- a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
@@ -321,7 +538,7 @@ index aa56138..2a7bfeb 100644
          }
          wrapMode: Text.Wrap
 diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-index 631f222..61c6e71 100644
+index 631f222..6af7807 100644
 --- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 +++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 @@ -115,6 +115,10 @@ SilicaListView {
@@ -335,3 +552,64 @@ index 631f222..61c6e71 100644
              }
          }
      }
+@@ -213,6 +217,60 @@ SilicaListView {
+ 
+             width: parent ? parent.width : Screen.width
+ 
++            // Our reaction: an emoji to give, ours highlighted; ours again
++            // takes it away.
++            Row {
++                id: reactionRow
++
++                property string ours: menu.parent ? conversation.message.ownReaction(menu.parent.modelData) : ""
++
++                visible: menu.parent && !conversation.message.isSMS && conversation.message.ownId !== ""
++                         && !!menu.parent.modelData.messageToken
++                anchors.horizontalCenter: parent.horizontalCenter
++
++                Repeater {
++                    model: ["👍", "❤️", "😂", "😮", "😢", "🙏"]
++
++                    BackgroundItem {
++                        width: Theme.itemSizeMedium
++                        height: Theme.itemSizeSmall
++                        highlighted: down || reactionRow.ours === modelData
++
++                        Label {
++                            anchors.centerIn: parent
++                            text: modelData
++                            font.pixelSize: Theme.fontSizeLarge
++                        }
++
++                        onClicked: {
++                            conversation.message.react(menu.parent.modelData, modelData,
++                                                       reactionRow.ours === modelData)
++                            menu.close()
++                        }
++                    }
++                }
++            }
++
++            MenuItem {
++                visible: menu.parent && !conversation.message.isSMS
++                         && conversation.message.channels.length === 1
++                         && !!menu.parent.modelData.messageToken
++                //% "Reply"
++                text: qsTrId("messages-me-reply") === "messages-me-reply" ? "Reply" : qsTrId("messages-me-reply")
++                onClicked: conversation.message.startReply(
++                               menu.parent.modelData,
++                               menu.parent.senderName
++                               || (conversation.people.length === 1 ? conversation.people[0].displayLabel
++                                                                    : menu.parent.modelData.remoteUid))
++            }
++
++            MenuItem {
++                visible: menu.parent && conversation.message.canEdit(menu.parent.modelData)
++                //% "Edit"
++                text: qsTrId("messages-me-edit") === "messages-me-edit" ? "Edit" : qsTrId("messages-me-edit")
++                onClicked: conversation.message.startEdit(menu.parent.modelData)
++            }
++
+             MenuItem {
+                 id: retryItem
+ 

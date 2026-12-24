@@ -1,0 +1,289 @@
+From ba070edb6d06ab57a9c340e1b230986d056fb87e Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 21:56:34 +0200
+Subject: [PATCH] Let a conversation send our reaction to a message
+
+sendReaction() sends a message naming the message reacted to by its
+token and sender, the emoji, and whether it is taken away, for
+connection managers that know these headers. ownId tells the ID our
+reactions are kept under.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp                   | 19 +++++++
+ src/conversationchannel.h                     |  9 +++
+ src/reactionparts.cpp                         | 19 +++++++
+ src/reactionparts.h                           | 19 +++++++
+ src/src.pro                                   |  2 +
+ tests/tests.pro                               |  2 +-
+ tests/tests.xml.in                            |  3 +
+ tests/tst_reactionparts/tst_reactionparts.cpp | 56 +++++++++++++++++++
+ tests/tst_reactionparts/tst_reactionparts.pro | 10 ++++
+ 9 files changed, 138 insertions(+), 1 deletion(-)
+ create mode 100644 src/reactionparts.cpp
+ create mode 100644 src/reactionparts.h
+ create mode 100644 tests/tst_reactionparts/tst_reactionparts.cpp
+ create mode 100644 tests/tst_reactionparts/tst_reactionparts.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index 350fc03..e244610 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "conversationchannel.h"
+ #include "channelmanager.h"
++#include "reactionparts.h"
+ #include "roomtarget.h"
+ 
+ #include <TelepathyQt/ChannelRequest>
+@@ -54,6 +55,18 @@ ConversationChannel::ConversationChannel(const QString &localUid, const QString
+ {
+ }
+ 
++QString ConversationChannel::ownId()
++{
++    if (!mAccount) {
++        mAccount = Tp::Account::create(TP_QT_ACCOUNT_MANAGER_BUS_NAME, mLocalUid);
++        if (mAccount && !mAccount->isReady()) {
++            connect(mAccount->becomeReady(), &Tp::PendingReady::finished,
++                    this, &ConversationChannel::ownIdChanged);
++        }
++    }
++    return mAccount && mAccount->isReady() ? mAccount->normalizedName() : QString();
++}
++
+ ConversationChannel::~ConversationChannel()
+ {
+ }
+@@ -334,6 +347,12 @@ void ConversationChannel::sendMessage(const QString &text, int eventId)
+     sendMessage(parts, eventId, false);
+ }
+ 
++void ConversationChannel::sendReaction(const QString &targetToken, const QString &targetSender,
++                                       const QString &emoji, bool remove)
++{
++    sendMessage(reactionParts(targetToken, targetSender, emoji, remove), -1, false);
++}
++
+ void ConversationChannel::sendMessage(const Tp::MessagePartList &parts, int eventId, bool alreadyPending)
+ {
+     Tp::TextChannelPtr textChannel(mChannels.isEmpty() ? Tp::TextChannelPtr() : mChannels.first());
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index b58524d..e4b1def 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -55,6 +55,9 @@ class ConversationChannel : public QObject
+     Q_PROPERTY(QString localUid READ localUid CONSTANT)
+     Q_PROPERTY(QString remoteUid READ remoteUid CONSTANT)
+     Q_PROPERTY(int sequence READ sequence NOTIFY sequenceChanged)
++    /* The ID the account goes by in its chats, which our reactions are kept
++     * under; empty until the account is ready. */
++    Q_PROPERTY(QString ownId READ ownId NOTIFY ownIdChanged)
+ 
+ public:
+     enum State {
+@@ -83,12 +86,17 @@ public:
+     QString remoteUid() const { return mRemoteUid; }
+     int sequence() const { return mSequence; }
+     QStringList typing() const { return mTyping.ids(); }
++    QString ownId();
+ 
+     Q_INVOKABLE void ensureChannel();
+     Q_INVOKABLE bool eventIsPending(int eventId) const;
+     /* Tells the conversation our chat state, such as ChatStateComposing while
+      * the user writes; channels without chat states ignore it. */
+     Q_INVOKABLE void setChatState(ChatState state);
++    /* Sends our reaction to the message with this token, from targetSender
++     * (empty for our own message), or takes the emoji away with remove. */
++    Q_INVOKABLE void sendReaction(const QString &targetToken, const QString &targetSender,
++                                  const QString &emoji, bool remove = false);
+ 
+     void addChannel(const Tp::ChannelPtr &channel);
+ 
+@@ -107,6 +115,7 @@ signals:
+     void sendingSucceeded(int eventId, ConversationChannel *sender);
+     void sequenceChanged();
+     void typingChanged();
++    void ownIdChanged();
+ 
+ private slots:
+     void accountReadyForChannel(Tp::PendingOperation *op);
+diff --git a/src/reactionparts.cpp b/src/reactionparts.cpp
+new file mode 100644
+index 0000000..3f4b410
+--- /dev/null
++++ b/src/reactionparts.cpp
+@@ -0,0 +1,19 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "reactionparts.h"
++
++#include <QDBusVariant>
++
++Tp::MessagePartList reactionParts(const QString &targetToken, const QString &targetSender,
++                                  const QString &emoji, bool remove)
++{
++    Tp::MessagePart header;
++    header.insert(QStringLiteral("x-reaction-to"), QDBusVariant(targetToken));
++    if (!targetSender.isEmpty())
++        header.insert(QStringLiteral("x-reaction-to-sender"), QDBusVariant(targetSender));
++    header.insert(QStringLiteral("x-reaction"), QDBusVariant(emoji));
++    header.insert(QStringLiteral("x-reaction-removed"), QDBusVariant(remove));
++    return Tp::MessagePartList() << header;
++}
+diff --git a/src/reactionparts.h b/src/reactionparts.h
+new file mode 100644
+index 0000000..a77cb48
+--- /dev/null
++++ b/src/reactionparts.h
+@@ -0,0 +1,19 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef REACTIONPARTS_H
++#define REACTIONPARTS_H
++
++#include <TelepathyQt/Types>
++
++/* Our reaction to a message, as a message to send: a header naming the
++ * message by its token (x-reaction-to) and its sender's ID
++ * (x-reaction-to-sender, none for our own message), the emoji
++ * (x-reaction), and whether it is taken away (x-reaction-removed, naming
++ * the emoji taken away). Telepathy has no reaction keys: connection
++ * managers that know these send a reaction. */
++Tp::MessagePartList reactionParts(const QString &targetToken, const QString &targetSender,
++                                  const QString &emoji, bool remove);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 63c215d..b530328 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -23,6 +23,7 @@ SOURCES += plugin.cpp \
+     declarativeaccount.cpp \
+     smssender.cpp \
+     roomtarget.cpp \
++    reactionparts.cpp \
+     typingcontacts.cpp
+ 
+ HEADERS += accountsmodel.h \
+@@ -33,6 +34,7 @@ HEADERS += accountsmodel.h \
+     declarativeaccount.h \
+     smssender.h \
+     roomtarget.h \
++    reactionparts.h \
+     typingcontacts.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 1c284c1..068d58c 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index 3f4aa61..4618b71 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -10,6 +10,9 @@
+            <case manual="false" name="typingcontacts">
+                <step>/opt/tests/@PACKAGENAME@/tst_typingcontacts</step>
+            </case>
++           <case manual="false" name="reactionparts">
++               <step>/opt/tests/@PACKAGENAME@/tst_reactionparts</step>
++           </case>
+        </set>
+    </suite>
+ </testdefinition>
+diff --git a/tests/tst_reactionparts/tst_reactionparts.cpp b/tests/tst_reactionparts/tst_reactionparts.cpp
+new file mode 100644
+index 0000000..7984f42
+--- /dev/null
++++ b/tests/tst_reactionparts/tst_reactionparts.cpp
+@@ -0,0 +1,56 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include <QtTest>
++
++#include "reactionparts.h"
++
++namespace {
++QVariant field(const Tp::MessagePart &part, const char *key)
++{
++    return part.value(QLatin1String(key)).variant();
++}
++}
++
++class tst_ReactionParts : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // The message reacted to, by its token and its sender, and the emoji:
++    // in a header alone, with no text to show.
++    void aReactionNamesItsMessageAndEmoji()
++    {
++        const Tp::MessagePartList parts = reactionParts(
++            QStringLiteral("t1"), QStringLiteral("alice"), QStringLiteral("👍"), false);
++
++        QCOMPARE(parts.size(), 1);
++        QCOMPARE(field(parts.first(), "x-reaction-to").toString(), QStringLiteral("t1"));
++        QCOMPARE(field(parts.first(), "x-reaction-to-sender").toString(), QStringLiteral("alice"));
++        QCOMPARE(field(parts.first(), "x-reaction").toString(), QStringLiteral("👍"));
++        QCOMPARE(field(parts.first(), "x-reaction-removed").toBool(), false);
++    }
++
++    // Our own message has no sender in the history: the reaction names none.
++    void aReactionToOurMessageNamesNoSender()
++    {
++        const Tp::MessagePartList parts =
++            reactionParts(QStringLiteral("t1"), QString(), QStringLiteral("👍"), false);
++
++        QVERIFY(!parts.first().contains(QStringLiteral("x-reaction-to-sender")));
++    }
++
++    // Taken away by naming the emoji taken away.
++    void aReactionTakenAwayNamesItsEmoji()
++    {
++        const Tp::MessagePartList parts = reactionParts(
++            QStringLiteral("t1"), QStringLiteral("alice"), QStringLiteral("👍"), true);
++
++        QCOMPARE(field(parts.first(), "x-reaction").toString(), QStringLiteral("👍"));
++        QCOMPARE(field(parts.first(), "x-reaction-removed").toBool(), true);
++    }
++};
++
++QTEST_GUILESS_MAIN(tst_ReactionParts)
++#include "tst_reactionparts.moc"
+diff --git a/tests/tst_reactionparts/tst_reactionparts.pro b/tests/tst_reactionparts/tst_reactionparts.pro
+new file mode 100644
+index 0000000..8422352
+--- /dev/null
++++ b/tests/tst_reactionparts/tst_reactionparts.pro
+@@ -0,0 +1,10 @@
++include(../common.pri)
++TARGET = tst_reactionparts
++
++CONFIG += link_pkgconfig
++PKGCONFIG += TelepathyQt5
++
++SOURCES += tst_reactionparts.cpp
++
++SOURCES += ../../src/reactionparts.cpp
++HEADERS += ../../src/reactionparts.h
+-- 
+2.56.1
+

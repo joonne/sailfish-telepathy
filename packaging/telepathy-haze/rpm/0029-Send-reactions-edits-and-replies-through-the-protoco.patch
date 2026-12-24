@@ -1,0 +1,570 @@
+From e40f0a11188f1803b9b4f55a1fad13ff77651eae Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 23:09:11 +0200
+Subject: [PATCH] Send reactions, edits and replies through the protocol
+
+A message whose header names a reaction (x-reaction-to), an edit
+(supersedes) or a reply (x-reply-to) was sent as its text alone, an
+empty one for a reaction. Reactions and edits are now asked of the
+protocol by its signals and refused when it takes no such action;
+replies tell it the message they reply to before the text is sent. Room
+messages get an outgoing token as private ones do. When the protocol
+renames a sent message to its network's token, the History signal
+MessageRenamed tells the history.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am              |  4 ++
+ src/im-channel.c             | 22 ++++++++-
+ src/mu-channel.c             | 46 ++++++++++++++---
+ src/outgoing-action.c        | 38 +++++++++++++++
+ src/outgoing-action.h        | 40 +++++++++++++++
+ src/protocol-actions.c       | 78 +++++++++++++++++++++++++++++
+ src/protocol-actions.h       | 40 +++++++++++++++
+ src/read-service.c           | 18 +++++++
+ tests/Makefile.am            |  5 +-
+ tests/test-outgoing-action.c | 95 ++++++++++++++++++++++++++++++++++++
+ 10 files changed, 376 insertions(+), 10 deletions(-)
+ create mode 100644 src/outgoing-action.c
+ create mode 100644 src/outgoing-action.h
+ create mode 100644 src/protocol-actions.c
+ create mode 100644 src/protocol-actions.h
+ create mode 100644 tests/test-outgoing-action.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index c3723c5..5b487c7 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -61,6 +61,8 @@ telepathy_haze_SOURCES = main.c \
+                          share-service.h \
+                          read-service.c \
+                          read-service.h \
++                         protocol-actions.c \
++                         protocol-actions.h \
+                          request.c \
+                          request.h \
+                          $(haze_media_sources)
+@@ -74,6 +76,8 @@ libhaze_pure_la_SOURCES = media-note.c \
+                           message-attachments.h \
+                           message-reaction.c \
+                           message-reaction.h \
++                          outgoing-action.c \
++                          outgoing-action.h \
+                           message-body.c \
+                           message-body.h \
+                           message-route.c \
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 8860f82..c7111cb 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -34,6 +34,7 @@
+ #include "message-reaction.h"
+ #include "message-route.h"
+ #include "privacy.h"
++#include "protocol-actions.h"
+ 
+ #include <libpurple/prpl.h>
+ #include <libpurple/signals.h>
+@@ -368,6 +369,22 @@ haze_im_channel_send (GObject *obj,
+   PurpleMessageFlags flags = 0;
+   gchar *escaped, *line_broken, *reapostrophised;
+   GError *error = NULL;
++  const HazeOutgoingAction action = haze_outgoing_action (message);
++
++  /* A reaction or an edit is the protocol's to do, not text to send */
++  if (haze_protocol_acts_on (&action))
++    {
++      gchar *token = NULL;
++      const gchar *new_text = tp_message_count_parts (message) == 2
++          ? tp_asv_get_string (tp_message_peek (message, 1), "content") : NULL;
++
++      if (!haze_protocol_act (purple_conversation_get_account (self->priv->conv),
++              &action, new_text, &token, &error))
++        goto err;
++      tp_message_mixin_sent (obj, message, 0, token, NULL);
++      g_free (token);
++      return;
++    }
+ 
+   if (tp_message_count_parts (message) != 2)
+     {
+@@ -433,13 +450,14 @@ haze_im_channel_send (GObject *obj,
+   /* The protocol learns the message's token right before sending it, and
+    * gives it back as "message-read" once the peer has read it. */
+   {
+-    static guint serial = 0;
+     PurpleAccount *account = purple_conversation_get_account (self->priv->conv);
+     PurplePlugin *prpl = purple_find_prpl (purple_account_get_protocol_id (account));
+-    gchar *token = haze_outgoing_token (g_get_real_time (), ++serial);
++    gchar *token = haze_protocol_new_token ();
+ 
+     if (prpl != NULL)
+       purple_signal_emit (prpl, "outgoing-token", account, token);
++    if (action.kind == HAZE_OUTGOING_REPLY)
++      haze_protocol_reply_to (account, action.target);
+     purple_conv_im_send_with_flags (PURPLE_CONV_IM (self->priv->conv),
+         reapostrophised, flags);
+ 
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index b7b6f13..809b21d 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -25,7 +25,9 @@
+ #include <telepathy-glib/interfaces.h>
+ #include <telepathy-glib/svc-generic.h>
+ 
++#include <libpurple/prpl.h>
+ #include <libpurple/server.h>
++#include <libpurple/signals.h>
+ 
+ #include "mu-channel.h"
+ #include "connection.h"
+@@ -35,6 +37,7 @@
+ #include "message-route.h"
+ #include "received-media.h"
+ #include "privacy.h"
++#include "protocol-actions.h"
+ #include "room-join.h"
+ #include "room-title.h"
+ 
+@@ -376,6 +379,22 @@ haze_mu_channel_send (GObject *obj,
+   PurpleMessageFlags flags = 0;
+   gchar *escaped, *line_broken, *reapostrophised;
+   GError *error = NULL;
++  const HazeOutgoingAction action = haze_outgoing_action (message);
++
++  /* As in private chats: a reaction or an edit is the protocol's to do */
++  if (haze_protocol_acts_on (&action))
++    {
++      gchar *token = NULL;
++      const gchar *new_text = tp_message_count_parts (message) == 2
++          ? tp_asv_get_string (tp_message_peek (message, 1), "content") : NULL;
++
++      if (!haze_protocol_act (purple_conversation_get_account (self->priv->conv),
++              &action, new_text, &token, &error))
++        goto err;
++      tp_message_mixin_sent (obj, message, 0, token, NULL);
++      g_free (token);
++      return;
++    }
+ 
+   if (tp_message_count_parts (message) != 2)
+     {
+@@ -438,14 +457,27 @@ haze_mu_channel_send (GObject *obj,
+    */
+   reapostrophised = purple_strreplace (line_broken, "&apos;", "'");
+ 
+-  purple_conv_chat_send_with_flags (PURPLE_CONV_CHAT (self->priv->conv),
+-      reapostrophised, flags);
+-
+-  g_free (reapostrophised);
+-  g_free (line_broken);
+-  g_free (escaped);
++  /* As in private chats: the protocol learns the message's token right
++   * before sending it, and what it replies to */
++  {
++    PurpleAccount *account = purple_conversation_get_account (self->priv->conv);
++    PurplePlugin *prpl = purple_find_prpl (purple_account_get_protocol_id (account));
++    gchar *token = haze_protocol_new_token ();
++
++    if (prpl != NULL)
++      purple_signal_emit (prpl, "outgoing-token", account, token);
++    if (action.kind == HAZE_OUTGOING_REPLY)
++      haze_protocol_reply_to (account, action.target);
++    purple_conv_chat_send_with_flags (PURPLE_CONV_CHAT (self->priv->conv),
++        reapostrophised, flags);
++
++    g_free (reapostrophised);
++    g_free (line_broken);
++    g_free (escaped);
+ 
+-  tp_message_mixin_sent (obj, message, 0, "", NULL);
++    tp_message_mixin_sent (obj, message, 0, token, NULL);
++    g_free (token);
++  }
+   return;
+ 
+ err:
+diff --git a/src/outgoing-action.c b/src/outgoing-action.c
+new file mode 100644
+index 0000000..ab41abf
+--- /dev/null
++++ b/src/outgoing-action.c
+@@ -0,0 +1,38 @@
++/*
++ * outgoing-action.c — what a message the user sends asks of the protocol
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "outgoing-action.h"
++
++static const gchar *
++header_string (TpMessage *message, const gchar *key)
++{
++  const gchar *value = tp_asv_get_string (tp_message_peek (message, 0), key);
++
++  return tp_str_empty (value) ? NULL : value;
++}
++
++HazeOutgoingAction
++haze_outgoing_action (TpMessage *message)
++{
++  HazeOutgoingAction action = { HAZE_OUTGOING_TEXT, NULL, NULL, FALSE };
++
++  if ((action.target = header_string (message, "x-reaction-to")) != NULL)
++    {
++      action.emoji = header_string (message, "x-reaction");
++      action.remove = tp_asv_get_boolean (tp_message_peek (message, 0),
++          "x-reaction-removed", NULL);
++      action.kind = action.emoji != NULL
++          ? HAZE_OUTGOING_REACTION : HAZE_OUTGOING_INVALID;
++    }
++  else if ((action.target = header_string (message, "supersedes")) != NULL)
++    action.kind = HAZE_OUTGOING_EDIT;
++  else if ((action.target = header_string (message, "x-reply-to")) != NULL)
++    action.kind = HAZE_OUTGOING_REPLY;
++  return action;
++}
+diff --git a/src/outgoing-action.h b/src/outgoing-action.h
+new file mode 100644
+index 0000000..4b09242
+--- /dev/null
++++ b/src/outgoing-action.h
+@@ -0,0 +1,40 @@
++#ifndef HAZE_OUTGOING_ACTION_H
++#define HAZE_OUTGOING_ACTION_H
++/*
++ * outgoing-action.h — what a message the user sends asks of the protocol
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <telepathy-glib/telepathy-glib.h>
++
++G_BEGIN_DECLS
++
++typedef enum {
++  HAZE_OUTGOING_TEXT,      /* text to send */
++  HAZE_OUTGOING_REPLY,     /* text replying to the target */
++  HAZE_OUTGOING_EDIT,      /* text superseding our message, the target */
++  HAZE_OUTGOING_REACTION,  /* our reaction to the target, no text */
++  HAZE_OUTGOING_INVALID,   /* a reaction without its emoji */
++} HazeOutgoingKind;
++
++typedef struct {
++  HazeOutgoingKind kind;
++  /* The token of the message acted on; borrowed from the message. */
++  const gchar *target;
++  /* A reaction's emoji, the one taken away when remove is set. */
++  const gchar *emoji;
++  gboolean remove;
++} HazeOutgoingAction;
++
++/* What the message asks for: Telepathy's supersedes for an edit, our
++ * extension keys for a reply (x-reply-to) and a reaction (x-reaction-to,
++ * x-reaction, x-reaction-removed), as Messages sends them. */
++HazeOutgoingAction haze_outgoing_action (TpMessage *message);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/protocol-actions.c b/src/protocol-actions.c
+new file mode 100644
+index 0000000..b3140a4
+--- /dev/null
++++ b/src/protocol-actions.c
+@@ -0,0 +1,78 @@
++/*
++ * protocol-actions.c — reactions, edits and replies asked of the protocol
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "config.h"
++
++#include "protocol-actions.h"
++
++#include <libpurple/plugin.h>
++#include <libpurple/prpl.h>
++#include <libpurple/signals.h>
++
++#include "message-route.h"
++
++static PurplePlugin *
++prpl_of (PurpleAccount *account)
++{
++  return purple_find_prpl (purple_account_get_protocol_id (account));
++}
++
++gchar *
++haze_protocol_new_token (void)
++{
++  static guint serial = 0;
++
++  return haze_outgoing_token (g_get_real_time (), ++serial);
++}
++
++gboolean
++haze_protocol_acts_on (const HazeOutgoingAction *action)
++{
++  return action->kind == HAZE_OUTGOING_REACTION
++      || action->kind == HAZE_OUTGOING_EDIT
++      || action->kind == HAZE_OUTGOING_INVALID;
++}
++
++gboolean
++haze_protocol_act (PurpleAccount *account, const HazeOutgoingAction *action,
++    const gchar *text, gchar **token, GError **error)
++{
++  PurplePlugin *prpl = prpl_of (account);
++  gboolean done = FALSE;
++
++  if (action->kind == HAZE_OUTGOING_INVALID)
++    {
++      g_set_error (error, TP_ERROR, TP_ERROR_INVALID_ARGUMENT,
++          "a reaction needs its emoji");
++      return FALSE;
++    }
++  if (prpl != NULL && action->kind == HAZE_OUTGOING_REACTION)
++    done = GPOINTER_TO_INT (purple_signal_emit_return_1 (prpl, "send-reaction",
++        account, action->target, action->emoji, (guint) action->remove));
++  else if (prpl != NULL && action->kind == HAZE_OUTGOING_EDIT && text != NULL)
++    done = GPOINTER_TO_INT (purple_signal_emit_return_1 (prpl, "edit-message",
++        account, action->target, text));
++  if (!done)
++    {
++      g_set_error (error, TP_ERROR, TP_ERROR_NOT_IMPLEMENTED,
++          "the protocol cannot do this here");
++      return FALSE;
++    }
++  *token = haze_protocol_new_token ();
++  return TRUE;
++}
++
++void
++haze_protocol_reply_to (PurpleAccount *account, const gchar *target)
++{
++  PurplePlugin *prpl = prpl_of (account);
++
++  if (prpl != NULL && target != NULL)
++    purple_signal_emit (prpl, "outgoing-reply-to", account, target);
++}
+diff --git a/src/protocol-actions.h b/src/protocol-actions.h
+new file mode 100644
+index 0000000..6ae8245
+--- /dev/null
++++ b/src/protocol-actions.h
+@@ -0,0 +1,40 @@
++#ifndef HAZE_PROTOCOL_ACTIONS_H
++#define HAZE_PROTOCOL_ACTIONS_H
++/*
++ * protocol-actions.h — reactions, edits and replies asked of the protocol
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <libpurple/account.h>
++#include <telepathy-glib/telepathy-glib.h>
++
++#include "outgoing-action.h"
++
++G_BEGIN_DECLS
++
++/* A new token for a message we send, unique to this connection manager. */
++gchar *haze_protocol_new_token (void);
++
++/* Whether the message is an action the protocol does in place of sending
++ * text: a reaction, or an edit. */
++gboolean haze_protocol_acts_on (const HazeOutgoingAction *action);
++
++/* Asks the protocol for the reaction or the edit (with its new text), by its
++ * signals "send-reaction" and "edit-message"; FALSE with the error when it
++ * takes no such action. The token names what was sent. */
++gboolean haze_protocol_act (PurpleAccount *account,
++    const HazeOutgoingAction *action, const gchar *text, gchar **token,
++    GError **error);
++
++/* Tells the protocol that the text about to be sent replies to the message
++ * with this token ("outgoing-reply-to"); one that does not know the signal
++ * sends the text alone. */
++void haze_protocol_reply_to (PurpleAccount *account, const gchar *target);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/read-service.c b/src/read-service.c
+index f4deecf..b296f90 100644
+--- a/src/read-service.c
++++ b/src/read-service.c
+@@ -235,6 +235,22 @@ message_deleted (PurpleAccount *account, const char *token, gpointer data)
+       g_variant_new ("(s)", token), NULL);
+ }
+ 
++/* tdlib-purple: our message sent with this token is known by its network's
++ * token now. commhistoryd renames it, so that it is found by the network's
++ * token in later sessions too; telling it is renaming. */
++static gboolean
++outgoing_message_sent (PurpleAccount *account, const char *token,
++    const char *network_token, gpointer data)
++{
++  (void) account;
++  (void) data;
++  if (bus == NULL || token == NULL || network_token == NULL)
++    return FALSE;
++  return g_dbus_connection_emit_signal (bus, NULL, "/io/github/sailfish_telepathy/Haze",
++      "io.github.sailfish_telepathy.History", "MessageRenamed",
++      g_variant_new ("(ss)", token, network_token), NULL);
++}
++
+ void
+ haze_read_service_start (GDBusConnection *connection)
+ {
+@@ -255,6 +271,8 @@ haze_read_service_start (GDBusConnection *connection)
+           PURPLE_CALLBACK (chat_message_edited), NULL);
+       purple_signal_connect (l->data, "message-deleted", &handle,
+           PURPLE_CALLBACK (message_deleted), NULL);
++      purple_signal_connect (l->data, "outgoing-message-sent", &handle,
++          PURPLE_CALLBACK (outgoing_message_sent), NULL);
+       purple_signal_connect (l->data, "im-message-reacted", &handle,
+           PURPLE_CALLBACK (im_message_reacted), NULL);
+       purple_signal_connect (l->data, "chat-message-reacted", &handle,
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 7f8305e..376c6a8 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -8,7 +8,7 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-media-note test-message-attachments test-message-reaction test-received-media test-message-body test-message-route test-message-token \
++TESTS = test-media-note test-message-attachments test-message-reaction test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
+ 	test-persistence test-privacy test-room-title test-room-join test-share-request
+ check_PROGRAMS = $(TESTS)
+ 
+@@ -19,6 +19,9 @@ test_message_attachments_LDADD = $(LDADD) @TP_GLIB_LIBS@
+ test_message_reaction_SOURCES = test-message-reaction.c
+ test_message_reaction_CFLAGS = $(AM_CFLAGS) @TP_GLIB_CFLAGS@
+ test_message_reaction_LDADD = $(LDADD) @TP_GLIB_LIBS@
++test_outgoing_action_SOURCES = test-outgoing-action.c
++test_outgoing_action_CFLAGS = $(AM_CFLAGS) @TP_GLIB_CFLAGS@
++test_outgoing_action_LDADD = $(LDADD) @TP_GLIB_LIBS@
+ test_received_media_SOURCES = test-received-media.c $(top_srcdir)/src/received-media.c
+ test_received_media_CFLAGS = $(AM_CFLAGS) @TP_GLIB_CFLAGS@
+ test_received_media_LDADD = $(LDADD) @TP_GLIB_LIBS@
+diff --git a/tests/test-outgoing-action.c b/tests/test-outgoing-action.c
+new file mode 100644
+index 0000000..22037a1
+--- /dev/null
++++ b/tests/test-outgoing-action.c
+@@ -0,0 +1,95 @@
++#include <glib.h>
++#include <telepathy-glib/telepathy-glib.h>
++
++#include "src/outgoing-action.h"
++
++static TpMessage *
++sent (const gchar *key, const gchar *value, const gchar *text)
++{
++  TpMessage *message = tp_client_message_new ();
++
++  if (key != NULL)
++    tp_message_set_string (message, 0, key, value);
++  if (text != NULL)
++    {
++      guint body = tp_message_append_part (message);
++      tp_message_set_string (message, body, "content-type", "text/plain");
++      tp_message_set_string (message, body, "content", text);
++    }
++  return message;
++}
++
++/* A message naming none of the messages it acts on is text to send. */
++static void
++test_plain_text_is_sent (void)
++{
++  TpMessage *message = sent ("x-commhistory-event-id", "42", "hi");
++
++  g_assert_cmpint (haze_outgoing_action (message).kind, ==, HAZE_OUTGOING_TEXT);
++  g_object_unref (message);
++}
++
++/* A reply names the message it replies to. */
++static void
++test_reply_names_its_message (void)
++{
++  TpMessage *message = sent ("x-reply-to", "5:2001", "Yes");
++  HazeOutgoingAction action = haze_outgoing_action (message);
++
++  g_assert_cmpint (action.kind, ==, HAZE_OUTGOING_REPLY);
++  g_assert_cmpstr (action.target, ==, "5:2001");
++  g_object_unref (message);
++}
++
++/* An edit supersedes our message, by Telepathy's own header. */
++static void
++test_edit_supersedes_its_message (void)
++{
++  TpMessage *message = sent ("supersedes", "haze-1", "hi again");
++  HazeOutgoingAction action = haze_outgoing_action (message);
++
++  g_assert_cmpint (action.kind, ==, HAZE_OUTGOING_EDIT);
++  g_assert_cmpstr (action.target, ==, "haze-1");
++  g_object_unref (message);
++}
++
++/* A reaction names its message and emoji, and whether it is taken away. */
++static void
++test_reaction_names_its_message_and_emoji (void)
++{
++  TpMessage *message = sent ("x-reaction-to", "5:2001", NULL);
++  HazeOutgoingAction action;
++
++  tp_message_set_string (message, 0, "x-reaction", "👍");
++  tp_message_set_boolean (message, 0, "x-reaction-removed", TRUE);
++  action = haze_outgoing_action (message);
++
++  g_assert_cmpint (action.kind, ==, HAZE_OUTGOING_REACTION);
++  g_assert_cmpstr (action.target, ==, "5:2001");
++  g_assert_cmpstr (action.emoji, ==, "👍");
++  g_assert_true (action.remove);
++  g_object_unref (message);
++}
++
++/* A reaction without its emoji is nothing to send. */
++static void
++test_reaction_without_emoji_is_refused (void)
++{
++  TpMessage *message = sent ("x-reaction-to", "5:2001", NULL);
++
++  g_assert_cmpint (haze_outgoing_action (message).kind, ==, HAZE_OUTGOING_INVALID);
++  g_object_unref (message);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/outgoing-action/plain-text", test_plain_text_is_sent);
++  g_test_add_func ("/outgoing-action/reply", test_reply_names_its_message);
++  g_test_add_func ("/outgoing-action/edit", test_edit_supersedes_its_message);
++  g_test_add_func ("/outgoing-action/reaction", test_reaction_names_its_message_and_emoji);
++  g_test_add_func ("/outgoing-action/reaction-without-emoji",
++      test_reaction_without_emoji_is_refused);
++  return g_test_run ();
++}
+-- 
+2.56.1
+

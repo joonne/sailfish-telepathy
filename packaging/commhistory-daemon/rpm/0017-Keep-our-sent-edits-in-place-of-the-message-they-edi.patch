@@ -1,0 +1,116 @@
+From a85f808e12d27f660a6ee9ce98baf86594fec6d3 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 22:50:55 +0200
+Subject: [PATCH] Keep our sent edits in place of the message they edit
+
+A sent message superseding one of ours changes that message's text in
+place, marked edited, keeping its token for later edits, and stores no
+message of its own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/textchannellistener.cpp                   | 14 +++++
+ .../ut_textchannellistener.cpp                | 51 +++++++++++++++++++
+ .../ut_textchannellistener.h                  |  1 +
+ 3 files changed, 66 insertions(+)
+
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 58415e5..66c2f54 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -1381,6 +1381,20 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+     if (remoteUid.isEmpty())
+         qCritical() << "Empty target id";
+ 
++    // Our edit changes our message in place, keeping its token for later
++    // edits, and is no message of its own.
++    const QString supersedes = supersedesToken(message.header());
++    if (!supersedes.isEmpty()) {
++        CommHistory::Event original = latestForToken(supersedes, {});
++        if (original.isValid()) {
++            CommHistory::Event edit;
++            fillEventFromMessage(message, edit);
++            original = superseded(original, edit, true);
++            saveMessage(original);
++            return;
++        }
++    }
++
+     // Our reaction is kept on its message, under the account's own ID, and
+     // is no message of its own.
+     const Reaction reaction = reactionOf(message.header());
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.cpp b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+index 010f012..c16cd80 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.cpp
++++ b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+@@ -1496,4 +1496,55 @@ void Ut_TextChannelListener::sentReactions()
+     QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), target);
+ }
+ 
++// Our edit sent from here changes our message in place, marked edited,
++// and is no message of its own.
++void Ut_TextChannelListener::sentEdits()
++{
++    Tp::ConnectionPtr conn(new Tp::Connection());
++    conn->ut_setIsReady(true);
++    Tp::AccountPtr acc(new Tp::Account(conn, IM_ACCOUNT_PATH));
++    Tp::ChannelPtr ch(new Tp::TextChannel(IM_CHANNEL_PATH));
++    ch->ut_setIsRequested(true);
++    ch->ut_setTargetHandleType(Tp::HandleTypeContact);
++    ch->ut_setTargetHandle(TARGET_HANDLE);
++    QVariantMap immProp;
++    immProp.insert(TELEPATHY_INTERFACE_CHANNEL ".TargetID", IM_USERNAME);
++    ch->ut_setImmutableProperties(immProp);
++    ch->ut_setConnection(conn);
++
++    Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++    TextChannelListener tcl(acc, ch, ctx);
++    waitInvocationContext(ctx, 5000);
++    QVERIFY(ctx->isFinished());
++    QVERIFY(!ctx->isError());
++
++    QSignalSpy eventCommitted(&tcl.eventModel(), SIGNAL(eventsCommitted(const QList<CommHistory::Event>&, bool)));
++    auto send = [&](const QString &sentToken, const QVariantMap &headers, const QString &text) {
++        Tp::MessagePartList parts{Tp::MessagePart()};
++        for (auto i = headers.constBegin(); i != headers.constEnd(); ++i)
++            parts[0].insert(i.key(), QDBusVariant(i.value()));
++        Tp::MessagePart body;
++        body.insert(QStringLiteral("content-type"), QDBusVariant(QStringLiteral("text/plain")));
++        body.insert(QStringLiteral("content"), QDBusVariant(text));
++        parts << body;
++        eventCommitted.clear();
++        Tp::TextChannelPtr::dynamicCast(ch)->ut_sendMessage(Tp::Message(parts), Tp::MessageSendingFlags(),
++                                                           sentToken);
++        return waitSignal(eventCommitted, 5000);
++    };
++
++    const QString token = QUuid::createUuid().toString();
++    QVERIFY(send(token, QVariantMap(), QStringLiteral("Lunch at 12?")));
++    const int original = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId();
++
++    QVERIFY(send(QUuid::createUuid().toString(), {{QStringLiteral("supersedes"), token}},
++                 QStringLiteral("Lunch at 1?")));
++
++    QTRY_COMPARE(fetchEvent(original).freeText(), QStringLiteral("Lunch at 1?"));
++    QCOMPARE(fetchEvent(original).extraProperty(QStringLiteral("edited")).toBool(), true);
++    // Still named by its own token, as later edits name it.
++    QCOMPARE(fetchEvent(original).messageToken(), token);
++    QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), original);
++}
++
+ QTEST_MAIN(Ut_TextChannelListener)
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.h b/tests/ut_textchannellistener/ut_textchannellistener.h
+index f57f80d..63dc373 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.h
++++ b/tests/ut_textchannellistener/ut_textchannellistener.h
+@@ -62,6 +62,7 @@ private Q_SLOTS:
+     void reactionsInOnePass();
+     void ownReactions();
+     void sentReactions();
++    void sentEdits();
+ 
+ private:
+     CommHistory::Group fetchGroup(const QString &localUid, const QString &remoteUid, bool wait);
+-- 
+2.56.1
+

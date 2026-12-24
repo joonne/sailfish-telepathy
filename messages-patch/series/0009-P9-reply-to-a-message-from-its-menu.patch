@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 22:12:59 +0200
+Subject: [PATCH] P9: reply to a message from its menu
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/ConversationPage.qml          | 48 ++++++++++++++++++++++++++--
+ pages/common/MessageChannel.qml     | 49 +++++++++++++++++++++++++++++
+ pages/conversation/MessagesView.qml | 13 ++++++++
+ 3 files changed, 108 insertions(+), 2 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
+index 25c001e..cfda9b1 100644
+--- a/usr/share/jolla-messages/pages/ConversationPage.qml
++++ b/usr/share/jolla-messages/pages/ConversationPage.qml
+@@ -158,10 +158,51 @@ Page {
+                 visible: !smsDisabledBanner.active
+             }
+ 
++            // The message being replied to, above the reply.
++            BackgroundItem {
++                id: replyBar
++
++                y: smsDisabledBanner.active ? smsDisabledBanner.height : accountErrors.height
++                width: parent.width
++                height: visible ? Theme.itemSizeSmall : 0
++                visible: conversation.message.replyTo !== null
++                onClicked: conversation.message.replyTo = null
++
++                Label {
++                    anchors {
++                        left: parent.left
++                        leftMargin: Theme.horizontalPageMargin
++                        right: replyClose.left
++                        verticalCenter: parent.verticalCenter
++                    }
++                    truncationMode: TruncationMode.Fade
++                    maximumLineCount: 1
++                    color: Theme.secondaryHighlightColor
++                    font.pixelSize: Theme.fontSizeExtraSmall
++                    text: {
++                        var quote = conversation.message.replyTo
++                        if (!quote)
++                            return ""
++                        return (quote.name ? quote.name + ": " : "") + quote.text.split(/\s+/).join(" ")
++                    }
++                }
++
++                Icon {
++                    id: replyClose
++
++                    anchors {
++                        right: parent.right
++                        rightMargin: Theme.horizontalPageMargin
++                        verticalCenter: parent.verticalCenter
++                    }
++                    source: "image://theme/icon-m-clear"
++                }
++            }
++
+             ConversationTextInput {
+                 id: textInput
+ 
+-                y: smsDisabledBanner.active ? smsDisabledBanner.height : accountErrors.height
++                y: replyBar.y + replyBar.height
+                 editorFocus: conversationPage.editorFocus
+                 enabled: accountErrors.simErrorState.length === 0
+                          && (!textInput.needsSimFeatures || MessageUtils.messagingPermitted)
+@@ -174,7 +215,10 @@ Page {
+                         return
+                     }
+                     saveDraftState()
+-                    conversation.message.sendMessage(text)
++                    if (conversation.message.replyTo)
++                        conversation.message.sendReply(text)
++                    else
++                        conversation.message.sendMessage(text)
+                     text = ""
+                 }
+             }
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index 6d63637..4e6cdac 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -19,6 +19,10 @@ QtObject {
+     // The ID our reactions are kept under, in a single conversation.
+     readonly property string ownId: channels.length === 1 && channels[0].ownId ? channels[0].ownId : ""
+ 
++    // The message our next one replies to: { token, sender (empty for ours),
++    // name, text }, or null.
++    property var replyTo: null
++
+     property MmsHelper _mmsHelper: MmsHelper { }
+     property bool _sendInProgress
+ 
+@@ -26,6 +30,7 @@ QtObject {
+     signal messageBroadcast(int eventId)
+ 
+     function clear() {
++        replyTo = null
+         localUid = ""
+         remoteUids = [ ]
+         channels = [ ]
+@@ -50,6 +55,7 @@ QtObject {
+             return 
+         }
+ 
++        replyTo = null
+         remoteUids = [ remote ]
+         groupId = (group === undefined) ? -1 : group
+         updateChannel(local)
+@@ -133,6 +139,49 @@ QtObject {
+         }
+     }
+ 
++    // The text a message says, without the quote above it when it is a reply
++    // ("> Name wrote:" and "> quoted", as the connection managers write it).
++    function ownText(text) {
++        var lines = (text || "").split("\n")
++        if (lines.length > 2 && /^> .* wrote:$/.test(lines[0]) && lines[1].indexOf("> ") === 0)
++            return lines.slice(2).join("\n")
++        return text || ""
++    }
++
++    // Start a reply to the event, by its sender's name ("" for ours).
++    function startReply(event, name) {
++        if (channels.length !== 1 || !event.messageToken)
++            return
++        replyTo = {
++            token: event.messageToken,
++            sender: event.direction === CommHistory.Inbound ? event.remoteUid : "",
++            name: event.direction === CommHistory.Inbound ? name : "",
++            text: ownText(event.freeText)
++        }
++    }
++
++    // Our reply, kept with the quote above it as replies to us are, sent
++    // naming the message it quotes.
++    function sendReply(text) {
++        var quote = replyTo
++        replyTo = null
++        if (!quote || channels.length !== 1) {
++            sendMessage(text)
++            return
++        }
++        var messageChannel = root
++        messageChannel._sendInProgress = true
++        var summary = quote.text.split(/\s+/).join(" ").trim()
++        //% "You"
++        var you = qsTrId("messages-la-reply_quote_you")
++        var name = quote.name || (you === "messages-la-reply_quote_you" ? "You" : you)
++        var stored = "> " + name + " wrote:\n> " + summary + "\n" + text
++        groupManager.createOutgoingMessageEvent(groupId, localUid, remoteUids[0], stored, function(eventId) {
++            channels[0].sendReply(text, eventId, quote.token, quote.sender, quote.text)
++            messageChannel._sendInProgress = false
++        })
++    }
++
+     // Our reaction to the event, or taking the emoji away with remove; the
+     // channel names the sender of an inbound one, none for ours.
+     function react(event, emoji, remove) {
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index f1311b8..089b4e4 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -251,6 +251,19 @@ SilicaListView {
+                 }
+             }
+ 
++            MenuItem {
++                visible: menu.parent && !conversation.message.isSMS
++                         && conversation.message.channels.length === 1
++                         && !!menu.parent.modelData.messageToken
++                //% "Reply"
++                text: qsTrId("messages-me-reply") === "messages-me-reply" ? "Reply" : qsTrId("messages-me-reply")
++                onClicked: conversation.message.startReply(
++                               menu.parent.modelData,
++                               menu.parent.senderName
++                               || (conversation.people.length === 1 ? conversation.people[0].displayLabel
++                                                                    : menu.parent.modelData.remoteUid))
++            }
++
+             MenuItem {
+                 id: retryItem
+ 

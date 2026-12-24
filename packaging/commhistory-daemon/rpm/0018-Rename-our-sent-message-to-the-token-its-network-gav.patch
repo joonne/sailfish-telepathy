@@ -1,0 +1,142 @@
+From a8c528cb44d056b16eebb6b2cac7e7db73321483 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 23:09:11 +0200
+Subject: [PATCH] Rename our sent message to the token its network gave it
+
+A connection manager may know our sent message by another token once
+its network has sent it, and tell of reactions, edits and reads of it
+by that token, in later sessions too. The signal
+io.github.sailfish_telepathy.History.MessageRenamed(token, newToken)
+now renames our sent instant message so that it is found by it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/readannouncer.cpp               | 16 ++++++++++++++++
+ src/readannouncer.h                 |  4 ++++
+ src/supersede.cpp                   |  9 +++++++++
+ src/supersede.h                     |  4 ++++
+ tests/ut_supersede/ut_supersede.cpp | 26 ++++++++++++++++++++++++++
+ 5 files changed, 59 insertions(+)
+
+diff --git a/src/readannouncer.cpp b/src/readannouncer.cpp
+index f89ada8..c45f3e2 100644
+--- a/src/readannouncer.cpp
++++ b/src/readannouncer.cpp
+@@ -43,6 +43,22 @@ ReadAnnouncer::ReadAnnouncer(QObject *parent)
+         QString(), QStringLiteral("/io/github/sailfish_telepathy/Haze"),
+         QStringLiteral("io.github.sailfish_telepathy.Haze.History"), QStringLiteral("MessageDeleted"),
+         this, SLOT(onMessageDeleted(QString)));
++    // Any connection manager whose messages get their network's ID once sent.
++    QDBusConnection::sessionBus().connect(
++        QString(), QString(), QStringLiteral("io.github.sailfish_telepathy.History"),
++        QStringLiteral("MessageRenamed"), this, SLOT(onMessageRenamed(QString, QString)));
++}
++
++void ReadAnnouncer::onMessageRenamed(const QString &token, const QString &newToken)
++{
++    CommHistory::Event event;
++    if (!CommHistory::DatabaseIO::instance()->getEventByMessageToken(token, event))
++        return;
++    CommHistory::Event renamed = renamedTo(event, newToken);
++    if (!renamed.isValid())
++        return;
++    CommHistory::EventModel model;
++    model.modifyEvent(renamed);
+ }
+ 
+ void ReadAnnouncer::onMessageDeleted(const QString &token)
+diff --git a/src/readannouncer.h b/src/readannouncer.h
+index 8196ea2..a82759e 100644
+--- a/src/readannouncer.h
++++ b/src/readannouncer.h
+@@ -41,6 +41,10 @@ private Q_SLOTS:
+     void onReadElsewhere(const QString &token);
+     // telepathy-haze: the message with this token was deleted for everyone.
+     void onMessageDeleted(const QString &token);
++    // Our sent message with this token is known by the new one from now on:
++    // io.github.sailfish_telepathy.History.MessageRenamed(token, newToken),
++    // on any object path.
++    void onMessageRenamed(const QString &token, const QString &newToken);
+ 
+ private:
+     // The token last announced, by conversation.
+diff --git a/src/supersede.cpp b/src/supersede.cpp
+index 872383d..e3b1b9a 100644
+--- a/src/supersede.cpp
++++ b/src/supersede.cpp
+@@ -40,4 +40,13 @@ bool removableByToken(const CommHistory::Event &event)
+     return event.isValid() && event.type() == CommHistory::Event::IMEvent;
+ }
+ 
++CommHistory::Event renamedTo(CommHistory::Event event, const QString &token)
++{
++    if (!event.isValid() || token.isEmpty() || event.type() != CommHistory::Event::IMEvent
++        || event.direction() != CommHistory::Event::Outbound)
++        return CommHistory::Event();
++    event.setMessageToken(token);
++    return event;
++}
++
+ } // namespace RTComLogger
+diff --git a/src/supersede.h b/src/supersede.h
+index c0736b1..105064f 100644
+--- a/src/supersede.h
++++ b/src/supersede.h
+@@ -31,6 +31,10 @@ CommHistory::Event editStandingIn(CommHistory::Event edit, const QString &origin
+ // from the history: instant messages only.
+ bool removableByToken(const CommHistory::Event &event);
+ 
++// Our sent instant message under the new token its network gave it, to be
++// found by from then on; an invalid event for anything else, or no token.
++CommHistory::Event renamedTo(CommHistory::Event event, const QString &token);
++
+ } // namespace RTComLogger
+ 
+ #endif
+diff --git a/tests/ut_supersede/ut_supersede.cpp b/tests/ut_supersede/ut_supersede.cpp
+index 5c96511..9f34790 100644
+--- a/tests/ut_supersede/ut_supersede.cpp
++++ b/tests/ut_supersede/ut_supersede.cpp
+@@ -16,6 +16,7 @@ using namespace CommHistory;
+ using RTComLogger::superseded;
+ using RTComLogger::removableByToken;
+ using RTComLogger::editStandingIn;
++using RTComLogger::renamedTo;
+ 
+ namespace {
+ 
+@@ -97,6 +98,31 @@ private slots:
+         QVERIFY(!removableByToken(sms));
+         QVERIFY(!removableByToken(Event()));
+     }
++
++    // Our instant message, once sent, may be known by another token, the
++    // one its network gave it; nothing else is renamed.
++    void ourSentInstantMessageTakesItsNewToken()
++    {
++        Event ours = message(QStringLiteral("hi"), 1000, true);
++        ours.setId(3);
++        ours.setType(Event::IMEvent);
++        ours.setDirection(Event::Outbound);
++        ours.setMessageToken(QStringLiteral("haze-1"));
++        Event theirs = ours;
++        theirs.setDirection(Event::Inbound);
++        Event sms = ours;
++        sms.setType(Event::SMSEvent);
++
++        const Event renamed = renamedTo(ours, QStringLiteral("5:2001"));
++
++        QVERIFY(renamed.isValid());
++        QCOMPARE(renamed.messageToken(), QStringLiteral("5:2001"));
++        QCOMPARE(renamed.freeText(), QStringLiteral("hi"));
++        QVERIFY(!renamedTo(theirs, QStringLiteral("5:2001")).isValid());
++        QVERIFY(!renamedTo(sms, QStringLiteral("5:2001")).isValid());
++        QVERIFY(!renamedTo(ours, QString()).isValid());
++        QVERIFY(!renamedTo(Event(), QStringLiteral("5:2001")).isValid());
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(Ut_Supersede)
+-- 
+2.56.1
+

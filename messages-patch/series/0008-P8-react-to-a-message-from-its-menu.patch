@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 21:56:34 +0200
+Subject: [PATCH] P8: react to a message from its menu
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/common/MessageChannel.qml     | 25 +++++++++++++++++++++
+ pages/conversation/MessagesView.qml | 34 +++++++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index aaa97cd..6d63637 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -16,6 +16,8 @@ QtObject {
+     // The others typing in a single conversation: their IDs, from the channel.
+     readonly property var typing: channels.length === 1 && channels[0].typing ? channels[0].typing : [ ]
+     readonly property bool isSMS: MessageUtils.isSMS(localUid)
++    // The ID our reactions are kept under, in a single conversation.
++    readonly property string ownId: channels.length === 1 && channels[0].ownId ? channels[0].ownId : ""
+ 
+     property MmsHelper _mmsHelper: MmsHelper { }
+     property bool _sendInProgress
+@@ -131,6 +133,29 @@ QtObject {
+         }
+     }
+ 
++    // Our reaction to the event, or taking the emoji away with remove; the
++    // channel names the sender of an inbound one, none for ours.
++    function react(event, emoji, remove) {
++        if (channels.length !== 1 || !event.messageToken)
++            return
++        channels[0].sendReaction(event.messageToken,
++                                 event.direction === CommHistory.Inbound ? event.remoteUid : "",
++                                 emoji, remove)
++    }
++
++    // Our reaction kept on the event (extra property "reactions", reactor to
++    // emoji), or "" for none.
++    function ownReaction(event) {
++        var json = event && event.extraProperties ? event.extraProperties.reactions : undefined
++        if (!json || !ownId)
++            return ""
++        try {
++            return JSON.parse(json)[ownId] || ""
++        } catch (e) {
++            return ""
++        }
++    }
++
+     // event should be an object with properties similar to those from EventModel
+     function retryEvent(event) {
+         if (event.eventId < 0)
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index 61c6e71..f1311b8 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -217,6 +217,40 @@ SilicaListView {
+ 
+             width: parent ? parent.width : Screen.width
+ 
++            // Our reaction: an emoji to give, ours highlighted; ours again
++            // takes it away.
++            Row {
++                id: reactionRow
++
++                property string ours: menu.parent ? conversation.message.ownReaction(menu.parent.modelData) : ""
++
++                visible: menu.parent && !conversation.message.isSMS && conversation.message.ownId !== ""
++                         && !!menu.parent.modelData.messageToken
++                anchors.horizontalCenter: parent.horizontalCenter
++
++                Repeater {
++                    model: ["👍", "❤️", "😂", "😮", "😢", "🙏"]
++
++                    BackgroundItem {
++                        width: Theme.itemSizeMedium
++                        height: Theme.itemSizeSmall
++                        highlighted: down || reactionRow.ours === modelData
++
++                        Label {
++                            anchors.centerIn: parent
++                            text: modelData
++                            font.pixelSize: Theme.fontSizeLarge
++                        }
++
++                        onClicked: {
++                            conversation.message.react(menu.parent.modelData, modelData,
++                                                       reactionRow.ours === modelData)
++                            menu.close()
++                        }
++                    }
++                }
++            }
++
+             MenuItem {
+                 id: retryItem
+ 

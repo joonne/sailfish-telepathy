@@ -4,7 +4,7 @@ Name:       commhistory-daemon
 Summary:    Communications event history database daemon
 Version:    0.9.6
 # Above Jolla's 0.9.6-1.17.4.jolla so it replaces the installed build.
-Release:    1.17.4.15
+Release:    1.17.4.16
 License:    LGPLv2
 URL:        https://github.com/sailfishos/commhistory-daemon
 # Sailfish OS upstream, tag 0.9.6.
@@ -25,6 +25,9 @@ Patch11:    0012-Keep-our-own-reactions-under-the-account-s-own-ID.patch
 Patch12:    0013-Mark-a-chat-read-when-any-connection-manager-says-it.patch
 Patch13:    0014-Tell-of-a-reaction-in-our-own-words-and-only-when-wa.patch
 Patch14:    0015-Quote-nothing-of-the-message-a-reaction-s-line-tells.patch
+Patch15:    0016-Keep-our-sent-reactions-on-the-message-they-react-to.patch
+Patch16:    0017-Keep-our-sent-edits-in-place-of-the-message-they-edi.patch
+Patch17:    0018-Rename-our-sent-message-to-the-token-its-network-gav.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5DBus)
 BuildRequires:  pkgconfig(Qt5Contacts)
@@ -82,6 +85,7 @@ Daemon for logging communications (IM, SMS and call) in history database.
 ./tests/bin/ut_supersede
 ./tests/bin/ut_sendernickname
 ./tests/bin/ut_attachments
+./tests/bin/ut_reactions
 
 %install
 %qmake5_install

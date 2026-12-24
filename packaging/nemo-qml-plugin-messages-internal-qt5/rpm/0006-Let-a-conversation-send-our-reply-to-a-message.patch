@@ -1,0 +1,265 @@
+From af1691d329de07ba3df6fefbbd509336b9789844 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 22:12:59 +0200
+Subject: [PATCH] Let a conversation send our reply to a message
+
+sendReply() sends the text with a header naming the message replied to
+by its token and sender, and its text, for connection managers that
+know these headers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp             | 19 ++++++++-
+ src/conversationchannel.h               |  5 +++
+ src/replyparts.cpp                      | 20 +++++++++
+ src/replyparts.h                        | 18 ++++++++
+ src/src.pro                             |  2 +
+ tests/tests.pro                         |  2 +-
+ tests/tests.xml.in                      |  3 ++
+ tests/tst_replyparts/tst_replyparts.cpp | 56 +++++++++++++++++++++++++
+ tests/tst_replyparts/tst_replyparts.pro | 10 +++++
+ 9 files changed, 132 insertions(+), 3 deletions(-)
+ create mode 100644 src/replyparts.cpp
+ create mode 100644 src/replyparts.h
+ create mode 100644 tests/tst_replyparts/tst_replyparts.cpp
+ create mode 100644 tests/tst_replyparts/tst_replyparts.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index e244610..d069ac9 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -32,6 +32,7 @@
+ #include "conversationchannel.h"
+ #include "channelmanager.h"
+ #include "reactionparts.h"
++#include "replyparts.h"
+ #include "roomtarget.h"
+ 
+ #include <TelepathyQt/ChannelRequest>
+@@ -329,7 +330,9 @@ void ConversationChannel::setChatState(ChatState state)
+     }
+ }
+ 
+-void ConversationChannel::sendMessage(const QString &text, int eventId)
++namespace {
++// A text message, naming the event it is stored as.
++Tp::MessagePartList textParts(const QString &text, int eventId)
+ {
+     Tp::MessagePart header;
+     if (eventId >= 0)
+@@ -343,8 +346,20 @@ void ConversationChannel::sendMessage(const QString &text, int eventId)
+ 
+     Tp::MessagePartList parts;
+     parts << header << body;
++    return parts;
++}
++}
++
++void ConversationChannel::sendReply(const QString &text, int eventId, const QString &targetToken,
++                                    const QString &targetSender, const QString &targetText)
++{
++    sendMessage(replying(textParts(text, eventId), targetToken, targetSender, targetText),
++                eventId, false);
++}
+ 
+-    sendMessage(parts, eventId, false);
++void ConversationChannel::sendMessage(const QString &text, int eventId)
++{
++    sendMessage(textParts(text, eventId), eventId, false);
+ }
+ 
+ void ConversationChannel::sendReaction(const QString &targetToken, const QString &targetSender,
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index e4b1def..4fff0cd 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -106,6 +106,11 @@ public:
+ 
+ public slots:
+     void sendMessage(const QString &text, int eventId = -1);
++    /* Sends the text, stored as eventId, as our reply to the message with
++     * this token, from targetSender (empty for our own message), whose text
++     * is targetText. */
++    void sendReply(const QString &text, int eventId, const QString &targetToken,
++                   const QString &targetSender, const QString &targetText);
+ 
+ signals:
+     void stateChanged(int newState);
+diff --git a/src/replyparts.cpp b/src/replyparts.cpp
+new file mode 100644
+index 0000000..7c00c1b
+--- /dev/null
++++ b/src/replyparts.cpp
+@@ -0,0 +1,20 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "replyparts.h"
++
++#include <QDBusVariant>
++
++Tp::MessagePartList replying(Tp::MessagePartList parts, const QString &targetToken,
++                             const QString &targetSender, const QString &targetText)
++{
++    if (parts.isEmpty())
++        parts << Tp::MessagePart();
++    Tp::MessagePart &header = parts.first();
++    header.insert(QStringLiteral("x-reply-to"), QDBusVariant(targetToken));
++    if (!targetSender.isEmpty())
++        header.insert(QStringLiteral("x-reply-to-sender"), QDBusVariant(targetSender));
++    header.insert(QStringLiteral("x-reply-to-text"), QDBusVariant(targetText));
++    return parts;
++}
+diff --git a/src/replyparts.h b/src/replyparts.h
+new file mode 100644
+index 0000000..045f545
+--- /dev/null
++++ b/src/replyparts.h
+@@ -0,0 +1,18 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef REPLYPARTS_H
++#define REPLYPARTS_H
++
++#include <TelepathyQt/Types>
++
++/* The message, as our reply to another: its header names the message
++ * replied to by its token (x-reply-to), its sender's ID (x-reply-to-sender,
++ * none for our own message) and its text (x-reply-to-text). Telepathy has
++ * no reply keys: connection managers that know these send a reply, others
++ * the message alone. */
++Tp::MessagePartList replying(Tp::MessagePartList parts, const QString &targetToken,
++                             const QString &targetSender, const QString &targetText);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index b530328..023dab4 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -24,6 +24,7 @@ SOURCES += plugin.cpp \
+     smssender.cpp \
+     roomtarget.cpp \
+     reactionparts.cpp \
++    replyparts.cpp \
+     typingcontacts.cpp
+ 
+ HEADERS += accountsmodel.h \
+@@ -35,6 +36,7 @@ HEADERS += accountsmodel.h \
+     smssender.h \
+     roomtarget.h \
+     reactionparts.h \
++    replyparts.h \
+     typingcontacts.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 068d58c..c31e6fc 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index 4618b71..f4df2be 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -13,6 +13,9 @@
+            <case manual="false" name="reactionparts">
+                <step>/opt/tests/@PACKAGENAME@/tst_reactionparts</step>
+            </case>
++           <case manual="false" name="replyparts">
++               <step>/opt/tests/@PACKAGENAME@/tst_replyparts</step>
++           </case>
+        </set>
+    </suite>
+ </testdefinition>
+diff --git a/tests/tst_replyparts/tst_replyparts.cpp b/tests/tst_replyparts/tst_replyparts.cpp
+new file mode 100644
+index 0000000..323aa64
+--- /dev/null
++++ b/tests/tst_replyparts/tst_replyparts.cpp
+@@ -0,0 +1,56 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include <QtTest>
++
++#include "replyparts.h"
++
++namespace {
++QVariant field(const Tp::MessagePart &part, const char *key)
++{
++    return part.value(QLatin1String(key)).variant();
++}
++
++Tp::MessagePartList message()
++{
++    Tp::MessagePart header;
++    header.insert(QStringLiteral("x-commhistory-event-id"), QDBusVariant(42));
++    Tp::MessagePart body;
++    body.insert(QStringLiteral("content"), QDBusVariant(QStringLiteral("Yes")));
++    return Tp::MessagePartList() << header << body;
++}
++}
++
++class tst_ReplyParts : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // The header names the message replied to by its token, its sender and
++    // its text; the message is otherwise as it was.
++    void aReplyNamesTheMessageItQuotes()
++    {
++        const Tp::MessagePartList parts = replying(message(), QStringLiteral("t1"),
++                                                   QStringLiteral("alice"), QStringLiteral("Lunch?"));
++
++        QCOMPARE(parts.size(), 2);
++        QCOMPARE(field(parts.first(), "x-commhistory-event-id").toInt(), 42);
++        QCOMPARE(field(parts.first(), "x-reply-to").toString(), QStringLiteral("t1"));
++        QCOMPARE(field(parts.first(), "x-reply-to-sender").toString(), QStringLiteral("alice"));
++        QCOMPARE(field(parts.first(), "x-reply-to-text").toString(), QStringLiteral("Lunch?"));
++        QCOMPARE(field(parts.at(1), "content").toString(), QStringLiteral("Yes"));
++    }
++
++    // Our own message has no sender in the history: the reply names none.
++    void aReplyToOurMessageNamesNoSender()
++    {
++        const Tp::MessagePartList parts =
++            replying(message(), QStringLiteral("t1"), QString(), QStringLiteral("Lunch?"));
++
++        QVERIFY(!parts.first().contains(QStringLiteral("x-reply-to-sender")));
++    }
++};
++
++QTEST_GUILESS_MAIN(tst_ReplyParts)
++#include "tst_replyparts.moc"
+diff --git a/tests/tst_replyparts/tst_replyparts.pro b/tests/tst_replyparts/tst_replyparts.pro
+new file mode 100644
+index 0000000..4a38550
+--- /dev/null
++++ b/tests/tst_replyparts/tst_replyparts.pro
+@@ -0,0 +1,10 @@
++include(../common.pri)
++TARGET = tst_replyparts
++
++CONFIG += link_pkgconfig
++PKGCONFIG += TelepathyQt5
++
++SOURCES += tst_replyparts.cpp
++
++SOURCES += ../../src/replyparts.cpp
++HEADERS += ../../src/replyparts.h
+-- 
+2.56.1
+

@@ -1,0 +1,190 @@
+From c3ce2323600a2100fe6d4b018f4819ab19f4fde5 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 21:56:34 +0200
+Subject: [PATCH] Keep our sent reactions on the message they react to
+
+A sent message bringing a reaction (x-reaction-to) is kept on that
+message under the account's own ID, as one made on another device, and
+stores no message of its own. x-reaction-removed takes the emoji away.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/reactions.cpp                             |  5 +-
+ src/reactions.h                               |  7 ++-
+ src/textchannellistener.cpp                   | 12 ++++
+ tests/ut_reactions/ut_reactions.cpp           | 11 ++++
+ .../ut_textchannellistener.cpp                | 61 +++++++++++++++++++
+ .../ut_textchannellistener.h                  |  1 +
+ 6 files changed, 93 insertions(+), 4 deletions(-)
+
+diff --git a/src/reactions.cpp b/src/reactions.cpp
+index ab5db10..a3fc6c7 100644
+--- a/src/reactions.cpp
++++ b/src/reactions.cpp
+@@ -20,6 +20,7 @@ namespace {
+ const QString REACTIONS = QStringLiteral("reactions");
+ const QString REACTION_TO = QStringLiteral("x-reaction-to");
+ const QString REACTION = QStringLiteral("x-reaction");
++const QString REACTION_REMOVED = QStringLiteral("x-reaction-removed");
+ 
+ QString headerText(const Tp::MessagePart &header, const QString &key)
+ {
+@@ -29,7 +30,9 @@ QString headerText(const Tp::MessagePart &header, const QString &key)
+ 
+ Reaction reactionOf(const Tp::MessagePart &header)
+ {
+-    return Reaction{headerText(header, REACTION_TO), headerText(header, REACTION)};
++    const bool removed = header.value(REACTION_REMOVED).variant().toBool();
++    return Reaction{headerText(header, REACTION_TO),
++                    removed ? QString() : headerText(header, REACTION)};
+ }
+ 
+ CommHistory::Event reactedTo(CommHistory::Event target, const QString &reactor,
+diff --git a/src/reactions.h b/src/reactions.h
+index f02e433..7b41edf 100644
+--- a/src/reactions.h
++++ b/src/reactions.h
+@@ -17,9 +17,10 @@
+ 
+ namespace RTComLogger {
+ 
+-// A reaction a received message brings: its header's "x-reaction-to" names
+-// the message reacted to by its token, "x-reaction" the emoji, empty when
+-// the reaction is taken away. The target is empty for any other message.
++// A reaction a message brings: its header's "x-reaction-to" names the
++// message reacted to by its token, "x-reaction" the emoji, empty when the
++// reaction is taken away, as is one with "x-reaction-removed" (which names
++// the emoji taken away). The target is empty for any other message.
+ struct Reaction
+ {
+     QString target;
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index aa1dfa2..58415e5 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -1381,6 +1381,18 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+     if (remoteUid.isEmpty())
+         qCritical() << "Empty target id";
+ 
++    // Our reaction is kept on its message, under the account's own ID, and
++    // is no message of its own.
++    const Reaction reaction = reactionOf(message.header());
++    if (!reaction.target.isEmpty()) {
++        CommHistory::Event target = latestForToken(reaction.target, {});
++        if (target.isValid()) {
++            target = reactedTo(target, m_Account->normalizedName(), reaction.emoji);
++            saveMessage(target);
++        }
++        return;
++    }
++
+     int existingEventId = message.header().value("x-commhistory-event-id", QDBusVariant(-1)).variant().toInt();
+     qCDebug(lcCommhistoryd) << "Handling sent message: " << m_Account->objectPath() << "->" << remoteUid << messageText;
+ 
+diff --git a/tests/ut_reactions/ut_reactions.cpp b/tests/ut_reactions/ut_reactions.cpp
+index c2ae129..a554fc7 100644
+--- a/tests/ut_reactions/ut_reactions.cpp
++++ b/tests/ut_reactions/ut_reactions.cpp
+@@ -90,6 +90,17 @@ private slots:
+         QCOMPARE(reaction.emoji, QStringLiteral("👍"));
+     }
+ 
++    // Ours is taken away by naming its emoji, as Signal does.
++    void aRemovedReactionTakesItsEmojiAway()
++    {
++        const Reaction reaction = reactionOf(header({{QStringLiteral("x-reaction-to"), QStringLiteral("t1")},
++                                                     {QStringLiteral("x-reaction"), QStringLiteral("👍")},
++                                                     {QStringLiteral("x-reaction-removed"), true}}));
++
++        QCOMPARE(reaction.target, QStringLiteral("t1"));
++        QCOMPARE(reaction.emoji, QString());
++    }
++
+     // Any other message brings none.
+     void otherMessagesBringNoReaction()
+     {
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.cpp b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+index 113a4e0..010f012 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.cpp
++++ b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+@@ -1435,4 +1435,65 @@ void Ut_TextChannelListener::ownReactions()
+     QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), line);
+ }
+ 
++// Our reaction sent from here is kept on its message, as ours, and is no
++// message of its own.
++void Ut_TextChannelListener::sentReactions()
++{
++    const QString self = QStringLiteral("me@example.com");
++    Tp::ConnectionPtr conn(new Tp::Connection());
++    conn->ut_setIsReady(true);
++    Tp::AccountPtr acc(new Tp::Account(conn, IM_ACCOUNT_PATH));
++    acc->ut_setNormalizedName(self);
++    Tp::ChannelPtr ch(new Tp::TextChannel(IM_CHANNEL_PATH));
++    ch->ut_setIsRequested(true);
++    ch->ut_setTargetHandleType(Tp::HandleTypeContact);
++    ch->ut_setTargetHandle(TARGET_HANDLE);
++    QVariantMap immProp;
++    immProp.insert(TELEPATHY_INTERFACE_CHANNEL ".TargetID", IM_USERNAME);
++    ch->ut_setImmutableProperties(immProp);
++    ch->ut_setConnection(conn);
++
++    Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++    TextChannelListener tcl(acc, ch, ctx);
++    waitInvocationContext(ctx, 5000);
++    QVERIFY(ctx->isFinished());
++    QVERIFY(!ctx->isError());
++
++    QSignalSpy eventCommitted(&tcl.eventModel(), SIGNAL(eventsCommitted(const QList<CommHistory::Event>&, bool)));
++    auto send = [&](const QString &sentToken, const QVariantMap &headers, const QString &text) {
++        Tp::MessagePartList parts{Tp::MessagePart()};
++        for (auto i = headers.constBegin(); i != headers.constEnd(); ++i)
++            parts[0].insert(i.key(), QDBusVariant(i.value()));
++        if (!text.isEmpty()) {
++            Tp::MessagePart body;
++            body.insert(QStringLiteral("content-type"), QDBusVariant(QStringLiteral("text/plain")));
++            body.insert(QStringLiteral("content"), QDBusVariant(text));
++            parts << body;
++        }
++        eventCommitted.clear();
++        Tp::TextChannelPtr::dynamicCast(ch)->ut_sendMessage(Tp::Message(parts), Tp::MessageSendingFlags(),
++                                                           sentToken);
++        return waitSignal(eventCommitted, 5000);
++    };
++    auto reaction = [](const QString &token, bool removed) {
++        return QVariantMap{{QStringLiteral("x-reaction-to"), token},
++                           {QStringLiteral("x-reaction"), QStringLiteral("👍")},
++                           {QStringLiteral("x-reaction-removed"), removed}};
++    };
++
++    const QString token = QUuid::createUuid().toString();
++    QVERIFY(send(token, QVariantMap(), QStringLiteral("Lunch?")));
++    const int target = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId();
++
++    QVERIFY(send(QUuid::createUuid().toString(), reaction(token, false), QString()));
++    QTRY_COMPARE(fetchEvent(target).extraProperty(QStringLiteral("reactions")).toString(),
++                 QStringLiteral("{\"%1\":\"👍\"}").arg(self));
++    QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), target);
++
++    QVERIFY(send(QUuid::createUuid().toString(), reaction(token, true), QString()));
++    QTRY_COMPARE(fetchEvent(target).extraProperty(QStringLiteral("reactions")).toString(),
++                 QString());
++    QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), target);
++}
++
+ QTEST_MAIN(Ut_TextChannelListener)
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.h b/tests/ut_textchannellistener/ut_textchannellistener.h
+index 2f9725e..f57f80d 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.h
++++ b/tests/ut_textchannellistener/ut_textchannellistener.h
+@@ -61,6 +61,7 @@ private Q_SLOTS:
+     void reactions();
+     void reactionsInOnePass();
+     void ownReactions();
++    void sentReactions();
+ 
+ private:
+     CommHistory::Group fetchGroup(const QString &localUid, const QString &remoteUid, bool wait);
+-- 
+2.56.1
+

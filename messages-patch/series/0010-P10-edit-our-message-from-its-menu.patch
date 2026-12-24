@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 22:50:55 +0200
+Subject: [PATCH] P10: edit our message from its menu
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/ConversationPage.qml          | 35 +++++++++++++++++++++++++----
+ pages/common/MessageChannel.qml     | 29 ++++++++++++++++++++++++
+ pages/conversation/MessagesView.qml |  7 ++++++
+ 3 files changed, 67 insertions(+), 4 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/ConversationPage.qml b/usr/share/jolla-messages/pages/ConversationPage.qml
+index cfda9b1..9774017 100644
+--- a/usr/share/jolla-messages/pages/ConversationPage.qml
++++ b/usr/share/jolla-messages/pages/ConversationPage.qml
+@@ -158,15 +158,33 @@ Page {
+                 visible: !smsDisabledBanner.active
+             }
+ 
+-            // The message being replied to, above the reply.
++            // The message being edited goes back to the editor.
++            Connections {
++                target: conversation.message
++                onEditingChanged: {
++                    if (conversation.message.editing) {
++                        textInput.text = conversation.message.editing.text
++                        textInput.cursorPosition = textInput.text.length
++                        textInput.forceActiveFocus()
++                    }
++                }
++            }
++
++            // The message being replied to, or edited, above the editor;
++            // tapping it gives up the reply or the edit.
+             BackgroundItem {
+                 id: replyBar
+ 
+                 y: smsDisabledBanner.active ? smsDisabledBanner.height : accountErrors.height
+                 width: parent.width
+                 height: visible ? Theme.itemSizeSmall : 0
+-                visible: conversation.message.replyTo !== null
+-                onClicked: conversation.message.replyTo = null
++                visible: conversation.message.replyTo !== null || conversation.message.editing !== null
++                onClicked: {
++                    if (conversation.message.editing)
++                        textInput.text = ""
++                    conversation.message.replyTo = null
++                    conversation.message.editing = null
++                }
+ 
+                 Label {
+                     anchors {
+@@ -180,6 +198,13 @@ Page {
+                     color: Theme.secondaryHighlightColor
+                     font.pixelSize: Theme.fontSizeExtraSmall
+                     text: {
++                        var edited = conversation.message.editing
++                        if (edited) {
++                            //% "Editing"
++                            var editingText = qsTrId("messages-la-editing")
++                            return (editingText === "messages-la-editing" ? "Editing" : editingText)
++                                    + ": " + edited.text.split(/\s+/).join(" ")
++                        }
+                         var quote = conversation.message.replyTo
+                         if (!quote)
+                             return ""
+@@ -215,7 +240,9 @@ Page {
+                         return
+                     }
+                     saveDraftState()
+-                    if (conversation.message.replyTo)
++                    if (conversation.message.editing)
++                        conversation.message.sendEdit(text)
++                    else if (conversation.message.replyTo)
+                         conversation.message.sendReply(text)
+                     else
+                         conversation.message.sendMessage(text)
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index 4e6cdac..df5259f 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -22,6 +22,8 @@ QtObject {
+     // The message our next one replies to: { token, sender (empty for ours),
+     // name, text }, or null.
+     property var replyTo: null
++    // Our message the next one edits: { token, text }, or null.
++    property var editing: null
+ 
+     property MmsHelper _mmsHelper: MmsHelper { }
+     property bool _sendInProgress
+@@ -31,6 +33,7 @@ QtObject {
+ 
+     function clear() {
+         replyTo = null
++        editing = null
+         localUid = ""
+         remoteUids = [ ]
+         channels = [ ]
+@@ -56,6 +59,7 @@ QtObject {
+         }
+ 
+         replyTo = null
++        editing = null
+         remoteUids = [ remote ]
+         groupId = (group === undefined) ? -1 : group
+         updateChannel(local)
+@@ -148,10 +152,35 @@ QtObject {
+         return text || ""
+     }
+ 
++    // Whether our event can still be edited: Signal takes edits for a day.
++    function canEdit(event) {
++        return channels.length === 1 && !isSMS && !!event && !!event.messageToken
++                && event.direction === CommHistory.Outbound
++                && (Date.now() - event.startTime.getTime()) < 24 * 60 * 60 * 1000
++    }
++
++    // Start editing our event: its text goes back to the editor.
++    function startEdit(event) {
++        if (!canEdit(event))
++            return
++        replyTo = null
++        editing = { token: event.messageToken, text: ownText(event.freeText) }
++    }
++
++    // Our edit, which the history keeps in place of the message's text.
++    function sendEdit(text) {
++        var target = editing
++        editing = null
++        if (!target || channels.length !== 1)
++            return
++        channels[0].sendEdit(text, target.token)
++    }
++
+     // Start a reply to the event, by its sender's name ("" for ours).
+     function startReply(event, name) {
+         if (channels.length !== 1 || !event.messageToken)
+             return
++        editing = null
+         replyTo = {
+             token: event.messageToken,
+             sender: event.direction === CommHistory.Inbound ? event.remoteUid : "",
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index 089b4e4..6af7807 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -264,6 +264,13 @@ SilicaListView {
+                                                                     : menu.parent.modelData.remoteUid))
+             }
+ 
++            MenuItem {
++                visible: menu.parent && conversation.message.canEdit(menu.parent.modelData)
++                //% "Edit"
++                text: qsTrId("messages-me-edit") === "messages-me-edit" ? "Edit" : qsTrId("messages-me-edit")
++                onClicked: conversation.message.startEdit(menu.parent.modelData)
++            }
++
+             MenuItem {
+                 id: retryItem
+ 

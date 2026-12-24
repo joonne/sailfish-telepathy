@@ -1,0 +1,230 @@
+From 4eb1dd1403fa2860b0635b9f1029e837ecad4344 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 22:50:55 +0200
+Subject: [PATCH] Let a conversation send our edit of a message
+
+sendEdit() sends the text superseding our message with this token.
+Messages without a history event (edits, reactions) no longer warn of
+the missing event.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp           | 12 +++++++---
+ src/conversationchannel.h             |  3 +++
+ src/editparts.cpp                     | 15 ++++++++++++
+ src/editparts.h                       | 14 ++++++++++++
+ src/src.pro                           |  2 ++
+ tests/tests.pro                       |  2 +-
+ tests/tests.xml.in                    |  3 +++
+ tests/tst_editparts/tst_editparts.cpp | 33 +++++++++++++++++++++++++++
+ tests/tst_editparts/tst_editparts.pro | 10 ++++++++
+ 9 files changed, 90 insertions(+), 4 deletions(-)
+ create mode 100644 src/editparts.cpp
+ create mode 100644 src/editparts.h
+ create mode 100644 tests/tst_editparts/tst_editparts.cpp
+ create mode 100644 tests/tst_editparts/tst_editparts.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index d069ac9..1a1e136 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "conversationchannel.h"
+ #include "channelmanager.h"
++#include "editparts.h"
+ #include "reactionparts.h"
+ #include "replyparts.h"
+ #include "roomtarget.h"
+@@ -331,14 +332,12 @@ void ConversationChannel::setChatState(ChatState state)
+ }
+ 
+ namespace {
+-// A text message, naming the event it is stored as.
++// A text message, naming the event it is stored as, if any.
+ Tp::MessagePartList textParts(const QString &text, int eventId)
+ {
+     Tp::MessagePart header;
+     if (eventId >= 0)
+         header.insert("x-commhistory-event-id", QDBusVariant(eventId));
+-    else
+-        qWarning() << "No event Id in message!";
+ 
+     Tp::MessagePart body;
+     body.insert("content-type", QDBusVariant(QLatin1String("text/plain")));
+@@ -357,8 +356,15 @@ void ConversationChannel::sendReply(const QString &text, int eventId, const QStr
+                 eventId, false);
+ }
+ 
++void ConversationChannel::sendEdit(const QString &text, const QString &targetToken)
++{
++    sendMessage(superseding(textParts(text, -1), targetToken), -1, false);
++}
++
+ void ConversationChannel::sendMessage(const QString &text, int eventId)
+ {
++    if (eventId < 0)
++        qWarning() << "No event Id in message!";
+     sendMessage(textParts(text, eventId), eventId, false);
+ }
+ 
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 4fff0cd..c6dea8b 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -111,6 +111,9 @@ public slots:
+      * is targetText. */
+     void sendReply(const QString &text, int eventId, const QString &targetToken,
+                    const QString &targetSender, const QString &targetText);
++    /* Sends the text as our edit of our message with this token, which the
++     * history keeps: the edit stores no message of its own. */
++    void sendEdit(const QString &text, const QString &targetToken);
+ 
+ signals:
+     void stateChanged(int newState);
+diff --git a/src/editparts.cpp b/src/editparts.cpp
+new file mode 100644
+index 0000000..fc89268
+--- /dev/null
++++ b/src/editparts.cpp
+@@ -0,0 +1,15 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "editparts.h"
++
++#include <QDBusVariant>
++
++Tp::MessagePartList superseding(Tp::MessagePartList parts, const QString &targetToken)
++{
++    if (parts.isEmpty())
++        parts << Tp::MessagePart();
++    parts.first().insert(QStringLiteral("supersedes"), QDBusVariant(targetToken));
++    return parts;
++}
+diff --git a/src/editparts.h b/src/editparts.h
+new file mode 100644
+index 0000000..3973938
+--- /dev/null
++++ b/src/editparts.h
+@@ -0,0 +1,14 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef EDITPARTS_H
++#define EDITPARTS_H
++
++#include <TelepathyQt/Types>
++
++/* The message, as our edit of the message with this token: Telepathy's
++ * supersedes header names it. */
++Tp::MessagePartList superseding(Tp::MessagePartList parts, const QString &targetToken);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 023dab4..6683fa9 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -23,6 +23,7 @@ SOURCES += plugin.cpp \
+     declarativeaccount.cpp \
+     smssender.cpp \
+     roomtarget.cpp \
++    editparts.cpp \
+     reactionparts.cpp \
+     replyparts.cpp \
+     typingcontacts.cpp
+@@ -35,6 +36,7 @@ HEADERS += accountsmodel.h \
+     declarativeaccount.h \
+     smssender.h \
+     roomtarget.h \
++    editparts.h \
+     reactionparts.h \
+     replyparts.h \
+     typingcontacts.h
+diff --git a/tests/tests.pro b/tests/tests.pro
+index c31e6fc..431a361 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index f4df2be..205ad7d 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -16,6 +16,9 @@
+            <case manual="false" name="replyparts">
+                <step>/opt/tests/@PACKAGENAME@/tst_replyparts</step>
+            </case>
++           <case manual="false" name="editparts">
++               <step>/opt/tests/@PACKAGENAME@/tst_editparts</step>
++           </case>
+        </set>
+    </suite>
+ </testdefinition>
+diff --git a/tests/tst_editparts/tst_editparts.cpp b/tests/tst_editparts/tst_editparts.cpp
+new file mode 100644
+index 0000000..f0be6ea
+--- /dev/null
++++ b/tests/tst_editparts/tst_editparts.cpp
+@@ -0,0 +1,33 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include <QtTest>
++
++#include "editparts.h"
++
++class tst_EditParts : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // The edit names the message it supersedes by its token, with
++    // Telepathy's own header; the message is otherwise as it was.
++    void anEditSupersedesItsMessage()
++    {
++        Tp::MessagePart body;
++        body.insert(QStringLiteral("content"), QDBusVariant(QStringLiteral("hi again")));
++
++        const Tp::MessagePartList parts =
++            superseding(Tp::MessagePartList() << Tp::MessagePart() << body, QStringLiteral("t1"));
++
++        QCOMPARE(parts.size(), 2);
++        QCOMPARE(parts.first().value(QStringLiteral("supersedes")).variant().toString(),
++                 QStringLiteral("t1"));
++        QCOMPARE(parts.at(1).value(QStringLiteral("content")).variant().toString(),
++                 QStringLiteral("hi again"));
++    }
++};
++
++QTEST_GUILESS_MAIN(tst_EditParts)
++#include "tst_editparts.moc"
+diff --git a/tests/tst_editparts/tst_editparts.pro b/tests/tst_editparts/tst_editparts.pro
+new file mode 100644
+index 0000000..835adc0
+--- /dev/null
++++ b/tests/tst_editparts/tst_editparts.pro
+@@ -0,0 +1,10 @@
++include(../common.pri)
++TARGET = tst_editparts
++
++CONFIG += link_pkgconfig
++PKGCONFIG += TelepathyQt5
++
++SOURCES += tst_editparts.cpp
++
++SOURCES += ../../src/editparts.cpp
++HEADERS += ../../src/editparts.h
+-- 
+2.56.1
+

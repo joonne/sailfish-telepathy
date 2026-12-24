@@ -4,7 +4,7 @@ Name:       nemo-qml-plugin-messages-internal-qt5
 Summary:    QML plugin for internal messages functionality
 Version:    0.1.32
 # Above Jolla's 0.1.32-1.8.1.jolla so it replaces the installed build.
-Release:    1.8.1.5
+Release:    1.8.1.6
 License:    BSD
 URL:        https://github.com/sailfishos/nemo-qml-plugin-messages
 # Sailfish OS upstream, tag 0.1.32.
@@ -14,6 +14,9 @@ Patch0:     0001-Reply-to-chat-rooms-through-room-channels.patch
 Patch1:     0002-Tell-who-is-typing-in-a-conversation-and-let-it-tell.patch
 Patch2:     0003-Tell-our-own-chat-state-apart-by-the-self-handle.patch
 Patch3:     0004-Ask-for-the-conversation-s-channel-when-we-start-typ.patch
+Patch4:     0005-Let-a-conversation-send-our-reaction-to-a-message.patch
+Patch5:     0006-Let-a-conversation-send-our-reply-to-a-message.patch
+Patch6:     0007-Let-a-conversation-send-our-edit-of-a-message.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Contacts)
@@ -41,6 +44,10 @@ Requires:   %{name} = %{version}-%{release}
 
 %check
 ./tests/tst_roomtarget/tst_roomtarget
+./tests/tst_typingcontacts/tst_typingcontacts
+./tests/tst_reactionparts/tst_reactionparts
+./tests/tst_replyparts/tst_replyparts
+./tests/tst_editparts/tst_editparts
 
 %install
 %qmake_install
