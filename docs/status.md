@@ -1,6 +1,6 @@
 # Status and parity plan
 
-**Status:** 2026-12-23. Update this page when a feature lands or a device check passes.
+**Status:** 2026-12-24. Update this page when a feature lands or a device check passes.
 
 ## Signal and Telegram side by side
 
@@ -207,6 +207,16 @@ Decided 2026-12-21: registering as the main device stays the main route, but Sai
 8. **S5a, telepathy-signal 81 (presage fork ddc354f): people found by their accounts** — the main phone's contacts bring almost no profile keys (3 of 24); Signal keeps them in the Storage Service. Without them a lookup finds a number only by its phone number identity, and a message sent on the main phone opened a second, unnamed chat. A linked device now reads the keys there on connecting and when the main phone says its storage changed, then looks the numbers up again, and the chats join.
 
 The Messages patch is marked compatible with 5.2.0.23 (release 3): Messages is unchanged there and the patch applies cleanly.
+
+### Reacting, replying and editing from the phone, C1 and E1–E4
+
+Built 2026-12-24 after 0.3.0 and tested one at a time on the phones.
+
+1. **C1, libcommhistory 1.22.2.5 (patch 0004): group names on the cover** — checked on the phone: the cover names a group by its title.
+2. **E1, reactions (Messages patch 0.2.0-2 P8, nemo-qml-plugin-messages 1.8.1.6, commhistoryd 1.17.4.16, telepathy-signal 82, tdlib-purple 26, telepathy-haze 22)** — checked on the phone for Signal and Telegram: a message's menu gives and takes away our reaction, it shows under the message and on Desktop, our own messages included. Known limitation, not fixed: a reaction, reply or edit goes through the account the conversation sends with, so with someone on both networks, switch to the message's own account first; otherwise it is refused without a word.
+3. **E2, replies (P9)** — not tested yet.
+4. **E3, edits (P10)** — not tested yet.
+5. **E4, Telegram's own token for a sent message (tdlib-purple 26, telepathy-haze 22, commhistoryd 1.17.4.16)** — not tested yet.
 
 ## Order
 
