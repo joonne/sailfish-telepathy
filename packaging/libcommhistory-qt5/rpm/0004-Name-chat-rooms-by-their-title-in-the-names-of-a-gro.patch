@@ -1,0 +1,146 @@
+From 71631fc3f231230248b719c5c38c704c69e0a6f4 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 23 Dec 2026 23:09:32 +0200
+Subject: [PATCH] Name chat rooms by their title in the names of a group
+
+A conversation's display names, which the cover and other views show,
+named a chat room by its members, or by nothing, never by the room's own
+title. A room now goes by its title there, as in the conversation list.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/contactgroup.cpp                          | 13 +++++++--
+ src/grouprecipients.cpp                       |  9 ++++++
+ src/grouprecipients_p.h                       |  6 ++++
+ .../grouprecipientstest.cpp                   | 28 +++++++++++++++++++
+ 4 files changed, 53 insertions(+), 3 deletions(-)
+
+diff --git a/src/contactgroup.cpp b/src/contactgroup.cpp
+index 02b7027..a6b4c59 100644
+--- a/src/contactgroup.cpp
++++ b/src/contactgroup.cpp
+@@ -24,6 +24,7 @@
+ #include "updatesemitter.h"
+ #include "databaseio.h"
+ #include "debug_p.h"
++#include "grouprecipients_p.h"
+ 
+ namespace CommHistory {
+ 
+@@ -64,6 +65,12 @@ public:
+ 
+ using namespace CommHistory;
+ 
++static QStringList displayNamesOf(GroupObject *group)
++{
++    return groupDisplayNames(group->chatType(),
++                             group->chatName(), group->recipients());
++}
++
+ ContactGroupPrivate::ContactGroupPrivate(ContactGroup *q)
+     : q_ptr(q)
+     , startTimeT(0)
+@@ -239,7 +246,7 @@ void ContactGroupPrivate::recalculate()
+         /* Because of the mechanics of hasSameContacts, these values must be the
+          * same for all groups, so we can just use the first. */
+         uContactIds = groups[0]->recipients().contactIds();
+-        uDisplayNames = groups[0]->recipients().displayNames();
++        uDisplayNames = displayNamesOf(groups[0]);
+ 
+         /* Set the initial subscriberIdentity, to be updated to most recent event value. */
+         uSubscriberIdentity = groups[0]->subscriberIdentity();
+@@ -257,7 +264,7 @@ void ContactGroupPrivate::includeGroup(GroupObject *group)
+ 
+     // See if this group changes any collective properties
+     QList<int> uContactIds(firstGroup ? group->recipients().contactIds() : contactIds);
+-    QStringList uDisplayNames(firstGroup ? group->recipients().displayNames() : displayNames);
++    QStringList uDisplayNames(firstGroup ? displayNamesOf(group) : displayNames);
+     quint32 uStartTimeT = startTimeT, uEndTimeT = endTimeT, uLastModifiedT = lastModifiedT;
+     int uUnreadMessages = unreadMessages;
+     QString uSubscriberIdentity = group->subscriberIdentity();
+@@ -287,7 +294,7 @@ QStringList ContactGroup::displayNames() const
+ 
+     // We need our groups resolved to give (asynchronously) the correct result
+     const_cast<ContactGroupPrivate *>(d)->resolve();
+-    return d->groups[0]->recipients().displayNames();
++    return displayNamesOf(d->groups[0]);
+ }
+ 
+ QDateTime ContactGroup::startTime() const
+diff --git a/src/grouprecipients.cpp b/src/grouprecipients.cpp
+index 66d0ce3..bae750d 100644
+--- a/src/grouprecipients.cpp
++++ b/src/grouprecipients.cpp
+@@ -30,4 +30,13 @@ RecipientList groupRecipientsWithEvent(Group::ChatType chatType,
+     return RecipientList(groupRecipients).unite(eventRecipients);
+ }
+ 
++QStringList groupDisplayNames(Group::ChatType chatType,
++                              const QString &chatName,
++                              const RecipientList &recipients)
++{
++    if (chatType == Group::ChatTypeRoom && !chatName.isEmpty())
++        return QStringList() << chatName;
++    return recipients.displayNames();
++}
++
+ }
+diff --git a/src/grouprecipients_p.h b/src/grouprecipients_p.h
+index edc1593..8bf8011 100644
+--- a/src/grouprecipients_p.h
++++ b/src/grouprecipients_p.h
+@@ -31,6 +31,12 @@ RecipientList groupRecipientsWithEvent(Group::ChatType chatType,
+                                        const RecipientList &groupRecipients,
+                                        const RecipientList &eventRecipients);
+ 
++/* The names a group shows. A room with a name, such as a group chat's
++ * title, shows it: no contact matches the room's own id. */
++QStringList groupDisplayNames(Group::ChatType chatType,
++                              const QString &chatName,
++                              const RecipientList &recipients);
++
+ }
+ 
+ #endif
+diff --git a/tests/ut_grouprecipients/grouprecipientstest.cpp b/tests/ut_grouprecipients/grouprecipientstest.cpp
+index 0c7a0b7..4ad7de0 100644
+--- a/tests/ut_grouprecipients/grouprecipientstest.cpp
++++ b/tests/ut_grouprecipients/grouprecipientstest.cpp
+@@ -37,6 +37,34 @@ private slots:
+         QCOMPARE(groupRecipientsWithEvent(Group::ChatTypeP2P, first, second),
+                  RecipientList(first).unite(second));
+     }
++
++    // A room is named by its name, such as a group's title: no contact
++    // matches the room's own id, which its recipient would show.
++    void aNamedRoomShowsItsName()
++    {
++        const RecipientList room(Recipient(account, QStringLiteral("room")));
++
++        QCOMPARE(groupDisplayNames(Group::ChatTypeRoom, QStringLiteral("Book club"), room),
++                 QStringList() << QStringLiteral("Book club"));
++    }
++
++    void anUnnamedRoomShowsItsRecipient()
++    {
++        const RecipientList room(Recipient(account, QStringLiteral("room")));
++
++        QCOMPARE(groupDisplayNames(Group::ChatTypeRoom, QString(), room), room.displayNames());
++    }
++
++    void otherGroupsShowTheirRecipientsEvenWithAName()
++    {
++        const RecipientList people = RecipientList(Recipient(account, QStringLiteral("first")))
++                                         .unite(RecipientList(Recipient(account, QStringLiteral("second"))));
++
++        QCOMPARE(groupDisplayNames(Group::ChatTypeP2P, QStringLiteral("A name"), people),
++                 people.displayNames());
++        QCOMPARE(groupDisplayNames(Group::ChatTypeUnnamed, QStringLiteral("A name"), people),
++                 people.displayNames());
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(GroupRecipientsTest)
+-- 
+2.56.1
+
