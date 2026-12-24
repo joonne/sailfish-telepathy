@@ -214,7 +214,7 @@ Built 2026-12-24 after 0.3.0 and tested one at a time on the phones.
 
 1. **C1, libcommhistory 1.22.2.5 (patch 0004): group names on the cover** — checked on the phone: the cover names a group by its title.
 2. **E1, reactions (Messages patch 0.2.0-2 P8, nemo-qml-plugin-messages 1.8.1.6, commhistoryd 1.17.4.16, telepathy-signal 82, tdlib-purple 26, telepathy-haze 22)** — checked on the phone for Signal and Telegram: a message's menu gives and takes away our reaction, it shows under the message and on Desktop, our own messages included. Known limitation, not fixed: a reaction, reply or edit goes through the account the conversation sends with, so with someone on both networks, switch to the message's own account first; otherwise it is refused without a word.
-3. **E2, replies (P9)** — not tested yet.
+3. **E2, replies (P9)** — checked on the phone for Signal and Telegram: Reply in a message's menu shows the quote above the editor (tapping it gives up the reply), and the reply goes out as a real reply, to our own messages too. The phone keeps it as text quoting the message.
 4. **E3, edits (P10)** — not tested yet.
 5. **E4, Telegram's own token for a sent message (tdlib-purple 26, telepathy-haze 22, commhistoryd 1.17.4.16)** — not tested yet.
 
