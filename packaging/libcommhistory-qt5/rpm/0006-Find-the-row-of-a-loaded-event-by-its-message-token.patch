@@ -1,0 +1,115 @@
+From 840646c203a04b34f3bde9f09e9063fb81b767ca Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 20:44:17 +0200
+Subject: [PATCH] Find the row of a loaded event by its message token
+
+EventModel::findEventByToken() is findEvent() by message token, for a
+view to show the message another names, such as the one a reply quotes;
+eventByToken() uses it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/eventmodel.cpp                     | 12 ++++++++----
+ src/eventmodel.h                       |  9 +++++++++
+ tests/ut_eventmodel/eventmodeltest.cpp | 24 ++++++++++++++++++++++++
+ tests/ut_eventmodel/eventmodeltest.h   |  1 +
+ 4 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/src/eventmodel.cpp b/src/eventmodel.cpp
+index c701a6a..9cec657 100644
+--- a/src/eventmodel.cpp
++++ b/src/eventmodel.cpp
+@@ -375,15 +375,19 @@ QModelIndex EventModel::findEvent(int id) const
+     return d->findEvent(id);
+ }
+ 
+-QVariantMap EventModel::eventByToken(const QString &token) const
++QModelIndex EventModel::findEventByToken(const QString &token) const
+ {
+     Q_D(const EventModel);
+ 
+-    QVariantMap found;
+     if (token.isEmpty())
+-        return found;
++        return QModelIndex();
++    return d->findTokenRecursive(token, d->eventRootItem);
++}
+ 
+-    QModelIndex index = d->findTokenRecursive(token, d->eventRootItem);
++QVariantMap EventModel::eventByToken(const QString &token) const
++{
++    QVariantMap found;
++    QModelIndex index = findEventByToken(token);
+     if (!index.isValid())
+         return found;
+ 
+diff --git a/src/eventmodel.h b/src/eventmodel.h
+index 9150663..f34b4eb 100644
+--- a/src/eventmodel.h
++++ b/src/eventmodel.h
+@@ -171,6 +171,15 @@ public:
+      */
+     Q_INVOKABLE QVariantMap eventByToken(const QString &token) const;
+ 
++    /*!
++     * Find an existing event from the model by its message token, such as
++     * to show the message a reply quotes. No database queries are performed.
++     *
++     * \param token Message token.
++     * \return index of the event, invalid if not found.
++     */
++    Q_INVOKABLE QModelIndex findEventByToken(const QString &token) const;
++
+     /*!
+      * Set the model to tree mode or flat mode, if supported
+      * (implementation left to subclasses).
+diff --git a/tests/ut_eventmodel/eventmodeltest.cpp b/tests/ut_eventmodel/eventmodeltest.cpp
+index f4745f6..1509d3c 100644
+--- a/tests/ut_eventmodel/eventmodeltest.cpp
++++ b/tests/ut_eventmodel/eventmodeltest.cpp
+@@ -1437,6 +1437,30 @@ void EventModelTest::testEventByToken()
+     QVERIFY(model.eventByToken(QString()).isEmpty());
+ }
+ 
++// A view finds the row of the message another names, to show it
++void EventModelTest::testFindEventByToken()
++{
++    Event newEvent;
++    newEvent.setGroupId(group1.id());
++    newEvent.setType(Event::IMEvent);
++    newEvent.setDirection(Event::Inbound);
++    newEvent.setStartTime(QDateTime::currentDateTime().addSecs(9));
++    newEvent.setEndTime(newEvent.startTime());
++    newEvent.setLocalUid("/org/freedesktop/Telepathy/Account/gabble/jabber/dut_40localhost0");
++    newEvent.setRecipients(Recipient(newEvent.localUid(), "td@localhost"));
++    newEvent.setMessageToken("found-token");
++    QVERIFY(DatabaseIO::instance()->addEvent(newEvent));
++
++    SingleEventModel model;
++    QVERIFY(model.getEventById(newEvent.id()));
++    QModelIndex found = model.findEventByToken("found-token");
++    QVERIFY(found.isValid());
++    QCOMPARE(found.row(), 0);
++    QCOMPARE(found.data(EventModel::EventIdRole).toInt(), newEvent.id());
++    QVERIFY(!model.findEventByToken("other-token").isValid());
++    QVERIFY(!model.findEventByToken(QString()).isValid());
++}
++
+ void EventModelTest::testContactMatching_data()
+ {
+     QTest::addColumn<QString>("localId");
+diff --git a/tests/ut_eventmodel/eventmodeltest.h b/tests/ut_eventmodel/eventmodeltest.h
+index fcf005e..25ecb1d 100644
+--- a/tests/ut_eventmodel/eventmodeltest.h
++++ b/tests/ut_eventmodel/eventmodeltest.h
+@@ -55,6 +55,7 @@ private slots:
+     void testExtraProperties();
+     void testExtraPropertiesRole();
+     void testEventByToken();
++    void testFindEventByToken();
+     void testContactMatching_data();
+     void testContactMatching();
+     void testAddNonDigitRemoteId_data();
+-- 
+2.98.0
+

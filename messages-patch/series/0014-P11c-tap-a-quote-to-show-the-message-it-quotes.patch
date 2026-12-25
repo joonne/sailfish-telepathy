@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 20:58:58 +0200
+Subject: [PATCH] P11c: tap a quote to show the message it quotes
+
+Tapping a reply's quote scrolls to the quoted message, when it is loaded,
+and highlights it for a moment; holding it opens the reply's menu as
+before. Needs libcommhistory's EventModel::findEventByToken().
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 17 +++++++++++++++++
+ pages/conversation/MessagesView.qml      | 19 +++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 6f96cf8..30456e7 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -19,6 +19,10 @@ ListItem {
+     property string replyName
+     // The quote drawn for it: the text quoted, now, and its sender's name.
+     property var quote: ({ text: "", name: "" })
++    // Shown for a moment, as the message a tapped quote quotes.
++    property bool flash
++    // The quote was tapped, to show the message it quotes.
++    signal quoteClicked()
+     // The message's own text, without a quote line kept in it.
+     property string bodyText: modelData ? modelData.freeText : ""
+ 
+@@ -38,6 +42,13 @@ ListItem {
+         }
+     }
+ 
++    Rectangle {
++        anchors.fill: parent
++        color: Theme.highlightBackgroundColor
++        opacity: flash ? Theme.opacityFaint : 0
++        Behavior on opacity { FadeAnimation {} }
++    }
++
+     Image {
+         id: retryIcon
+ 
+@@ -102,6 +113,12 @@ ListItem {
+         height: visible ? quoteColumn.height + Theme.paddingSmall : 0
+         visible: reply !== null
+ 
++        MouseArea {
++            anchors.fill: parent
++            onClicked: message.quoteClicked()
++            onPressAndHold: message.openMenu()
++        }
++
+         Rectangle {
+             width: Theme.paddingSmall / 2
+             height: quoteColumn.height
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index e1ddc78..e49cffc 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -66,6 +66,23 @@ SilicaListView {
+         }
+     }
+ 
++    // The message a tapped quote quotes, shown for a moment; nothing when it
++    // is not loaded.
++    property string flashToken
++    function showQuoted(token) {
++        var index = messagesView.model.findEventByToken(token)
++        if (!index.valid)
++            return
++        messagesView.positionViewAtIndex(index.row, ListView.Center)
++        flashToken = token
++        flashTimer.restart()
++    }
++    Timer {
++        id: flashTimer
++        interval: 1000
++        onTriggered: messagesView.flashToken = ""
++    }
++
+     delegate: Item {
+         id: wrapper
+ 
+@@ -144,6 +161,8 @@ SilicaListView {
+                             && model.extraProperties
+                             ? (model.extraProperties.senderNickname || "") : ""
+                 reply: conversation.message.replyOf(model)
++                flash: messagesView.flashToken !== "" && model.messageToken === messagesView.flashToken
++                onQuoteClicked: messagesView.showQuoted(reply.token)
+                 quote: {
+                     messagesView.modelRevision
+                     return messagesView.quoteOf(reply)

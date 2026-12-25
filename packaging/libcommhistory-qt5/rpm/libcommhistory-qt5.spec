@@ -4,7 +4,7 @@ Name:       libcommhistory-qt5
 Summary:    Communications event history database API
 Version:    1.13.1
 # Above Jolla's 1.13.1-1.22.2.jolla so it replaces the installed build.
-Release:    1.22.2.6
+Release:    1.22.2.7
 License:    LGPLv2
 URL:        https://github.com/sailfishos/libcommhistory
 # Sailfish OS upstream, tag 1.13.1.
@@ -15,6 +15,7 @@ Patch1:     0002-Expose-an-event-s-extra-properties-to-views.patch
 Patch2:     0003-Name-chat-rooms-in-the-conversation-list.patch
 Patch3:     0004-Name-chat-rooms-by-their-title-in-the-names-of-a-gro.patch
 Patch4:     0005-Find-a-loaded-event-by-its-message-token-for-views.patch
+Patch5:     0006-Find-the-row-of-a-loaded-event-by-its-message-token.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Contacts)
 BuildRequires:  pkgconfig(Qt5Qml)
@@ -70,7 +71,7 @@ Headers and static libraries for the commhistory library.
 LD_LIBRARY_PATH=src ./tests/ut_grouprecipients/ut_grouprecipients
 # The model tests need a session bus, which the build has not; this one reads
 # back from the test database only.
-LD_LIBRARY_PATH=src ./tests/ut_eventmodel/ut_eventmodel testExtraPropertiesRole testEventByToken
+LD_LIBRARY_PATH=src ./tests/ut_eventmodel/ut_eventmodel testExtraPropertiesRole testEventByToken testFindEventByToken
 # This one needs a bus: a private one, with no user lookups.
 conf=$(mktemp)
 cat > "$conf" <<'BUSCONF'
