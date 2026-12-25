@@ -1,7 +1,7 @@
 Name:       sailfish-telepathy-messages-patch
 Summary:    Patchmanager patch showing Telegram and Signal features in Messages
 Version:    0.2.0
-Release:    3
+Release:    4
 License:    BSD-3-Clause
 BuildArch:  noarch
 BuildRequires:  python3-base

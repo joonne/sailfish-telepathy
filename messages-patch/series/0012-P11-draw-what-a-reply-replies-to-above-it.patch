@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 19:52:15 +0200
+Subject: [PATCH] P11: draw what a reply replies to above it
+
+A message with a reply link (extra property reply-to) shows the quoted
+message above its text, by its sender (You for ours), and its own text
+without the quote line kept in it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 68 ++++++++++++++++++++++--
+ pages/conversation/MessagesView.qml      |  7 +++
+ 2 files changed, 72 insertions(+), 3 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 2a7bfeb..de76c97 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -13,12 +13,18 @@ ListItem {
+     property int eventStatus
+     // The sender's name above the message, in a group; empty for none.
+     property string senderName
++    // What the message replies to (extra property "reply-to": token, sender,
++    // text), or null, and the name of that message's sender ("" for none).
++    property var reply: null
++    property string replyName
++    // The message's own text, without a quote line kept in it.
++    property string bodyText: modelData ? modelData.freeText : ""
+ 
+     menu: messageContextMenu
+ 
+     contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
+                                          : Math.max(retryIcon.height,
+-                                                    senderLabel.height + textLabel.implicitHeight
++                                                    senderLabel.height + quote.height + textLabel.implicitHeight
+                                                     + attachments.height + attachments.anchors.topMargin
+                                                     + reactionsLabel.height + errorLabel.height,
+                                                     timeLabel.y + timeLabel.height + receipt.height)
+@@ -81,6 +87,62 @@ ListItem {
+         color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
+     }
+ 
++    // The message replied to, drawn above the reply as Telegram's and
++    // Signal's apps do: who sent it and the text quoted.
++    Item {
++        id: quote
++
++        y: senderLabel.y + senderLabel.height
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++        }
++        height: visible ? quoteColumn.height + Theme.paddingSmall : 0
++        visible: reply !== null
++
++        Rectangle {
++            width: Theme.paddingSmall / 2
++            height: quoteColumn.height
++            radius: width / 2
++            color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++        }
++
++        Column {
++            id: quoteColumn
++
++            x: Theme.paddingMedium
++            width: parent.width - x
++
++            Label {
++                width: parent.width
++                visible: text !== ""
++                text: {
++                    if (!reply)
++                        return ""
++                    if (!reply.sender) {
++                        //% "You"
++                        var you = qsTrId("messages-la-reply_quote_you")
++                        return you === "messages-la-reply_quote_you" ? "You" : you
++                    }
++                    return replyName
++                }
++                truncationMode: TruncationMode.Fade
++                font.pixelSize: Theme.fontSizeExtraSmall
++                color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++            }
++
++            Label {
++                width: parent.width
++                text: reply && reply.text ? reply.text : ""
++                wrapMode: Text.Wrap
++                maximumLineCount: 2
++                elide: Text.ElideRight
++                font.pixelSize: Theme.fontSizeExtraSmall
++                color: message.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
++            }
++        }
++    }
++
+     // Our message's progress, under its time: sent (dimmed), delivered, or
+     // read by the recipient (two checkmarks), from delivery reports.
+     Item {
+@@ -117,7 +179,7 @@ ListItem {
+     LinkedText {
+         id: textLabel
+ 
+-        y: Theme.paddingSmall / 2 + senderLabel.height
++        y: Theme.paddingSmall / 2 + senderLabel.height + quote.height
+         anchors {
+             left: timeLabel.right
+             leftMargin: Theme.paddingMedium
+@@ -127,7 +189,7 @@ ListItem {
+ 
+         font.pixelSize: Theme.fontSizeSmall
+         wrapMode: Text.Wrap
+-        plainText: modelData ? modelData.freeText : ""
++        plainText: bodyText
+         color: timeLabel.color
+         linkColor: inbound || message.highlighted ? Theme.highlightColor : Theme.primaryColor
+         opacity: (inbound || message.highlighted) ? 1 : Theme.opacityOverlay
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index 6af7807..6370deb 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -119,6 +119,13 @@ SilicaListView {
+                 senderName: conversation.isRoom && model.direction === CommHistory.Inbound
+                             && model.extraProperties
+                             ? (model.extraProperties.senderNickname || "") : ""
++                reply: conversation.message.replyOf(model)
++                // In a 1:1 chat a quote not ours is the other's; a group's
++                // member is not known by name from the link alone.
++                replyName: !conversation.isRoom && conversation.people.length === 1
++                           ? conversation.people[0].displayLabel : ""
++                bodyText: conversation.message.replyOf(model) !== null
++                          ? conversation.message.ownText(model.freeText) : model.freeText
+             }
+         }
+     }

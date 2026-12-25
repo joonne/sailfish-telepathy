@@ -369,29 +369,35 @@ index cad24e6..e727588 100644
      function _findPage() {
          var parentItem = parent
 diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
-index aa56138..2a7bfeb 100644
+index aa56138..de76c97 100644
 --- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
 +++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
-@@ -11,12 +11,17 @@ ListItem {
+@@ -11,12 +11,23 @@ ListItem {
      property bool canRetry
      property bool hasText: true
      property int eventStatus
 +    // The sender's name above the message, in a group; empty for none.
 +    property string senderName
++    // What the message replies to (extra property "reply-to": token, sender,
++    // text), or null, and the name of that message's sender ("" for none).
++    property var reply: null
++    property string replyName
++    // The message's own text, without a quote line kept in it.
++    property string bodyText: modelData ? modelData.freeText : ""
  
      menu: messageContextMenu
  
      contentHeight: __silica_remorse_item ? Theme.itemSizeSmall
                                           : Math.max(retryIcon.height,
 -                                                    textLabel.implicitHeight + errorLabel.height)
-+                                                    senderLabel.height + textLabel.implicitHeight
++                                                    senderLabel.height + quote.height + textLabel.implicitHeight
 +                                                    + attachments.height + attachments.anchors.topMargin
 +                                                    + reactionsLabel.height + errorLabel.height,
 +                                                    timeLabel.y + timeLabel.height + receipt.height)
                                             + Theme.paddingSmall
      Behavior on contentHeight {
          NumberAnimation {
-@@ -43,15 +48,76 @@ ListItem {
+@@ -43,15 +54,132 @@ ListItem {
          horizontalAlignment: Text.AlignRight
  
          font.pixelSize: Theme.fontSizeExtraSmall
@@ -427,6 +433,62 @@ index aa56138..2a7bfeb 100644
 +        truncationMode: TruncationMode.Fade
 +        font.pixelSize: Theme.fontSizeExtraSmall
 +        color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++    }
++
++    // The message replied to, drawn above the reply as Telegram's and
++    // Signal's apps do: who sent it and the text quoted.
++    Item {
++        id: quote
++
++        y: senderLabel.y + senderLabel.height
++        anchors {
++            left: textLabel.left
++            right: textLabel.right
++        }
++        height: visible ? quoteColumn.height + Theme.paddingSmall : 0
++        visible: reply !== null
++
++        Rectangle {
++            width: Theme.paddingSmall / 2
++            height: quoteColumn.height
++            radius: width / 2
++            color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++        }
++
++        Column {
++            id: quoteColumn
++
++            x: Theme.paddingMedium
++            width: parent.width - x
++
++            Label {
++                width: parent.width
++                visible: text !== ""
++                text: {
++                    if (!reply)
++                        return ""
++                    if (!reply.sender) {
++                        //% "You"
++                        var you = qsTrId("messages-la-reply_quote_you")
++                        return you === "messages-la-reply_quote_you" ? "You" : you
++                    }
++                    return replyName
++                }
++                truncationMode: TruncationMode.Fade
++                font.pixelSize: Theme.fontSizeExtraSmall
++                color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
++            }
++
++            Label {
++                width: parent.width
++                text: reply && reply.text ? reply.text : ""
++                wrapMode: Text.Wrap
++                maximumLineCount: 2
++                elide: Text.ElideRight
++                font.pixelSize: Theme.fontSizeExtraSmall
++                color: message.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
++            }
++        }
 +    }
 +
 +    // Our message's progress, under its time: sent (dimmed), delivered, or
@@ -466,11 +528,18 @@ index aa56138..2a7bfeb 100644
          id: textLabel
  
 -        y: Theme.paddingSmall / 2
-+        y: Theme.paddingSmall / 2 + senderLabel.height
++        y: Theme.paddingSmall / 2 + senderLabel.height + quote.height
          anchors {
              left: timeLabel.right
              leftMargin: Theme.paddingMedium
-@@ -67,6 +133,75 @@ ListItem {
+@@ -61,12 +189,81 @@ ListItem {
+ 
+         font.pixelSize: Theme.fontSizeSmall
+         wrapMode: Text.Wrap
+-        plainText: modelData ? modelData.freeText : ""
++        plainText: bodyText
+         color: timeLabel.color
+         linkColor: inbound || message.highlighted ? Theme.highlightColor : Theme.primaryColor
          opacity: (inbound || message.highlighted) ? 1 : Theme.opacityOverlay
      }
  
@@ -546,7 +615,7 @@ index aa56138..2a7bfeb 100644
      Label {
          id: errorLabel
  
-@@ -74,7 +209,7 @@ ListItem {
+@@ -74,7 +271,7 @@ ListItem {
          anchors {
              left: textLabel.left
              right: retryIcon.left
@@ -556,10 +625,10 @@ index aa56138..2a7bfeb 100644
          }
          wrapMode: Text.Wrap
 diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-index 631f222..6af7807 100644
+index 631f222..6370deb 100644
 --- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 +++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-@@ -115,6 +115,10 @@ SilicaListView {
+@@ -115,6 +115,17 @@ SilicaListView {
              IMMessageDelegate {
                  modelData: model
                  eventStatus: wrapper.eventStatus
@@ -567,10 +636,17 @@ index 631f222..6af7807 100644
 +                senderName: conversation.isRoom && model.direction === CommHistory.Inbound
 +                            && model.extraProperties
 +                            ? (model.extraProperties.senderNickname || "") : ""
++                reply: conversation.message.replyOf(model)
++                // In a 1:1 chat a quote not ours is the other's; a group's
++                // member is not known by name from the link alone.
++                replyName: !conversation.isRoom && conversation.people.length === 1
++                           ? conversation.people[0].displayLabel : ""
++                bodyText: conversation.message.replyOf(model) !== null
++                          ? conversation.message.ownText(model.freeText) : model.freeText
              }
          }
      }
-@@ -213,6 +217,60 @@ SilicaListView {
+@@ -213,6 +224,60 @@ SilicaListView {
  
              width: parent ? parent.width : Screen.width
  
