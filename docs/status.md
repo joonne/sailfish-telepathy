@@ -232,6 +232,17 @@ Decided 2026-12-25: the Messages patch is required, and replies move from quote 
 6. **Q5, no more quote text in messages**; E3a's quote keeping goes, and the Telegram edited-reply gap (E3b) closes with it.
 7. **Q6, image quotes**: the quote shows the original's picture and opens it.
 
+Note for Q3: a Telegram reply may quote only part of a message (`quote` in `reply_to`); that part is the quoted text then, as Telegram's apps show it. Telegram keeps no copy of the quoted text itself, so the copy tdlib-purple adds is only the fallback for an original the phone does not hold.
+
+### Noticed on the phone, 2026-12-25 (not planned yet)
+
+Owners to be confirmed before each becomes an increment.
+
+1. **The media view's title says "MMS"** for Signal and Telegram messages. Probably Messages' attachment page naming every media message an MMS (the patch then), unless it reads the event type or account from data we set.
+2. **Signal has no icon in Accounts and in the Share menu** (Telegram has one). The account and share plugins (sailfish-account-signal, sailfish-share-signal) own their icons.
+3. **A group's contact page shows only IDs**, not the group's name.
+4. **More about a group, later.** What the networks give that could be shown: its members by name (with admins), description, picture, disappearing-message timer and, for Signal, invite link; and what could be done: rename, change picture or description, add and remove members, leave, mute, set the timer. Each needs a UI (the patch, or the contact page) and the connection manager's support; decide which matter first.
+
 ## Order
 
 P1–P11 and Milestone A are done (2026-12-10); known gaps stay noted under their increments (e.g. restored empty Signal groups dated 1970, P11-4f; the first Telegram re-sign-in after a session ended offline, P10b-3) and go in the release notes. Next are the release increments R1–R9 ([release.md](release.md)); the ◐ rows and open device checks (P3, P5, P8c-2c, P8c-2f, the Telegram new-account page after P10d) are covered by R8's run of [device-checks.md](device-checks.md) on a fresh install.
