@@ -225,8 +225,8 @@ Built 2026-12-24 after 0.3.0 and tested one at a time on the phones.
 Decided 2026-12-25: the Messages patch is required, and replies move from quote text baked into the message to a link the patch draws, as Telegram's and Signal's apps do. Edits then keep their reply without rebuilding the quote, and image replies can show the picture.
 
 1. **Q0, the patch required** — `sailfish-telepathy-messages` requires `sailfish-telepathy-messages-patch` (pin group `patch`, no longer an optional add-on); docs state that plain messaging still works without it. The next release notes need the same change: the patch is no longer optional.
-2. **Q1, commhistoryd keeps the reply link on received replies** (`reply-to`).
-3. **Q2, telepathy-signal sends the link with incoming replies.**
+2. **Q1, commhistoryd keeps the reply link on received replies** (`reply-to`, commhistoryd 1.17.4.18).
+3. **Q2, telepathy-signal sends the link with incoming replies (telepathy-signal 85)** — checked on the phone: a friend's replies to their message and to ours, and our reply synced from our other device, each link to the one message they quote.
 4. **Q3, tdlib-purple and Haze send the link with incoming Telegram replies.**
 5. **Q4, the patch draws quotes from `reply-to`.**
 6. **Q5, no more quote text in messages**; E3a's quote keeping goes, and the Telegram edited-reply gap (E3b) closes with it.

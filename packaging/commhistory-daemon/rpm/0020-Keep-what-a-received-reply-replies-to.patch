@@ -1,0 +1,124 @@
+From ab8235ccfc7a5bf74192f00c8f26b03c694cac5d Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 14:48:47 +0200
+Subject: [PATCH] Keep what a received reply replies to
+
+A received message with reply headers keeps the message it replies to,
+its sender and quoted text, as the reply-to property our sent replies
+have, so that the UI can draw the quote. An edit of the reply keeps it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/textchannellistener.cpp                   |  5 +-
+ .../ut_textchannellistener.cpp                | 59 +++++++++++++++++++
+ .../ut_textchannellistener.h                  |  1 +
+ 3 files changed, 64 insertions(+), 1 deletion(-)
+
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index b39a85c..2860a96 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -1335,6 +1335,8 @@ void TextChannelListener::handleReceivedMessage(const Tp::ReceivedMessage &messa
+ 
+     fillEventFromMessage(message, event);
+     event = withSenderNickname(event, partValue<QString>(message.header(), SENDER_NICKNAME));
++    // A reply keeps what it replies to, for the UI to quote
++    event = repliesTo(event, replyOf(message.header()));
+     event.setRecipients(Recipient(m_Account->objectPath(), remoteId));
+ 
+     if (fromSelf) {
+@@ -1457,7 +1459,8 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+         event.setReportDelivery(true);
+     }
+ 
+-    // Our reply keeps what it replies to, for its edits to reply again
++    // Our reply keeps what it replies to, for the UI to quote and for its
++    // edits to reply again
+     event = repliesTo(event, replyOf(message.header()));
+ 
+     saveMessage(event);
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.cpp b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+index c16cd80..5b02552 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.cpp
++++ b/tests/ut_textchannellistener/ut_textchannellistener.cpp
+@@ -1292,6 +1292,65 @@ void Ut_TextChannelListener::reactions()
+     QCOMPARE(fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId(), line);
+ }
+ 
++// A received reply keeps the message it replies to, for the UI to quote,
++// and an edit of it keeps that too.
++void Ut_TextChannelListener::receivedReplies()
++{
++    Tp::ConnectionPtr conn(new Tp::Connection());
++    conn->ut_setIsReady(true);
++    Tp::AccountPtr acc(new Tp::Account(conn, IM_ACCOUNT_PATH));
++    Tp::ChannelPtr ch(new Tp::TextChannel(IM_CHANNEL_PATH));
++    ch->ut_setIsRequested(false);
++    ch->ut_setTargetHandleType(Tp::HandleTypeContact);
++    ch->ut_setTargetHandle(TARGET_HANDLE);
++    QVariantMap immProp;
++    immProp.insert(TELEPATHY_INTERFACE_CHANNEL ".TargetID", IM_USERNAME);
++    ch->ut_setImmutableProperties(immProp);
++    ch->ut_setConnection(conn);
++
++    Tp::MethodInvocationContextPtr<> ctx(new Tp::MethodInvocationContext<>());
++    TextChannelListener tcl(acc, ch, ctx);
++    waitInvocationContext(ctx, 5000);
++    QVERIFY(ctx->isFinished());
++    QVERIFY(!ctx->isError());
++
++    Tp::ContactPtr sender(new Tp::Contact());
++    sender->ut_setHandle(22);
++    sender->ut_setId(IM_USERNAME);
++    QSignalSpy eventCommitted(&tcl.eventModel(), SIGNAL(eventsCommitted(const QList<CommHistory::Event>&, bool)));
++
++    auto receive = [&](const QString &text, const QVariantMap &headers) {
++        Tp::MessagePartList parts{Tp::MessagePart(), Tp::MessagePart()};
++        Tp::ReceivedMessage msg(parts);
++        addMsgHeader(msg, 0, "pending-message-id", pendingMessageId++);
++        addMsgHeader(msg, 0, "received", QDateTime::currentDateTime().toTime_t());
++        addMsgHeader(msg, 0, "message-type", (uint)Tp::ChannelTextMessageTypeNormal);
++        for (auto i = headers.constBegin(); i != headers.constEnd(); ++i)
++            addMsgHeader(msg, 0, i.key().toLatin1().constData(), i.value());
++        addMsgHeader(msg, 1, "content-type", "text/plain");
++        addMsgHeader(msg, 1, "content", text);
++        msg.ut_setSender(sender);
++        eventCommitted.clear();
++        Tp::TextChannelPtr::dynamicCast(ch)->ut_receiveMessage(msg);
++        return waitSignal(eventCommitted, 5000);
++    };
++
++    const QString token = QUuid::createUuid().toString();
++    QVERIFY(receive(QStringLiteral("Yes"), {{QStringLiteral("message-token"), token},
++                                            {QStringLiteral("x-reply-to"), QStringLiteral("chat/42")},
++                                            {QStringLiteral("x-reply-to-sender"), IM_USERNAME},
++                                            {QStringLiteral("x-reply-to-text"), QStringLiteral("Lunch?")}}));
++    const int reply = fetchGroup(IM_ACCOUNT_PATH, IM_USERNAME, true).lastEventId();
++    const QString kept = QStringLiteral("{\"sender\":\"%1\",\"text\":\"Lunch?\",\"token\":\"chat/42\"}")
++                             .arg(IM_USERNAME);
++    QCOMPARE(fetchEvent(reply).extraProperty(QStringLiteral("reply-to")).toString(), kept);
++
++    QVERIFY(receive(QStringLiteral("Yes!"), {{QStringLiteral("message-token"), QUuid::createUuid().toString()},
++                                             {QStringLiteral("supersedes"), token}}));
++    QTRY_COMPARE(fetchEvent(reply).freeText(), QStringLiteral("Yes!"));
++    QCOMPARE(fetchEvent(reply).extraProperty(QStringLiteral("reply-to")).toString(), kept);
++}
++
+ // Messages already waiting on a channel are handled in one pass: an edit and
+ // reactions to the same message there all stay on it.
+ void Ut_TextChannelListener::reactionsInOnePass()
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.h b/tests/ut_textchannellistener/ut_textchannellistener.h
+index 63dc373..915db9a 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.h
++++ b/tests/ut_textchannellistener/ut_textchannellistener.h
+@@ -59,6 +59,7 @@ private Q_SLOTS:
+     void receivingFromSelf();
+     void supersedes();
+     void reactions();
++    void receivedReplies();
+     void reactionsInOnePass();
+     void ownReactions();
+     void sentReactions();
+-- 
+2.98.0
+
