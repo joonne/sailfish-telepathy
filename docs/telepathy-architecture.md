@@ -172,6 +172,8 @@ Evaluate groups, attachments, delivery/read receipts, edits/deletes, and Telegra
 
 ### Deferred: group chat UI that needs Patchmanager
 
+Superseded 2026-12-25: the Messages patch is now a required part of the set (see [messages-integration.md](messages-integration.md)), and it shows the group name and senders. The reasoning below is kept for the record.
+
 Telegram groups work end to end through open-source components: receiving, one conversation per group, the group name in notifications and the conversation list, and replying. Two UI gaps remain. Both are in the proprietary Messages QML (`jolla-messages` 1.1.77, `/usr/share/jolla-messages`).
 
 - **Conversation header shows the chat ID instead of the group name.** `common/CurrentConversation.qml` sets `conversation.title` from `_conversationTitle(people)` in `_updatePeople()`, which joins the display labels of the group's recipients. It never reads `chatName`, though `contactGroup.groups[].chatName` carries it (`GroupDelegate.qml` in the conversation list already uses `model.chatName`).

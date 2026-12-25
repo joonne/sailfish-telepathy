@@ -31,7 +31,6 @@ class ManifestTest(unittest.TestCase):
                     "sha256": "01" * 32,
                     "licence": "GPL-2.0-or-later",
                     "replaces_jolla_package": False,
-                    "optional": False,
                 }
             ],
         )
@@ -58,18 +57,15 @@ class ManifestTest(unittest.TestCase):
         )
         self.assertEqual([r["replaces_jolla_package"] for r in json.loads(text)["rpms"]], [True, False])
 
-    def test_marks_the_add_ons_optional(self):
+    def test_the_messages_patch_replaces_no_jolla_package(self):
         text = manifest.manifest(
             version="0.1.0",
             os_release="5.2.0.22",
             arch="aarch64",
             commits={},
-            rpms=[rpm("sailfish-telepathy-messages-patch", group="addons"), rpm("telepathy-haze", group="telegram")],
+            rpms=[rpm("sailfish-telepathy-messages-patch", group="patch")],
         )
-        self.assertEqual(
-            [(r["name"], r["optional"]) for r in json.loads(text)["rpms"]],
-            [("sailfish-telepathy-messages-patch", True), ("telepathy-haze", False)],
-        )
+        self.assertEqual(json.loads(text)["rpms"][0]["replaces_jolla_package"], False)
 
     def test_lists_rpms_by_name_whatever_order_they_came_in(self):
         text = manifest.manifest(
@@ -117,10 +113,14 @@ class FactsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sha256"):
             manifest.parse_facts(json.dumps(dict(FACTS, rpms=[rpm("libpurple", sha256="abc")])))
 
-    def test_an_add_on_parses(self):
-        add_on = rpm("sailfish-telepathy-messages-patch", group="addons")
-        facts = manifest.parse_facts(json.dumps(dict(FACTS, rpms=[add_on])))
-        self.assertEqual(facts["rpms"][0]["group"], "addons")
+    def test_the_messages_patch_parses(self):
+        patch = rpm("sailfish-telepathy-messages-patch", group="patch")
+        facts = manifest.parse_facts(json.dumps(dict(FACTS, rpms=[patch])))
+        self.assertEqual(facts["rpms"][0]["group"], "patch")
+
+    def test_add_ons_are_gone(self):
+        with self.assertRaisesRegex(ValueError, "group"):
+            manifest.parse_facts(json.dumps(dict(FACTS, rpms=[rpm("libpurple", group="addons")])))
 
     def test_an_unknown_group_stops_the_release(self):
         with self.assertRaisesRegex(ValueError, "group"):

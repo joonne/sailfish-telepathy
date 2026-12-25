@@ -48,7 +48,11 @@ Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and to
    (cd account-plugin && sfdk $T -c specfile=rpm/sailfish-account-telegram.spec build \
                       && sfdk $T -c specfile=rpm/sailfish-account-signal.spec build)
    (cd share-plugin && sfdk $T build)
+   (cd messages-patch && sfdk $R -c specfile=rpm/sailfish-telepathy-messages-patch.spec build)
    ```
+
+   The Messages patch is required by `sailfish-telepathy-messages`; on the phone it needs
+   [Patchmanager](https://github.com/sailfishos-patches/patchmanager).
 
 5. **telepathy-signal**: see [its README](https://github.com/joonne/telepathy-signal#build).
 

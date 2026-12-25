@@ -57,7 +57,9 @@ These are open-source rebuilds that replace Jolla's builds. Each fork's change i
 | `libcommhistory-qt5` | 1.13.1-1.22.2.1 | A room's recipients stay the room itself, instead of growing with every sender. Without this, Messages offers no reply field. |
 | `nemo-qml-plugin-messages-internal-qt5` | 0.1.32-1.8.1.1 | Requests a room channel when the remote UID is logged as a room, and the handler accepts room channels. |
 
-An OS upgrade replaces these with Jolla's builds, so rebuild them against the new versions. We do not use Patchmanager (patches have to be removed before every upgrade), so proprietary Messages QML stays untouched.
+An OS upgrade replaces these with Jolla's builds, so rebuild them against the new versions.
+
+Since 2026-12-25 the Messages patch (`messages-patch/`, applied by Patchmanager) is a required part of the set: `sailfish-telepathy-messages` requires it. It draws what Messages has no view for, such as reactions, quotes and the edit and reply actions, from data the open-source components keep. Plain messaging (text, media, groups, receipts, the cover) never depends on it. With the patch missing, or broken after an OS update, those extras are not shown but nothing is lost. We ship only the diff, never Jolla's QML. Before an OS upgrade the patch is unapplied, and it is refreshed for the new Messages if needed.
 
 ## Known gaps (Messages UI, proprietary)
 
