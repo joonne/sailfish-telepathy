@@ -1,0 +1,55 @@
+From 958bf0d4bb3c2a674e1e73e878ce6f42bd0775b3 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 22:24:22 +0200
+Subject: [PATCH] Tell the prpl that replies show what they reply to
+
+Received replies carry their link, which the client draws, so Haze
+answers "ui-shows-replies" with TRUE: tdlib-purple then writes no quote
+line in their text.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/connection.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/connection.c b/src/connection.c
+index 9357d9f..60dc8ef 100644
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -410,6 +410,15 @@ message_token_cb (PurpleAccount *account,
+     self->message_token = haze_message_token_parse (token);
+ }
+ 
++/* Received replies carry their link (see message_reply_to_cb), which the
++ * client draws: the prpl needs no quote line in their text. */
++static gboolean
++ui_shows_replies_cb (PurpleAccount *account,
++                     HazeConnection *self)
++{
++    return account == self->account;
++}
++
+ /* The sender is named as its contact is, or the reply is not linked. */
+ static void
+ message_reply_to_cb (PurpleAccount *account,
+@@ -494,13 +503,15 @@ haze_connection_create_account (HazeConnection *self,
+ 
+     self->account->ui_data = self;
+ 
+-    /* Only prpls that register "message-token" and "message-reply-to" (our
+-     * tdlib-purple) emit them;
++    /* Only prpls that register "message-token", "message-reply-to" and
++     * "ui-shows-replies" (our tdlib-purple) emit them;
+      * for others this connects nothing. */
+     purple_signal_connect (purple_find_prpl (priv->prpl_id), "message-token",
+         self, PURPLE_CALLBACK (message_token_cb), self);
+     purple_signal_connect (purple_find_prpl (priv->prpl_id), "message-reply-to",
+         self, PURPLE_CALLBACK (message_reply_to_cb), self);
++    purple_signal_connect (purple_find_prpl (priv->prpl_id), "ui-shows-replies",
++        self, PURPLE_CALLBACK (ui_shows_replies_cb), self);
+ 
+     for (l = prpl_info->protocol_options; l != NULL; l = l->next)
+       set_option (self->account, l->data, params);
+-- 
+2.98.0
+

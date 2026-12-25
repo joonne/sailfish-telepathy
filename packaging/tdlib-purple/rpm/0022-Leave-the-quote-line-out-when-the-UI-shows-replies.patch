@@ -1,0 +1,116 @@
+From 22c92f519469ef8c1da8f5f3e6ef2c43d3296d52 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 22:24:22 +0200
+Subject: [PATCH] Leave the quote line out when the UI shows replies
+
+A UI that shows what a reply replies to from "message-reply-to" says so
+by returning TRUE from "ui-shows-replies"; the reply's text then has no
+quote line. A reply whose original could not be fetched has no link, and
+keeps its line, as replies do for other UIs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ message-token-signal.cpp | 10 ++++++++++
+ message-token-signal.h   | 10 ++++++++++
+ receiving.cpp            |  9 +++++----
+ 3 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/message-token-signal.cpp b/message-token-signal.cpp
+index 69680f1..b3da3b5 100644
+--- a/message-token-signal.cpp
++++ b/message-token-signal.cpp
+@@ -2,6 +2,7 @@
+ 
+ static const char  *signalName   = "message-token";
+ static const char  *replySignal  = "message-reply-to";
++static const char  *showsSignal  = "ui-shows-replies";
+ static PurplePlugin *signalPlugin = nullptr;
+ 
+ void registerMessageTokenSignal(PurplePlugin *plugin)
+@@ -14,10 +15,14 @@ void registerMessageTokenSignal(PurplePlugin *plugin)
+                            NULL, 4, purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
+                            purple_value_new(PURPLE_TYPE_STRING));
++    purple_signal_register(plugin, showsSignal, purple_marshal_BOOLEAN__POINTER,
++                           purple_value_new(PURPLE_TYPE_BOOLEAN), 1,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT));
+ }
+ 
+ void unregisterMessageTokenSignal(PurplePlugin *plugin)
+ {
++    purple_signal_unregister(plugin, showsSignal);
+     purple_signal_unregister(plugin, replySignal);
+     purple_signal_unregister(plugin, signalName);
+     signalPlugin = nullptr;
+@@ -37,6 +42,11 @@ MessageTokenScope::~MessageTokenScope()
+         purple_signal_emit(signalPlugin, signalName, m_account, static_cast<const char *>(NULL));
+ }
+ 
++bool uiShowsReplies(PurpleAccount *account)
++{
++    return signalPlugin && purple_signal_emit_return_1(signalPlugin, showsSignal, account);
++}
++
+ MessageReplyScope::MessageReplyScope(PurpleAccount *account, const ReplyLink *reply)
+ : m_account(account),
+   m_active((signalPlugin != nullptr) && reply && !reply->token.empty())
+diff --git a/message-token-signal.h b/message-token-signal.h
+index 887b08f..92300b8 100644
+--- a/message-token-signal.h
++++ b/message-token-signal.h
+@@ -24,6 +24,13 @@
+ // name (empty for ours) and the text the reply quotes right before the reply
+ // is written, inside its "message-token", and with NULLs right after. A UI
+ // that links replies to what they reply to attaches it in write_im/write_conv.
++//
++// "ui-shows-replies", asked before a reply's text is made:
++//
++//   gboolean (PurpleAccount *account)
++//
++// A UI that shows what a reply replies to from "message-reply-to" returns
++// TRUE; the reply's text then leaves out its quote line.
+ void registerMessageTokenSignal(PurplePlugin *plugin);
+ void unregisterMessageTokenSignal(PurplePlugin *plugin);
+ 
+@@ -45,6 +52,9 @@ struct ReplyLink {
+     std::string text;
+ };
+ 
++// Whether the UI shows what replies reply to itself.
++bool uiShowsReplies(PurpleAccount *account);
++
+ class MessageReplyScope {
+ public:
+     MessageReplyScope(PurpleAccount *account, const ReplyLink *reply);
+diff --git a/receiving.cpp b/receiving.cpp
+index 1821ea4..8bcc0ef 100644
+--- a/receiving.cpp
++++ b/receiving.cpp
+@@ -289,9 +289,13 @@ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const
+     if (message.outgoing && !message.sentLocally)
+         flags = (PurpleMessageFlags) (flags | PURPLE_MESSAGE_REMOTE_SEND);
+ 
++    ReplyLink link;
++    const ReplyLink *reply = replyLink(account, message, link) ? &link : nullptr;
++
+     std::string newText;
+     if (text) {
+-        if (message.repliedMessageId.valid())
++        // A UI that shows the reply's link has no use for the quote line
++        if (message.repliedMessageId.valid() && !(reply && uiShowsReplies(account.purpleAccount)))
+             newText = quoteMessage(message.repliedMessage.get(), account);
+         if (!message.forwardedFrom.empty()) {
+             if (!newText.empty())
+@@ -306,9 +310,6 @@ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const
+     if (!newText.empty())
+         text = newText.c_str();
+ 
+-    ReplyLink link;
+-    const ReplyLink *reply = replyLink(account, message, link) ? &link : nullptr;
+-
+     const td::td_api::user *privateUser = account.getUserByPrivateChat(chat);
+     if (privateUser) {
+         std::string userName = getPurpleBuddyName(*privateUser);
+-- 
+2.98.0
+
