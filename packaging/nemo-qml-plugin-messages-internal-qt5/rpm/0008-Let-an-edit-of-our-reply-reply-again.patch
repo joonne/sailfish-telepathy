@@ -1,0 +1,105 @@
+From 24c0c7ff94b436d49f8a2b8bb1921d911837406e Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 24 Dec 2026 22:58:14 +0200
+Subject: [PATCH] Let an edit of our reply reply again
+
+sendEdit takes the message the edited reply replies to, and sends its
+reply headers with the edit: Signal keeps an edit a reply only when it
+quotes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp           |  9 +++++++--
+ src/conversationchannel.h             |  7 +++++--
+ tests/tst_editparts/tst_editparts.cpp | 16 ++++++++++++++++
+ tests/tst_editparts/tst_editparts.pro |  4 ++--
+ 4 files changed, 30 insertions(+), 6 deletions(-)
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index 1a1e136..eaa1f65 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -356,9 +356,14 @@ void ConversationChannel::sendReply(const QString &text, int eventId, const QStr
+                 eventId, false);
+ }
+ 
+-void ConversationChannel::sendEdit(const QString &text, const QString &targetToken)
++void ConversationChannel::sendEdit(const QString &text, const QString &targetToken,
++                                   const QString &replyToken, const QString &replySender,
++                                   const QString &replyText)
+ {
+-    sendMessage(superseding(textParts(text, -1), targetToken), -1, false);
++    Tp::MessagePartList parts = textParts(text, -1);
++    if (!replyToken.isEmpty())
++        parts = replying(parts, replyToken, replySender, replyText);
++    sendMessage(superseding(parts, targetToken), -1, false);
+ }
+ 
+ void ConversationChannel::sendMessage(const QString &text, int eventId)
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index c6dea8b..7b29377 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -112,8 +112,11 @@ public slots:
+     void sendReply(const QString &text, int eventId, const QString &targetToken,
+                    const QString &targetSender, const QString &targetText);
+     /* Sends the text as our edit of our message with this token, which the
+-     * history keeps: the edit stores no message of its own. */
+-    void sendEdit(const QString &text, const QString &targetToken);
++     * history keeps: the edit stores no message of its own. An edit of our
++     * reply replies again to the message with replyToken, as sendReply(). */
++    void sendEdit(const QString &text, const QString &targetToken,
++                  const QString &replyToken = QString(), const QString &replySender = QString(),
++                  const QString &replyText = QString());
+ 
+ signals:
+     void stateChanged(int newState);
+diff --git a/tests/tst_editparts/tst_editparts.cpp b/tests/tst_editparts/tst_editparts.cpp
+index f0be6ea..bc63106 100644
+--- a/tests/tst_editparts/tst_editparts.cpp
++++ b/tests/tst_editparts/tst_editparts.cpp
+@@ -5,6 +5,7 @@
+ #include <QtTest>
+ 
+ #include "editparts.h"
++#include "replyparts.h"
+ 
+ class tst_EditParts : public QObject
+ {
+@@ -27,6 +28,21 @@ private slots:
+         QCOMPARE(parts.at(1).value(QStringLiteral("content")).variant().toString(),
+                  QStringLiteral("hi again"));
+     }
++
++    // An edit of a reply replies again: Signal keeps an edit a reply only
++    // when it quotes.
++    void anEditOfAReplyRepliesAgain()
++    {
++        const Tp::MessagePartList parts = superseding(
++            replying(Tp::MessagePartList() << Tp::MessagePart(), QStringLiteral("t0"),
++                     QStringLiteral("peer"), QStringLiteral("hi")),
++            QStringLiteral("t1"));
++
++        QCOMPARE(parts.first().value(QStringLiteral("supersedes")).variant().toString(),
++                 QStringLiteral("t1"));
++        QCOMPARE(parts.first().value(QStringLiteral("x-reply-to")).variant().toString(),
++                 QStringLiteral("t0"));
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(tst_EditParts)
+diff --git a/tests/tst_editparts/tst_editparts.pro b/tests/tst_editparts/tst_editparts.pro
+index 835adc0..93f0ad7 100644
+--- a/tests/tst_editparts/tst_editparts.pro
++++ b/tests/tst_editparts/tst_editparts.pro
+@@ -6,5 +6,5 @@ PKGCONFIG += TelepathyQt5
+ 
+ SOURCES += tst_editparts.cpp
+ 
+-SOURCES += ../../src/editparts.cpp
+-HEADERS += ../../src/editparts.h
++SOURCES += ../../src/editparts.cpp ../../src/replyparts.cpp
++HEADERS += ../../src/editparts.h ../../src/replyparts.h
+-- 
+2.56.1
+

@@ -165,7 +165,7 @@ index 87bc960..094e6d1 100644
      property bool modelPopulated
      property string recipients: {
 diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-index e1ecacd..df5259f 100644
+index e1ecacd..9bbd8f5 100644
 --- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
 +++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
 @@ -13,7 +13,17 @@ QtObject {
@@ -204,7 +204,7 @@ index e1ecacd..df5259f 100644
          remoteUids = [ remote ]
          groupId = (group === undefined) ? -1 : group
          updateChannel(local)
-@@ -129,6 +143,97 @@ QtObject {
+@@ -129,6 +143,115 @@ QtObject {
          }
      }
  
@@ -229,7 +229,20 @@ index e1ecacd..df5259f 100644
 +        if (!canEdit(event))
 +            return
 +        replyTo = null
-+        editing = { token: event.messageToken, text: ownText(event.freeText) }
++        editing = { token: event.messageToken, text: ownText(event.freeText), reply: replyOf(event) }
++    }
++
++    // What our sent reply replies to, as the history keeps it (extra
++    // property "reply-to": token, sender, text), or null.
++    function replyOf(event) {
++        var json = event.extraProperties ? event.extraProperties["reply-to"] : undefined
++        if (!json)
++            return null
++        try {
++            return JSON.parse(json)
++        } catch (e) {
++            return null
++        }
 +    }
 +
 +    // Our edit, which the history keeps in place of the message's text.
@@ -238,7 +251,12 @@ index e1ecacd..df5259f 100644
 +        editing = null
 +        if (!target || channels.length !== 1)
 +            return
-+        channels[0].sendEdit(text, target.token)
++        // An edit of our reply replies again, so that it stays a reply
++        var reply = target.reply
++        if (reply)
++            channels[0].sendEdit(text, target.token, reply.token, reply.sender, reply.text)
++        else
++            channels[0].sendEdit(text, target.token)
 +    }
 +
 +    // Start a reply to the event, by its sender's name ("" for ours).

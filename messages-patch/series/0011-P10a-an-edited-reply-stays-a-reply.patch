@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 24 Dec 2026 22:58:03 +0200
+Subject: [PATCH] P10a: an edited reply stays a reply
+
+---
+ pages/common/MessageChannel.qml | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index df5259f..9bbd8f5 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -164,7 +164,20 @@ QtObject {
+         if (!canEdit(event))
+             return
+         replyTo = null
+-        editing = { token: event.messageToken, text: ownText(event.freeText) }
++        editing = { token: event.messageToken, text: ownText(event.freeText), reply: replyOf(event) }
++    }
++
++    // What our sent reply replies to, as the history keeps it (extra
++    // property "reply-to": token, sender, text), or null.
++    function replyOf(event) {
++        var json = event.extraProperties ? event.extraProperties["reply-to"] : undefined
++        if (!json)
++            return null
++        try {
++            return JSON.parse(json)
++        } catch (e) {
++            return null
++        }
+     }
+ 
+     // Our edit, which the history keeps in place of the message's text.
+@@ -173,7 +186,12 @@ QtObject {
+         editing = null
+         if (!target || channels.length !== 1)
+             return
+-        channels[0].sendEdit(text, target.token)
++        // An edit of our reply replies again, so that it stays a reply
++        var reply = target.reply
++        if (reply)
++            channels[0].sendEdit(text, target.token, reply.token, reply.sender, reply.text)
++        else
++            channels[0].sendEdit(text, target.token)
+     }
+ 
+     // Start a reply to the event, by its sender's name ("" for ours).

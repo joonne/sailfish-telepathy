@@ -1,0 +1,347 @@
+From e863ab2a18e652c63feb6c139145a13835186f5a Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 24 Dec 2026 22:58:14 +0200
+Subject: [PATCH] Keep the quote of our reply when we edit it
+
+Our reply keeps what it replies to (its x-reply-to headers) as the
+reply-to extra property, so that an edit of it can reply again. An edit
+that still replies keeps the reply's leading quote lines in the stored
+text: it had replaced them with the new text alone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/replies.cpp                               | 67 ++++++++++++++
+ src/replies.h                                 | 45 ++++++++++
+ src/src.pro                                   |  2 +
+ src/textchannellistener.cpp                   |  6 ++
+ tests/tests.pro                               |  1 +
+ tests/ut_replies/ut_replies.cpp               | 89 +++++++++++++++++++
+ tests/ut_replies/ut_replies.pro               | 10 +++
+ .../ut_textchannellistener.pro                |  2 +
+ 8 files changed, 222 insertions(+)
+ create mode 100644 src/replies.cpp
+ create mode 100644 src/replies.h
+ create mode 100644 tests/ut_replies/ut_replies.cpp
+ create mode 100644 tests/ut_replies/ut_replies.pro
+
+diff --git a/src/replies.cpp b/src/replies.cpp
+new file mode 100644
+index 0000000..f300801
+--- /dev/null
++++ b/src/replies.cpp
+@@ -0,0 +1,67 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "replies.h"
++
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QStringList>
++
++namespace RTComLogger {
++
++namespace {
++
++QString headerString(const Tp::MessagePart &header, const QString &key)
++{
++    return header.value(key).variant().toString();
++}
++
++// The leading "> " lines of a text, each with its line break.
++QString quoteLines(const QString &text)
++{
++    QString quote;
++    for (const QString &line : text.split(QLatin1Char('\n'))) {
++        if (!line.startsWith(QLatin1String("> ")))
++            break;
++        quote += line + QLatin1Char('\n');
++    }
++    return quote;
++}
++
++} // namespace
++
++Reply replyOf(const Tp::MessagePart &header)
++{
++    return {headerString(header, QStringLiteral("x-reply-to")),
++            headerString(header, QStringLiteral("x-reply-to-sender")),
++            headerString(header, QStringLiteral("x-reply-to-text"))};
++}
++
++CommHistory::Event repliesTo(CommHistory::Event event, const Reply &reply)
++{
++    if (reply.target.isEmpty())
++        return event;
++    const QJsonObject kept{{QStringLiteral("token"), reply.target},
++                           {QStringLiteral("sender"), reply.sender},
++                           {QStringLiteral("text"), reply.text}};
++    event.setExtraProperty(QStringLiteral("reply-to"),
++                           QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact)));
++    return event;
++}
++
++CommHistory::Event quotingAs(CommHistory::Event edit, const CommHistory::Event &original,
++                             bool stillAReply)
++{
++    if (stillAReply)
++        edit.setFreeText(quoteLines(original.freeText()) + edit.freeText());
++    return edit;
++}
++
++} // namespace RTComLogger
+diff --git a/src/replies.h b/src/replies.h
+new file mode 100644
+index 0000000..f01a862
+--- /dev/null
++++ b/src/replies.h
+@@ -0,0 +1,45 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef REPLIES_H
++#define REPLIES_H
++
++#include <CommHistory/Event>
++#include <TelepathyQt/Constants>
++#include <TelepathyQt/Types>
++
++namespace RTComLogger {
++
++// The message a reply replies to, from its header: "x-reply-to" names it by
++// its token, "x-reply-to-sender" by its sender (none for ours), and
++// "x-reply-to-text" is the text it quotes. The target is empty for any other
++// message.
++struct Reply
++{
++    QString target;
++    QString sender;
++    QString text;
++};
++
++Reply replyOf(const Tp::MessagePart &header);
++
++// Our sent reply, keeping what it replies to in its "reply-to" extra
++// property (a JSON object of token, sender and text), so that an edit of it
++// can reply again. Unchanged for no reply.
++CommHistory::Event repliesTo(CommHistory::Event event, const Reply &reply);
++
++// Our edit, as it is kept in place of the original: still a reply, it
++// quotes as the original did, in the original's leading "> " lines.
++CommHistory::Event quotingAs(CommHistory::Event edit, const CommHistory::Event &original,
++                             bool stillAReply);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 02ed4ad..75b36bc 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -57,6 +57,7 @@ HEADERS += logger.h \
+            readannouncer.h \
+            supersede.h \
+            reactions.h \
++           replies.h \
+            sendernickname.h \
+            attachments.h \
+            historyservice.h \
+@@ -89,6 +90,7 @@ SOURCES += main.cpp \
+            readannouncer.cpp \
+            supersede.cpp \
+            reactions.cpp \
++           replies.cpp \
+            sendernickname.cpp \
+            attachments.cpp \
+            historyservice.cpp \
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 66c2f54..b39a85c 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -67,6 +67,7 @@
+ #include "groupmatch.h"
+ #include "supersede.h"
+ #include "reactions.h"
++#include "replies.h"
+ #include "sendernickname.h"
+ #include "attachments.h"
+ #include "notificationmanager.h"
+@@ -1389,6 +1390,8 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+         if (original.isValid()) {
+             CommHistory::Event edit;
+             fillEventFromMessage(message, edit);
++            // An edit of our reply that still replies keeps its quote
++            edit = quotingAs(edit, original, !replyOf(message.header()).target.isEmpty());
+             original = superseded(original, edit, true);
+             saveMessage(original);
+             return;
+@@ -1454,6 +1457,9 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+         event.setReportDelivery(true);
+     }
+ 
++    // Our reply keeps what it replies to, for its edits to reply again
++    event = repliesTo(event, replyOf(message.header()));
++
+     saveMessage(event);
+ 
+     if (event.type() == CommHistory::Event::IMEvent
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 6ba3367..e1ed122 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -29,6 +29,7 @@ SUBDIRS = ut_groupmatch \
+           ut_sendernickname \
+           ut_attachments \
+           ut_reactions \
++          ut_replies \
+           ut_notificationmanager \
+           ut_textchannellistener \
+           ut_messagereviver
+diff --git a/tests/ut_replies/ut_replies.cpp b/tests/ut_replies/ut_replies.cpp
+new file mode 100644
+index 0000000..1b22122
+--- /dev/null
++++ b/tests/ut_replies/ut_replies.cpp
+@@ -0,0 +1,89 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "replies.h"
++
++#include <QtTest>
++#include <QJsonDocument>
++#include <QJsonObject>
++
++using namespace CommHistory;
++using RTComLogger::Reply;
++using RTComLogger::quotingAs;
++using RTComLogger::replyOf;
++using RTComLogger::repliesTo;
++
++namespace {
++
++Tp::MessagePart header(const QVariantMap &values)
++{
++    Tp::MessagePart header;
++    for (auto i = values.constBegin(); i != values.constEnd(); ++i)
++        header[i.key()] = QDBusVariant(i.value());
++    return header;
++}
++
++Event message(const QString &text)
++{
++    Event event;
++    event.setType(Event::IMEvent);
++    event.setFreeText(text);
++    return event;
++}
++
++} // namespace
++
++class Ut_Replies : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // A reply names the message it replies to by its token, its sender
++    // (none for ours) and the text it quotes.
++    void aReplyNamesItsMessage()
++    {
++        const Reply reply = replyOf(header({{"x-reply-to", "chat/42"},
++                                            {"x-reply-to-sender", "peer"},
++                                            {"x-reply-to-text", "Hi"}}));
++
++        QCOMPARE(reply.target, QStringLiteral("chat/42"));
++        QCOMPARE(reply.sender, QStringLiteral("peer"));
++        QCOMPARE(reply.text, QStringLiteral("Hi"));
++        QVERIFY(replyOf(header({{"x-reaction-to", "chat/42"}})).target.isEmpty());
++    }
++
++    // Our sent reply keeps what it replies to, for an edit to reply again.
++    void aSentReplyKeepsItsMessage()
++    {
++        const Event replied = repliesTo(message("> Peer wrote:\n> Hi\nYes"),
++                                        {"chat/42", "peer", "Hi"});
++
++        const QJsonObject kept = QJsonDocument::fromJson(
++            replied.extraProperty("reply-to").toString().toUtf8()).object();
++        QCOMPARE(kept.value("token").toString(), QStringLiteral("chat/42"));
++        QCOMPARE(kept.value("sender").toString(), QStringLiteral("peer"));
++        QCOMPARE(kept.value("text").toString(), QStringLiteral("Hi"));
++        QVERIFY(!repliesTo(message("Yes"), {}).extraProperties().contains("reply-to"));
++    }
++
++    // Our edit of a reply, still a reply, quotes as the reply did.
++    void anEditedReplyKeepsItsQuote()
++    {
++        const Event original = message("> Peer wrote:\n> Hi\nYes");
++
++        QCOMPARE(quotingAs(message("Yes!"), original, true).freeText(),
++                 QStringLiteral("> Peer wrote:\n> Hi\nYes!"));
++        QCOMPARE(quotingAs(message("Yes!"), original, false).freeText(), QStringLiteral("Yes!"));
++        QCOMPARE(quotingAs(message("Fine"), message("OK"), true).freeText(), QStringLiteral("Fine"));
++    }
++};
++
++QTEST_GUILESS_MAIN(Ut_Replies)
++#include "ut_replies.moc"
+diff --git a/tests/ut_replies/ut_replies.pro b/tests/ut_replies/ut_replies.pro
+new file mode 100644
+index 0000000..3f89037
+--- /dev/null
++++ b/tests/ut_replies/ut_replies.pro
+@@ -0,0 +1,10 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_replies
++PKGCONFIG += TelepathyQt5
++
++HEADERS += $$COMMHISTORYDSRCDIR/replies.h
++SOURCES += ut_replies.cpp \
++           $$COMMHISTORYDSRCDIR/replies.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index d1f98b2..6a01eee 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -44,6 +44,7 @@ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+                 $$COMMHISTORYDSRCDIR/groupmatch.cpp \
+                 $$COMMHISTORYDSRCDIR/supersede.cpp \
+                 $$COMMHISTORYDSRCDIR/reactions.cpp \
++                $$COMMHISTORYDSRCDIR/replies.cpp \
+                 $$COMMHISTORYDSRCDIR/sendernickname.cpp \
+                 $$COMMHISTORYDSRCDIR/attachments.cpp \
+                 $$COMMHISTORYDSRCDIR/channellistener.cpp
+@@ -52,6 +53,7 @@ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
+                 $$COMMHISTORYDSRCDIR/groupmatch.h \
+                 $$COMMHISTORYDSRCDIR/supersede.h \
+                 $$COMMHISTORYDSRCDIR/reactions.h \
++                $$COMMHISTORYDSRCDIR/replies.h \
+                 $$COMMHISTORYDSRCDIR/sendernickname.h \
+                 $$COMMHISTORYDSRCDIR/attachments.h \
+                 $$COMMHISTORYDSRCDIR/channellistener.h
+-- 
+2.56.1
+
