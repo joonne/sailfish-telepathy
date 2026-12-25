@@ -217,7 +217,8 @@ Built 2026-12-24 after 0.3.0 and tested one at a time on the phones.
 3. **E2, replies (P9)** — checked on the phone for Signal and Telegram: Reply in a message's menu shows the quote above the editor (tapping it gives up the reply), and the reply goes out as a real reply, to our own messages too. The phone keeps it as text quoting the message.
 4. **E3, edits (P10)** — checked on the phone for Signal and Telegram: Edit in the menu of our own message from the last 24 hours fills the editor (tapping the bar gives up), and the message changes in place, marked edited, also on Desktop. An edited reply lost its quote, on the phone and on Signal Desktop: E3a.
 5. **E3a, an edited reply stays a reply (Messages patch 0.2.0-3 P10a, nemo-qml-plugin-messages 1.8.1.7, commhistoryd 1.17.4.17, telepathy-signal 83)** — checked on the phone for Signal: an edit of our reply goes out replying again and keeps its quote on the phone and on Desktop. commhistoryd keeps what our reply replies to (extra property `reply-to`), so replies sent before 1.17.4.17 still lose their quote when edited. Telegram keeps the reply across an edit on its own side.
-6. **E4, Telegram's own token for a sent message (tdlib-purple 26, telepathy-haze 22, commhistoryd 1.17.4.16)** — not tested yet.
+6. **E2a, a reply to media quotes the media (telepathy-signal 84)** — checked on the phone for Signal: a reply to an image, and an edit of it, quotes the message as Signal keeps it (its body and its picture's type and name), so Desktop shows the quoted picture. Before, the quote was only the phone's placeholder text, which Desktop replaces with the picture's empty caption, showing no quote.
+7. **E4, Telegram's own token for a sent message (tdlib-purple 26, telepathy-haze 22, commhistoryd 1.17.4.16)** — not tested yet.
 
 ## Order
 
