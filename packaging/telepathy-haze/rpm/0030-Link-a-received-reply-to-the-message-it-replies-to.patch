@@ -1,0 +1,472 @@
+From 0178724bf8ceade8a136e80e29780359f9f7a874 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 18:45:15 +0200
+Subject: [PATCH] Link a received reply to the message it replies to
+
+A prpl that emits "message-reply-to" (tdlib-purple) names the message
+the one it writes replies to: its token, its sender and the text it
+quotes. The received message carries them as x-reply-to,
+x-reply-to-sender (none for ours) and x-reply-to-text, the keys
+telepathy-signal uses, so commhistoryd keeps the link for the UI.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am            |  2 +
+ src/connection.c           | 40 ++++++++++++++++-
+ src/connection.h           |  5 +++
+ src/im-channel-factory.c   |  3 +-
+ src/im-channel.c           |  2 +
+ src/im-channel.h           |  4 +-
+ src/message-reply.c        | 56 +++++++++++++++++++++++
+ src/message-reply.h        | 32 +++++++++++++
+ src/mu-channel-manager.c   |  1 +
+ src/mu-channel.c           |  5 ++-
+ src/mu-channel.h           |  4 +-
+ tests/Makefile.am          |  5 ++-
+ tests/test-message-reply.c | 92 ++++++++++++++++++++++++++++++++++++++
+ 13 files changed, 244 insertions(+), 7 deletions(-)
+ create mode 100644 src/message-reply.c
+ create mode 100644 src/message-reply.h
+ create mode 100644 tests/test-message-reply.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 5b487c7..07e639d 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -76,6 +76,8 @@ libhaze_pure_la_SOURCES = media-note.c \
+                           message-attachments.h \
+                           message-reaction.c \
+                           message-reaction.h \
++                          message-reply.c \
++                          message-reply.h \
+                           outgoing-action.c \
+                           outgoing-action.h \
+                           message-body.c \
+diff --git a/src/connection.c b/src/connection.c
+index ce4e8e1..9357d9f 100644
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -410,6 +410,40 @@ message_token_cb (PurpleAccount *account,
+     self->message_token = haze_message_token_parse (token);
+ }
+ 
++/* The sender is named as its contact is, or the reply is not linked. */
++static void
++message_reply_to_cb (PurpleAccount *account,
++                     const char *token,
++                     const char *sender,
++                     const char *text,
++                     HazeConnection *self)
++{
++    TpHandleRepoIface *contact_handles;
++    TpHandle handle;
++
++    if (account != self->account)
++        return;
++
++    haze_reply_link_free (self->reply_to);
++    self->reply_to = haze_reply_link_new (token, sender, text);
++    if (self->reply_to == NULL || self->reply_to->sender == NULL)
++        return;
++
++    contact_handles = tp_base_connection_get_handles (
++        (TpBaseConnection *) self, TP_HANDLE_TYPE_CONTACT);
++    handle = tp_handle_ensure (contact_handles, self->reply_to->sender,
++        NULL, NULL);
++    if (handle == 0)
++      {
++        haze_reply_link_free (self->reply_to);
++        self->reply_to = NULL;
++        return;
++      }
++    g_free (self->reply_to->sender);
++    self->reply_to->sender = g_strdup (tp_handle_inspect (contact_handles,
++        handle));
++}
++
+ /**
+  * haze_connection_create_account:
+  *
+@@ -460,10 +494,13 @@ haze_connection_create_account (HazeConnection *self,
+ 
+     self->account->ui_data = self;
+ 
+-    /* Only prpls that register "message-token" (our tdlib-purple) emit it;
++    /* Only prpls that register "message-token" and "message-reply-to" (our
++     * tdlib-purple) emit them;
+      * for others this connects nothing. */
+     purple_signal_connect (purple_find_prpl (priv->prpl_id), "message-token",
+         self, PURPLE_CALLBACK (message_token_cb), self);
++    purple_signal_connect (purple_find_prpl (priv->prpl_id), "message-reply-to",
++        self, PURPLE_CALLBACK (message_reply_to_cb), self);
+ 
+     for (l = prpl_info->protocol_options; l != NULL; l = l->next)
+       set_option (self->account, l->data, params);
+@@ -869,6 +906,7 @@ haze_connection_finalize (GObject *object)
+ 
+     purple_signals_disconnect_by_handle (self);
+     g_free (self->message_token);
++    haze_reply_link_free (self->reply_to);
+ 
+     if (self->account != NULL)
+       release_account (self->account);
+diff --git a/src/connection.h b/src/connection.h
+index a2e0030..6dfbc17 100644
+--- a/src/connection.h
++++ b/src/connection.h
+@@ -34,6 +34,7 @@
+ #include "im-channel-factory.h"
+ #include "mu-channel-manager.h"
+ #include "media-manager.h"
++#include "message-reply.h"
+ 
+ G_BEGIN_DECLS
+ 
+@@ -73,6 +74,10 @@ struct _HazeConnection {
+      * "message-token" signal; NULL outside such a write. */
+     gchar *message_token;
+ 
++    /* What the message the prpl is writing right now replies to, set by its
++     * "message-reply-to" signal; NULL outside such a write. */
++    HazeReplyLink *reply_to;
++
+     /* Whether received media are also saved where the phone's own apps
+      * look (the save-to-gallery parameter, on by default). */
+     gboolean save_to_gallery;
+diff --git a/src/im-channel-factory.c b/src/im-channel-factory.c
+index 6e1699d..53f2516 100644
+--- a/src/im-channel-factory.c
++++ b/src/im-channel-factory.c
+@@ -432,7 +432,8 @@ haze_im_write_im (PurpleConversation *conv,
+         ui_data->contact_handle, NULL, NULL);
+ 
+     haze_im_channel_receive (chan,
+-        ACCOUNT_GET_HAZE_CONNECTION (account)->message_token, xhtml_message,
++        ACCOUNT_GET_HAZE_CONNECTION (account)->message_token,
++        ACCOUNT_GET_HAZE_CONNECTION (account)->reply_to, xhtml_message,
+         flags, mtime);
+ }
+ 
+diff --git a/src/im-channel.c b/src/im-channel.c
+index c7111cb..49fe324 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -917,6 +917,7 @@ _make_delivery_report (HazeIMChannel *self,
+ void
+ haze_im_channel_receive (HazeIMChannel *self,
+                          const char *token,
++                         const HazeReplyLink *reply,
+                          const char *xhtml_message,
+                          PurpleMessageFlags flags,
+                          time_t mtime)
+@@ -955,6 +956,7 @@ haze_im_channel_receive (HazeIMChannel *self,
+         TpMessage *message = _make_message (self, route, sender, token,
+             text_plain, flags, mtime);
+ 
++        haze_message_set_reply (message, reply);
+         haze_message_add_attachments (message, attachments);
+         tp_message_mixin_take_received ((GObject *) self, message);
+         break;
+diff --git a/src/im-channel.h b/src/im-channel.h
+index 8e7eef5..03c78e6 100644
+--- a/src/im-channel.h
++++ b/src/im-channel.h
+@@ -27,6 +27,8 @@
+ 
+ #include <libpurple/conversation.h>
+ 
++#include "message-reply.h"
++
+ G_BEGIN_DECLS
+ 
+ typedef struct _HazeIMChannel HazeIMChannel;
+@@ -78,7 +80,7 @@ void haze_im_channel_receive_edit (HazeIMChannel *self, gboolean ours,
+ void haze_im_channel_receive_reaction (HazeIMChannel *self, gboolean ours,
+     const gchar *line, const gchar *token, const gchar *emoji);
+ void haze_im_channel_receive (HazeIMChannel *self, const char *token,
+-    const char *xhtml_message,
++    const HazeReplyLink *reply, const char *xhtml_message,
+     PurpleMessageFlags flags, time_t mtime);
+ 
+ void haze_im_channel_pending_messages_removed (HazeIMChannel *self,
+diff --git a/src/message-reply.c b/src/message-reply.c
+new file mode 100644
+index 0000000..fbb9bce
+--- /dev/null
++++ b/src/message-reply.c
+@@ -0,0 +1,56 @@
++/*
++ * message-reply.c — what a received reply replies to
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "message-reply.h"
++#include "message-token.h"
++
++/* NULL unless @token is a usable message-token, as for the messages a prpl
++ * names: the NULL that ends its scope is no reply. */
++HazeReplyLink *
++haze_reply_link_new (const gchar *token, const gchar *sender,
++    const gchar *text)
++{
++  gchar *parsed = haze_message_token_parse (token);
++  HazeReplyLink *reply;
++
++  if (parsed == NULL)
++    return NULL;
++
++  reply = g_new0 (HazeReplyLink, 1);
++  reply->token = parsed;
++  reply->sender = (sender != NULL && sender[0] != '\0') ? g_strdup (sender) : NULL;
++  reply->text = g_strdup (text != NULL ? text : "");
++  return reply;
++}
++
++void
++haze_reply_link_free (HazeReplyLink *reply)
++{
++  if (reply == NULL)
++    return;
++
++  g_free (reply->token);
++  g_free (reply->sender);
++  g_free (reply->text);
++  g_free (reply);
++}
++
++/* The keys telepathy-signal uses too; commhistoryd keeps them on the
++ * message, for the UI to draw the quote. No sender is ours. */
++void
++haze_message_set_reply (TpMessage *message, const HazeReplyLink *reply)
++{
++  if (reply == NULL)
++    return;
++
++  tp_message_set_string (message, 0, "x-reply-to", reply->token);
++  if (reply->sender != NULL)
++    tp_message_set_string (message, 0, "x-reply-to-sender", reply->sender);
++  tp_message_set_string (message, 0, "x-reply-to-text", reply->text);
++}
+diff --git a/src/message-reply.h b/src/message-reply.h
+new file mode 100644
+index 0000000..6038ac2
+--- /dev/null
++++ b/src/message-reply.h
+@@ -0,0 +1,32 @@
++#ifndef HAZE_MESSAGE_REPLY_H
++#define HAZE_MESSAGE_REPLY_H
++/*
++ * message-reply.h — what a received reply replies to
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <telepathy-glib/telepathy-glib.h>
++
++G_BEGIN_DECLS
++
++/* The message a reply replies to, as a prpl announces it: its token, its
++ * sender (NULL for ours) and the text the reply quotes. */
++typedef struct {
++    gchar *token;
++    gchar *sender;
++    gchar *text;
++} HazeReplyLink;
++
++HazeReplyLink *haze_reply_link_new (const gchar *token, const gchar *sender,
++    const gchar *text);
++void haze_reply_link_free (HazeReplyLink *reply);
++
++void haze_message_set_reply (TpMessage *message, const HazeReplyLink *reply);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/mu-channel-manager.c b/src/mu-channel-manager.c
+index 2fa369b..9480a09 100644
+--- a/src/mu-channel-manager.c
++++ b/src/mu-channel-manager.c
+@@ -420,6 +420,7 @@ haze_mu_write_chat (PurpleConversation *conv, const char *who,
+ 
+     haze_mu_channel_receive (haze_mu_get_chanel(conv),
+                              ACCOUNT_GET_HAZE_CONNECTION (account)->message_token,
++                             ACCOUNT_GET_HAZE_CONNECTION (account)->reply_to,
+                              who, xhtml_message, flags, mtime);
+ }
+ 
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 809b21d..7da600e 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -1005,8 +1005,8 @@ _make_delivery_report (HazeMUChannel *self, char *text_plain)
+ 
+ void
+ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+-    const char *who, const char *xhtml_message, PurpleMessageFlags flags,
+-    time_t mtime)
++    const HazeReplyLink *reply, const char *who, const char *xhtml_message,
++    PurpleMessageFlags flags, time_t mtime)
+ {
+     HazeMUChannelPrivate *priv = self->priv;
+     TpBaseConnection *conn = (TpBaseConnection *) (priv->conn);
+@@ -1045,6 +1045,7 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+             tp_base_connection_get_self_handle (conn), handle));
+         tp_message_set_string (message, 0, "sender-nickname",
+             _sender_nickname (self, who));
++        haze_message_set_reply (message, reply);
+         haze_message_add_attachments (message, attachments);
+         tp_message_mixin_take_received ((GObject *) self, message);
+         break;
+diff --git a/src/mu-channel.h b/src/mu-channel.h
+index 764d419..84bed58 100644
+--- a/src/mu-channel.h
++++ b/src/mu-channel.h
+@@ -27,6 +27,8 @@
+ 
+ #include <libpurple/conversation.h>
+ 
++#include "message-reply.h"
++
+ G_BEGIN_DECLS
+ 
+ typedef struct _HazeMUChannel HazeMUChannel;
+@@ -77,7 +79,7 @@ PurpleConversation *haze_mu_channel_get_conversation (HazeMUChannel *self);
+ void haze_mu_channel_title_changed (HazeMUChannel *self);
+ 
+ void haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+-    const char *who, const char *xhtml_message, PurpleMessageFlags flags,
++    const HazeReplyLink *reply, const char *who, const char *xhtml_message, PurpleMessageFlags flags,
+     time_t mtime);
+ void haze_mu_channel_receive_edit (HazeMUChannel *self, const char *sender,
+     const char *token, const char *text);
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 376c6a8..b14ecad 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -8,7 +8,7 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-media-note test-message-attachments test-message-reaction test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
++TESTS = test-media-note test-message-attachments test-message-reaction test-message-reply test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
+ 	test-persistence test-privacy test-room-title test-room-join test-share-request
+ check_PROGRAMS = $(TESTS)
+ 
+@@ -19,6 +19,9 @@ test_message_attachments_LDADD = $(LDADD) @TP_GLIB_LIBS@
+ test_message_reaction_SOURCES = test-message-reaction.c
+ test_message_reaction_CFLAGS = $(AM_CFLAGS) @TP_GLIB_CFLAGS@
+ test_message_reaction_LDADD = $(LDADD) @TP_GLIB_LIBS@
++test_message_reply_SOURCES = test-message-reply.c
++test_message_reply_CFLAGS = $(AM_CFLAGS) @TP_GLIB_CFLAGS@
++test_message_reply_LDADD = $(LDADD) @TP_GLIB_LIBS@
+ test_outgoing_action_SOURCES = test-outgoing-action.c
+ test_outgoing_action_CFLAGS = $(AM_CFLAGS) @TP_GLIB_CFLAGS@
+ test_outgoing_action_LDADD = $(LDADD) @TP_GLIB_LIBS@
+diff --git a/tests/test-message-reply.c b/tests/test-message-reply.c
+new file mode 100644
+index 0000000..505cc96
+--- /dev/null
++++ b/tests/test-message-reply.c
+@@ -0,0 +1,92 @@
++#include <glib.h>
++#include <telepathy-glib/telepathy-glib.h>
++
++#include "src/message-reply.h"
++
++/* A reply names the message it replies to by its token, the sender of that
++ * message and the text it quotes, in the keys telepathy-signal uses, so that
++ * commhistoryd keeps them for the UI to draw the quote. */
++static void
++test_reply_names_what_it_replies_to (void)
++{
++  TpMessage *message = tp_client_message_new ();
++  HazeReplyLink *reply = haze_reply_link_new ("5:7", "id42", "See you");
++  const GHashTable *header;
++
++  haze_message_set_reply (message, reply);
++
++  header = tp_message_peek (message, 0);
++  g_assert_cmpstr (tp_asv_get_string (header, "x-reply-to"), ==, "5:7");
++  g_assert_cmpstr (tp_asv_get_string (header, "x-reply-to-sender"), ==, "id42");
++  g_assert_cmpstr (tp_asv_get_string (header, "x-reply-to-text"), ==, "See you");
++
++  haze_reply_link_free (reply);
++  g_object_unref (message);
++}
++
++/* A reply to our own message names no sender. */
++static void
++test_reply_to_ours_names_no_sender (void)
++{
++  TpMessage *message = tp_client_message_new ();
++  HazeReplyLink *reply = haze_reply_link_new ("5:7", "", "See you");
++
++  haze_message_set_reply (message, reply);
++
++  g_assert_null (tp_asv_get_string (tp_message_peek (message, 0), "x-reply-to-sender"));
++  g_assert_cmpstr (tp_asv_get_string (tp_message_peek (message, 0), "x-reply-to"), ==, "5:7");
++
++  haze_reply_link_free (reply);
++  g_object_unref (message);
++}
++
++/* A message that replies to nothing gets no reply keys. */
++static void
++test_no_reply_sets_nothing (void)
++{
++  TpMessage *message = tp_client_message_new ();
++
++  haze_message_set_reply (message, NULL);
++
++  g_assert_null (tp_asv_get_string (tp_message_peek (message, 0), "x-reply-to"));
++
++  g_object_unref (message);
++}
++
++/* Like message tokens, the replied message's token is an opaque id; the NULL
++ * that ends the prpl's scope, or anything else, is no reply. */
++static void
++test_link_needs_a_token (void)
++{
++  g_assert_null (haze_reply_link_new (NULL, NULL, NULL));
++  g_assert_null (haze_reply_link_new ("", "id42", "See you"));
++  g_assert_null (haze_reply_link_new ("5:7 and text", "id42", "See you"));
++}
++
++/* Without a quoted text the reply still links to its message. */
++static void
++test_link_without_text_has_empty_text (void)
++{
++  HazeReplyLink *reply = haze_reply_link_new ("5:7", NULL, NULL);
++
++  g_assert_nonnull (reply);
++  g_assert_cmpstr (reply->text, ==, "");
++  g_assert_null (reply->sender);
++
++  haze_reply_link_free (reply);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/message-reply/names-what-it-replies-to",
++      test_reply_names_what_it_replies_to);
++  g_test_add_func ("/message-reply/to-ours-names-no-sender",
++      test_reply_to_ours_names_no_sender);
++  g_test_add_func ("/message-reply/none-sets-nothing", test_no_reply_sets_nothing);
++  g_test_add_func ("/message-reply/link-needs-a-token", test_link_needs_a_token);
++  g_test_add_func ("/message-reply/link-without-text-has-empty-text",
++      test_link_without_text_has_empty_text);
++  return g_test_run ();
++}
+-- 
+2.98.0
+

@@ -1,0 +1,482 @@
+From ef27b13a93c667c7faa5e337a55c000bf45fd473 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 18:43:07 +0200
+Subject: [PATCH] Tell the UI what a shown reply replies to
+
+A reply is written inside a "message-reply-to" signal, as messages are
+inside "message-token": the replied message's token, its sender's buddy
+name (empty for ours) and the text it quotes, which is the part Telegram's
+quote picked or else the replied message. A UI can then link the reply to
+the message instead of reading the quote line in its text.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt              |  1 +
+ account-data.h              |  4 ++
+ message-reply.cpp           | 26 +++++++++++++
+ message-reply.h             | 15 ++++++++
+ message-token-signal.cpp    | 22 +++++++++++
+ message-token-signal.h      | 27 ++++++++++++++
+ receiving.cpp               | 73 +++++++++++++++++++++++++++----------
+ receiving.h                 |  5 ++-
+ test/CMakeLists.txt         |  3 ++
+ test/message-reply-test.cpp | 67 ++++++++++++++++++++++++++++++++++
+ 10 files changed, 223 insertions(+), 20 deletions(-)
+ create mode 100644 message-reply.cpp
+ create mode 100644 message-reply.h
+ create mode 100644 test/message-reply-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ce9edbf..0d0de5b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -76,6 +76,7 @@ add_library(telegram-tdlib SHARED
+     history-gap.cpp
+     client-info.cpp
+     message-reaction.cpp
++    message-reply.cpp
+     outgoing-tokens.cpp
+     message-token-signal.cpp
+     chat-lines.cpp
+diff --git a/account-data.h b/account-data.h
+index 5f005f6..873115a 100644
+--- a/account-data.h
++++ b/account-data.h
+@@ -135,6 +135,8 @@ struct TgMessageInfo {
+     bool        sentLocally = false; // For outgoing messages, whether sent by this very client
+     MessageId   repliedMessageId;
+     td::td_api::object_ptr<td::td_api::message> repliedMessage;
++    std::string replyToken;  // the replied message's message-token
++    std::string replyQuote;  // the part of it the reply picked, if any
+     std::string forwardedFrom;
+ 
+     void assign(const TgMessageInfo &other)
+@@ -147,6 +149,8 @@ struct TgMessageInfo {
+         sentLocally = other.sentLocally;
+         repliedMessageId = other.repliedMessageId;
+         repliedMessage = nullptr;
++        replyToken = other.replyToken;
++        replyQuote = other.replyQuote;
+         forwardedFrom = other.forwardedFrom;
+     }
+ };
+diff --git a/message-reply.cpp b/message-reply.cpp
+new file mode 100644
+index 0000000..7baaefc
+--- /dev/null
++++ b/message-reply.cpp
+@@ -0,0 +1,26 @@
++#include "message-reply.h"
++#include "message-token.h"
++
++static const td::td_api::messageReplyToMessage *replyToMessage(const td::td_api::message &reply)
++{
++    if (!reply.reply_to_ || (reply.reply_to_->get_id() != td::td_api::messageReplyToMessage::ID))
++        return nullptr;
++    return static_cast<const td::td_api::messageReplyToMessage *>(reply.reply_to_.get());
++}
++
++std::string replyToken(const td::td_api::message &reply)
++{
++    const td::td_api::messageReplyToMessage *replyTo = replyToMessage(reply);
++    if (!replyTo)
++        return std::string();
++    // TDLib gives no chat for a message in a chat it does not know
++    return messageToken(replyTo->chat_id_ ? replyTo->chat_id_ : reply.chat_id_, replyTo->message_id_);
++}
++
++std::string pickedQuote(const td::td_api::message &reply)
++{
++    const td::td_api::messageReplyToMessage *replyTo = replyToMessage(reply);
++    if (replyTo && replyTo->quote_ && replyTo->quote_->text_)
++        return replyTo->quote_->text_->text_;
++    return std::string();
++}
+diff --git a/message-reply.h b/message-reply.h
+new file mode 100644
+index 0000000..2c533ce
+--- /dev/null
++++ b/message-reply.h
+@@ -0,0 +1,15 @@
++#ifndef _MESSAGE_REPLY_H
++#define _MESSAGE_REPLY_H
++
++#include <td/telegram/td_api.h>
++#include <string>
++
++// The message-token of the message this one replies to, as the UI knows a
++// message shown from Telegram; empty when it replies to none (or to a story).
++std::string replyToken(const td::td_api::message &reply);
++
++// The part of the replied message a reply picked to quote, as Telegram's
++// apps show it; empty when it quotes the whole message.
++std::string pickedQuote(const td::td_api::message &reply);
++
++#endif
+diff --git a/message-token-signal.cpp b/message-token-signal.cpp
+index 4790452..69680f1 100644
+--- a/message-token-signal.cpp
++++ b/message-token-signal.cpp
+@@ -1,6 +1,7 @@
+ #include "message-token-signal.h"
+ 
+ static const char  *signalName   = "message-token";
++static const char  *replySignal  = "message-reply-to";
+ static PurplePlugin *signalPlugin = nullptr;
+ 
+ void registerMessageTokenSignal(PurplePlugin *plugin)
+@@ -9,10 +10,15 @@ void registerMessageTokenSignal(PurplePlugin *plugin)
+     purple_signal_register(plugin, signalName, purple_marshal_VOID__POINTER_POINTER, NULL, 2,
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING));
++    purple_signal_register(plugin, replySignal, purple_marshal_VOID__POINTER_POINTER_POINTER_POINTER,
++                           NULL, 4, purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING),
++                           purple_value_new(PURPLE_TYPE_STRING));
+ }
+ 
+ void unregisterMessageTokenSignal(PurplePlugin *plugin)
+ {
++    purple_signal_unregister(plugin, replySignal);
+     purple_signal_unregister(plugin, signalName);
+     signalPlugin = nullptr;
+ }
+@@ -30,3 +36,19 @@ MessageTokenScope::~MessageTokenScope()
+     if (m_active)
+         purple_signal_emit(signalPlugin, signalName, m_account, static_cast<const char *>(NULL));
+ }
++
++MessageReplyScope::MessageReplyScope(PurpleAccount *account, const ReplyLink *reply)
++: m_account(account),
++  m_active((signalPlugin != nullptr) && reply && !reply->token.empty())
++{
++    if (m_active)
++        purple_signal_emit(signalPlugin, replySignal, m_account, reply->token.c_str(),
++                           reply->sender.c_str(), reply->text.c_str());
++}
++
++MessageReplyScope::~MessageReplyScope()
++{
++    if (m_active)
++        purple_signal_emit(signalPlugin, replySignal, m_account, static_cast<const char *>(NULL),
++                           static_cast<const char *>(NULL), static_cast<const char *>(NULL));
++}
+diff --git a/message-token-signal.h b/message-token-signal.h
+index 01ac3eb..887b08f 100644
+--- a/message-token-signal.h
++++ b/message-token-signal.h
+@@ -15,6 +15,15 @@
+ // write_im/write_conv op. Everything runs synchronously on the libpurple main
+ // loop, so writes cannot interleave, and the token is keyed by account rather
+ // than by conversation, which may not exist yet before serv_got_im.
++//
++// "message-reply-to", alike, for a message that replies to another:
++//
++//   void (PurpleAccount *account, const char *token, const char *sender, const char *text)
++//
++// Emitted with the message-token of the replied message, its sender's buddy
++// name (empty for ours) and the text the reply quotes right before the reply
++// is written, inside its "message-token", and with NULLs right after. A UI
++// that links replies to what they reply to attaches it in write_im/write_conv.
+ void registerMessageTokenSignal(PurplePlugin *plugin);
+ void unregisterMessageTokenSignal(PurplePlugin *plugin);
+ 
+@@ -29,4 +38,22 @@ private:
+     bool           m_active;
+ };
+ 
++// What a shown reply links to; no token for a message that replies to none.
++struct ReplyLink {
++    std::string token;
++    std::string sender;
++    std::string text;
++};
++
++class MessageReplyScope {
++public:
++    MessageReplyScope(PurpleAccount *account, const ReplyLink *reply);
++    ~MessageReplyScope();
++    MessageReplyScope(const MessageReplyScope &) = delete;
++    MessageReplyScope &operator=(const MessageReplyScope &) = delete;
++private:
++    PurpleAccount *m_account;
++    bool           m_active;
++};
++
+ #endif
+diff --git a/receiving.cpp b/receiving.cpp
+index 28e0062..1821ea4 100644
+--- a/receiving.cpp
++++ b/receiving.cpp
+@@ -9,6 +9,7 @@
+ #include "call.h"
+ #include "message-token.h"
+ #include "message-token-signal.h"
++#include "message-reply.h"
+ #include <algorithm>
+ 
+ enum {
+@@ -87,13 +88,14 @@ void sendConversationReadReceipts(TdAccountData &account, PurpleConversation *co
+ 
+ void showMessageTextIm(TdAccountData &account, const char *purpleUserName, const char *text,
+                        const char *notification, time_t timestamp, PurpleMessageFlags flags,
+-                       ChatId chatId, MessageId messageId)
++                       ChatId chatId, MessageId messageId, const ReplyLink *reply)
+ {
+     PurpleConversation *conv = NULL;
+ 
+     if (text) {
+         MessageTokenScope tokenScope(account.purpleAccount,
+                                      messageToken(chatId.value(), messageId.value()));
++        MessageReplyScope replyScope(account.purpleAccount, reply);
+         if (flags & PURPLE_MESSAGE_SEND) {
+             // serv_got_im seems to work for messages sent from another client, but not for
+             // echoed messages from this client. Therefore, this (code snippet from facebook plugin).
+@@ -126,7 +128,8 @@ void showMessageTextIm(TdAccountData &account, const char *purpleUserName, const
+ 
+ static void showMessageTextChat(TdAccountData &account, const td::td_api::chat &chat,
+                                 const TgMessageInfo &message, const char *text,
+-                                const char *notification, PurpleMessageFlags flags)
++                                const char *notification, PurpleMessageFlags flags,
++                                const ReplyLink *reply)
+ {
+     // Again, doing what facebook plugin does
+     int purpleId = account.getPurpleChatId(getId(chat));
+@@ -136,6 +139,7 @@ static void showMessageTextChat(TdAccountData &account, const td::td_api::chat &
+         // As for private chats: the UI gets a stable token per shown message
+         MessageTokenScope tokenScope(account.purpleAccount,
+                                      messageToken(getId(chat).value(), message.id.value()));
++        MessageReplyScope replyScope(account.purpleAccount, reply);
+         if (flags & PURPLE_MESSAGE_SEND) {
+             if (conv)
+                 purple_conv_chat_write(conv, purple_account_get_name_for_display(account.purpleAccount),
+@@ -166,21 +170,9 @@ static void showMessageTextChat(TdAccountData &account, const td::td_api::chat &
+         sendConversationReadReceipts(account, baseConv);
+ }
+ 
+-static std::string quoteMessage(const td::td_api::message *message, TdAccountData &account)
++// The replied message's text, or what it is (such as "[photo] caption")
++static std::string repliedText(const td::td_api::message *message)
+ {
+-    const td::td_api::user *originalAuthor = nullptr;
+-    if (message)
+-        originalAuthor = account.getUser(getSenderUserId(*message));
+-
+-    std::string originalName;
+-    if (originalAuthor)
+-        originalName = account.getDisplayName(*originalAuthor);
+-    else {
+-        // message == NULL means it could not be fetched, or took too long to fetch
+-        // TRANSLATOR: In-line placeholder if the original author of a quote is unknown. Is at the beginning of the line if and only if you make it so, see "<b>&bt {} wrote:"...
+-        originalName = _("Unknown user");
+-    }
+-
+     std::string text;
+     if (!message || !message->content_) {
+         // TRANSLATOR: In-chat placeholder when something unknown is being replied to.
+@@ -244,6 +236,25 @@ static std::string quoteMessage(const td::td_api::message *message, TdAccountDat
+             break;
+     }
+ 
++    return text;
++}
++
++static std::string quoteMessage(const td::td_api::message *message, TdAccountData &account)
++{
++    const td::td_api::user *originalAuthor = nullptr;
++    if (message)
++        originalAuthor = account.getUser(getSenderUserId(*message));
++
++    std::string originalName;
++    if (originalAuthor)
++        originalName = account.getDisplayName(*originalAuthor);
++    else {
++        // message == NULL means it could not be fetched, or took too long to fetch
++        // TRANSLATOR: In-line placeholder if the original author of a quote is unknown. Is at the beginning of the line if and only if you make it so, see "<b>&bt {} wrote:"...
++        originalName = _("Unknown user");
++    }
++
++    std::string text = repliedText(message);
+     for (unsigned i = 0; i < text.size(); i++)
+         if (text[i] == '\n') text[i] = ' ';
+ 
+@@ -251,6 +262,25 @@ static std::string quoteMessage(const td::td_api::message *message, TdAccountDat
+     return formatMessage(_("<b>&gt; {0} wrote:</b>\n&gt; {1}"), {originalName, text});
+ }
+ 
++// What the reply links to: the replied message, by its sender's buddy name
++// (none for ours), and the part of it the reply quotes. False when the
++// replied message could not be fetched, or was not sent by a user.
++static bool replyLink(TdAccountData &account, const TgMessageInfo &message, ReplyLink &link)
++{
++    const td::td_api::message *replied = message.repliedMessage.get();
++    if (message.replyToken.empty() || !replied)
++        return false;
++    if (!replied->is_outgoing_) {
++        const td::td_api::user *author = account.getUser(getSenderUserId(*replied));
++        if (!author)
++            return false;
++        link.sender = getPurpleBuddyName(*author);
++    }
++    link.token = message.replyToken;
++    link.text  = message.replyQuote.empty() ? repliedText(replied) : message.replyQuote;
++    return true;
++}
++
+ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const TgMessageInfo &message,
+                      const char *text, const char *notification, uint32_t extraFlags)
+ {
+@@ -276,6 +306,9 @@ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const
+     if (!newText.empty())
+         text = newText.c_str();
+ 
++    ReplyLink link;
++    const ReplyLink *reply = replyLink(account, message, link) ? &link : nullptr;
++
+     const td::td_api::user *privateUser = account.getUserByPrivateChat(chat);
+     if (privateUser) {
+         std::string userName = getPurpleBuddyName(*privateUser);
+@@ -285,18 +318,18 @@ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const
+         if (!purple_find_buddy(account.purpleAccount, userName.c_str()))
+             userName = account.getDisplayName(*privateUser);
+         showMessageTextIm(account, userName.c_str(), text, notification, message.timestamp, flags,
+-                          getId(chat), message.id);
++                          getId(chat), message.id, reply);
+     }
+ 
+     SecretChatId secretChatId = getSecretChatId(chat);
+     if (secretChatId.valid()) {
+         std::string userName = getSecretChatBuddyName(secretChatId);
+         showMessageTextIm(account, userName.c_str(), text, notification, message.timestamp, flags,
+-                          getId(chat), message.id);
++                          getId(chat), message.id, reply);
+     }
+ 
+     if (getBasicGroupId(chat).valid() || getSupergroupId(chat).valid())
+-        showMessageTextChat(account, chat, message, text, notification, flags);
++        showMessageTextChat(account, chat, message, text, notification, flags, reply);
+ }
+ 
+ void showChatNotification(TdAccountData &account, const td::td_api::chat &chat,
+@@ -802,6 +835,8 @@ void makeFullMessage(const td::td_api::chat &chat, td::td_api::object_ptr<td::td
+     messageInfo.outgoing         = message->is_outgoing_;
+     messageInfo.sentLocally      = (message->sending_state_ != nullptr);
+     messageInfo.repliedMessageId = getReplyMessageId(*message);
++    messageInfo.replyToken       = replyToken(*message);
++    messageInfo.replyQuote       = pickedQuote(*message);
+ 
+     if (message->forward_info_)
+         messageInfo.forwardedFrom = getForwardSource(*message->forward_info_, account);
+diff --git a/receiving.h b/receiving.h
+index 1e5b32d..5038446 100644
+--- a/receiving.h
++++ b/receiving.h
+@@ -4,6 +4,8 @@
+ #include "account-data.h"
+ #include <purple.h>
+ 
++struct ReplyLink;
++
+ std::string makeNoticeWithSender(const td::td_api::chat &chat, const TgMessageInfo &message,
+                                  const char *noticeText, PurpleAccount *account);
+ std::string getMessageText(const td::td_api::formattedText &text);
+@@ -13,7 +15,8 @@ void showMessageText(TdAccountData &account, const td::td_api::chat &chat, const
+                      const char *text, const char *notification, uint32_t extraFlags = 0);
+ void showMessageTextIm(TdAccountData &account, const char *purpleUserName, const char *text,
+                        const char *notification, time_t timestamp, PurpleMessageFlags flags,
+-                       ChatId chatId = ChatId::invalid, MessageId messageId = MessageId::invalid);
++                       ChatId chatId = ChatId::invalid, MessageId messageId = MessageId::invalid,
++                       const ReplyLink *reply = nullptr);
+ void showChatNotification(TdAccountData &account, const td::td_api::chat &chat,
+                           const char *notification, PurpleMessageFlags extraFlags = (PurpleMessageFlags)0);
+ void showChatNotification(TdAccountData &account, const td::td_api::chat &chat,
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index c1be9c2..e28d2e2 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -109,6 +109,9 @@ add_executable(message-edit-tests EXCLUDE_FROM_ALL
+     ../message-edit.cpp
+     message-reaction-test.cpp
+     ../message-reaction.cpp
++    message-reply-test.cpp
++    ../message-reply.cpp
++    ../message-token.cpp
+ )
+ set_property(TARGET message-edit-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(message-edit-tests PRIVATE ${CMAKE_SOURCE_DIR})
+diff --git a/test/message-reply-test.cpp b/test/message-reply-test.cpp
+new file mode 100644
+index 0000000..4d48cac
+--- /dev/null
++++ b/test/message-reply-test.cpp
+@@ -0,0 +1,67 @@
++#include "message-reply.h"
++#include <gtest/gtest.h>
++
++static td::td_api::object_ptr<td::td_api::message>
++replyTo(int64_t chatId, int64_t messageId, const char *quote = nullptr)
++{
++    auto message = td::td_api::make_object<td::td_api::message>();
++    message->chat_id_ = 5;
++    td::td_api::object_ptr<td::td_api::textQuote> picked;
++    if (quote)
++        picked = td::td_api::make_object<td::td_api::textQuote>(
++            td::td_api::make_object<td::td_api::formattedText>(quote,
++                std::vector<td::td_api::object_ptr<td::td_api::textEntity>>()),
++            0, true);
++    message->reply_to_ = td::td_api::make_object<td::td_api::messageReplyToMessage>(
++        chatId, messageId, std::move(picked), nullptr, 0, nullptr);
++    return message;
++}
++
++// The replied message is named as the UI knows it
++TEST(ReplyToken, NamesTheRepliedMessage)
++{
++    EXPECT_EQ("5:7", replyToken(*replyTo(5, 7)));
++}
++
++// A reply to a message in another chat names it there
++TEST(ReplyToken, NamesAMessageInAnotherChatThere)
++{
++    EXPECT_EQ("9:7", replyToken(*replyTo(9, 7)));
++}
++
++// TDLib leaves the chat out when it does not know it
++TEST(ReplyToken, NamesAMessageOfAnUnknownChatInTheReplysChat)
++{
++    EXPECT_EQ("5:7", replyToken(*replyTo(0, 7)));
++}
++
++TEST(ReplyToken, IsEmptyForNoReply)
++{
++    td::td_api::message message;
++    EXPECT_EQ("", replyToken(message));
++}
++
++TEST(ReplyToken, IsEmptyForAReplyToAStory)
++{
++    td::td_api::message message;
++    message.reply_to_ = td::td_api::make_object<td::td_api::messageReplyToStory>(5, 3);
++    EXPECT_EQ("", replyToken(message));
++}
++
++// A reply that picked part of the message quotes that part, as Telegram's
++// apps show it
++TEST(PickedQuote, IsThePartTheReplyPicked)
++{
++    EXPECT_EQ("at seven", pickedQuote(*replyTo(5, 7, "at seven")));
++}
++
++TEST(PickedQuote, IsEmptyForAReplyToAWholeMessage)
++{
++    EXPECT_EQ("", pickedQuote(*replyTo(5, 7)));
++}
++
++TEST(PickedQuote, IsEmptyForNoReply)
++{
++    td::td_api::message message;
++    EXPECT_EQ("", pickedQuote(message));
++}
+-- 
+2.98.0
+
