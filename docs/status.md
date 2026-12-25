@@ -243,6 +243,8 @@ Owners to be confirmed before each becomes an increment.
 3. **A group's contact page shows only IDs**, not the group's name.
 4. **More about a group, later.** What the networks give that could be shown: its members by name (with admins), description, picture, disappearing-message timer and, for Signal, invite link; and what could be done: rename, change picture or description, add and remove members, leave, mute, set the timer. Each needs a UI (the patch, or the contact page) and the connection manager's support; decide which matter first.
 5. **People shows no contact photos** for Signal and Telegram contacts, though notifications show their pictures. contactsd's Telepathy plugin puts a contact's avatar from the connection manager into People; to check whether our connection managers offer the avatars the way it asks for them, or contactsd misses them.
+6. **Drop the media placeholder line ("[image]" and the like)** now that the patch shows the media itself. The connection managers write it (Haze's media line, telepathy-signal's) so that stock Messages, which shows text only, tells of the media. With the patch required, the patch could leave the line out when the message has the media as parts, or the connection managers stop writing it; decide which keeps plain messaging without the patch understandable.
+7. **Tapping a message's media opens it in its app** (the gallery for a picture, the player for a video) instead of the attachment page first, where a second tap opens it. The patch's tap on the media; the attachment page could stay for a message with several.
 
 ## Order
 
