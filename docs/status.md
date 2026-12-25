@@ -242,6 +242,7 @@ Owners to be confirmed before each becomes an increment.
 2. **Signal has no icon in Accounts and in the Share menu** (Telegram has one). The account and share plugins (sailfish-account-signal, sailfish-share-signal) own their icons.
 3. **A group's contact page shows only IDs**, not the group's name.
 4. **More about a group, later.** What the networks give that could be shown: its members by name (with admins), description, picture, disappearing-message timer and, for Signal, invite link; and what could be done: rename, change picture or description, add and remove members, leave, mute, set the timer. Each needs a UI (the patch, or the contact page) and the connection manager's support; decide which matter first.
+5. **People shows no contact photos** for Signal and Telegram contacts, though notifications show their pictures. contactsd's Telepathy plugin puts a contact's avatar from the connection manager into People; to check whether our connection managers offer the avatars the way it asks for them, or contactsd misses them.
 
 ## Order
 
