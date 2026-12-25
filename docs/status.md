@@ -229,7 +229,7 @@ Decided 2026-12-25: the Messages patch is required, and replies move from quote 
 3. **Q2, telepathy-signal sends the link with incoming replies (telepathy-signal 85)** — checked on the phone: a friend's replies to their message and to ours, and our reply synced from our other device, each link to the one message they quote.
 4. **Q3, tdlib-purple and Haze send the link with incoming Telegram replies (tdlib-purple 27, telepathy-haze 23)** — checked on the phone: a friend's replies to their message and to ours each link to the one message they quote. No link yet when the replied message cannot be fetched or was not sent by a user (a channel post); Q5 needs to decide what those show.
 5. **Q4, the patch draws quotes from `reply-to`.**
-6. **Q5, no more quote text in messages**; E3a's quote keeping goes, and the Telegram edited-reply gap (E3b) closes with it.
+6. **Q5, no more quote text in messages**; E3a's quote keeping goes, and the Telegram edited-reply gap (E3b) closes with it. It also ends a difference in the baked line: Signal's reply to our message reads "You wrote", Telegram's reads our own name (tdlib-purple's quote line); the drawn quote (Q4) names ours "You" for both.
 7. **Q6, image quotes**: the quote shows the original's picture and opens it.
 
 Note for Q3: a Telegram reply may quote only part of a message (`quote` in `reply_to`); that part is the quoted text then, as Telegram's apps show it. Telegram keeps no copy of the quoted text itself, so the copy tdlib-purple adds is only the fallback for an original the phone does not hold.
