@@ -165,7 +165,7 @@ index 87bc960..094e6d1 100644
      property bool modelPopulated
      property string recipients: {
 diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-index e1ecacd..9bbd8f5 100644
+index e1ecacd..247b791 100644
 --- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
 +++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
 @@ -13,7 +13,17 @@ QtObject {
@@ -204,7 +204,7 @@ index e1ecacd..9bbd8f5 100644
          remoteUids = [ remote ]
          groupId = (group === undefined) ? -1 : group
          updateChannel(local)
-@@ -129,6 +143,115 @@ QtObject {
+@@ -129,6 +143,110 @@ QtObject {
          }
      }
  
@@ -272,8 +272,8 @@ index e1ecacd..9bbd8f5 100644
 +        }
 +    }
 +
-+    // Our reply, kept with the quote above it as replies to us are, sent
-+    // naming the message it quotes.
++    // Our reply, kept as its own text and sent naming the message it
++    // quotes, which the history keeps as its reply-to link.
 +    function sendReply(text) {
 +        var quote = replyTo
 +        replyTo = null
@@ -283,12 +283,7 @@ index e1ecacd..9bbd8f5 100644
 +        }
 +        var messageChannel = root
 +        messageChannel._sendInProgress = true
-+        var summary = quote.text.split(/\s+/).join(" ").trim()
-+        //% "You"
-+        var you = qsTrId("messages-la-reply_quote_you")
-+        var name = quote.name || (you === "messages-la-reply_quote_you" ? "You" : you)
-+        var stored = "> " + name + " wrote:\n> " + summary + "\n" + text
-+        groupManager.createOutgoingMessageEvent(groupId, localUid, remoteUids[0], stored, function(eventId) {
++        groupManager.createOutgoingMessageEvent(groupId, localUid, remoteUids[0], text, function(eventId) {
 +            channels[0].sendReply(text, eventId, quote.token, quote.sender, quote.text)
 +            messageChannel._sendInProgress = false
 +        })

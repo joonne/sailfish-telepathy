@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 23:18:27 +0200
+Subject: [PATCH] P12: keep our reply as its own text
+
+Our reply is stored as what we wrote; the quote is drawn from its
+reply-to link, as for replies to us.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/common/MessageChannel.qml | 11 +++--------
+ 1 file changed, 3 insertions(+), 8 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index 9bbd8f5..247b791 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -207,8 +207,8 @@ QtObject {
+         }
+     }
+ 
+-    // Our reply, kept with the quote above it as replies to us are, sent
+-    // naming the message it quotes.
++    // Our reply, kept as its own text and sent naming the message it
++    // quotes, which the history keeps as its reply-to link.
+     function sendReply(text) {
+         var quote = replyTo
+         replyTo = null
+@@ -218,12 +218,7 @@ QtObject {
+         }
+         var messageChannel = root
+         messageChannel._sendInProgress = true
+-        var summary = quote.text.split(/\s+/).join(" ").trim()
+-        //% "You"
+-        var you = qsTrId("messages-la-reply_quote_you")
+-        var name = quote.name || (you === "messages-la-reply_quote_you" ? "You" : you)
+-        var stored = "> " + name + " wrote:\n> " + summary + "\n" + text
+-        groupManager.createOutgoingMessageEvent(groupId, localUid, remoteUids[0], stored, function(eventId) {
++        groupManager.createOutgoingMessageEvent(groupId, localUid, remoteUids[0], text, function(eventId) {
+             channels[0].sendReply(text, eventId, quote.token, quote.sender, quote.text)
+             messageChannel._sendInProgress = false
+         })

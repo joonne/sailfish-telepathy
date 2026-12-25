@@ -1,0 +1,124 @@
+From ac27d31df2391c34e9f5160e8b5f552a889305dc Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 25 Dec 2026 23:18:18 +0200
+Subject: [PATCH] Keep an edit of our reply as its own text
+
+A reply keeps what it replies to as its reply-to link, which the edit
+keeps too, so an edit no longer rebuilds the quote lines of the text it
+replaces.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/replies.cpp                 | 20 --------------------
+ src/replies.h                   |  5 -----
+ src/textchannellistener.cpp     |  2 --
+ tests/ut_replies/ut_replies.cpp | 14 +-------------
+ 4 files changed, 1 insertion(+), 40 deletions(-)
+
+diff --git a/src/replies.cpp b/src/replies.cpp
+index f300801..2f840b0 100644
+--- a/src/replies.cpp
++++ b/src/replies.cpp
+@@ -23,18 +23,6 @@ QString headerString(const Tp::MessagePart &header, const QString &key)
+     return header.value(key).variant().toString();
+ }
+ 
+-// The leading "> " lines of a text, each with its line break.
+-QString quoteLines(const QString &text)
+-{
+-    QString quote;
+-    for (const QString &line : text.split(QLatin1Char('\n'))) {
+-        if (!line.startsWith(QLatin1String("> ")))
+-            break;
+-        quote += line + QLatin1Char('\n');
+-    }
+-    return quote;
+-}
+-
+ } // namespace
+ 
+ Reply replyOf(const Tp::MessagePart &header)
+@@ -56,12 +44,4 @@ CommHistory::Event repliesTo(CommHistory::Event event, const Reply &reply)
+     return event;
+ }
+ 
+-CommHistory::Event quotingAs(CommHistory::Event edit, const CommHistory::Event &original,
+-                             bool stillAReply)
+-{
+-    if (stillAReply)
+-        edit.setFreeText(quoteLines(original.freeText()) + edit.freeText());
+-    return edit;
+-}
+-
+ } // namespace RTComLogger
+diff --git a/src/replies.h b/src/replies.h
+index f01a862..fe80c03 100644
+--- a/src/replies.h
++++ b/src/replies.h
+@@ -35,11 +35,6 @@ Reply replyOf(const Tp::MessagePart &header);
+ // can reply again. Unchanged for no reply.
+ CommHistory::Event repliesTo(CommHistory::Event event, const Reply &reply);
+ 
+-// Our edit, as it is kept in place of the original: still a reply, it
+-// quotes as the original did, in the original's leading "> " lines.
+-CommHistory::Event quotingAs(CommHistory::Event edit, const CommHistory::Event &original,
+-                             bool stillAReply);
+-
+ } // namespace RTComLogger
+ 
+ #endif
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index 2860a96..a221e33 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -1392,8 +1392,6 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+         if (original.isValid()) {
+             CommHistory::Event edit;
+             fillEventFromMessage(message, edit);
+-            // An edit of our reply that still replies keeps its quote
+-            edit = quotingAs(edit, original, !replyOf(message.header()).target.isEmpty());
+             original = superseded(original, edit, true);
+             saveMessage(original);
+             return;
+diff --git a/tests/ut_replies/ut_replies.cpp b/tests/ut_replies/ut_replies.cpp
+index 1b22122..8d03c83 100644
+--- a/tests/ut_replies/ut_replies.cpp
++++ b/tests/ut_replies/ut_replies.cpp
+@@ -16,7 +16,6 @@
+ 
+ using namespace CommHistory;
+ using RTComLogger::Reply;
+-using RTComLogger::quotingAs;
+ using RTComLogger::replyOf;
+ using RTComLogger::repliesTo;
+ 
+@@ -62,7 +61,7 @@ private slots:
+     // Our sent reply keeps what it replies to, for an edit to reply again.
+     void aSentReplyKeepsItsMessage()
+     {
+-        const Event replied = repliesTo(message("> Peer wrote:\n> Hi\nYes"),
++        const Event replied = repliesTo(message("Yes"),
+                                         {"chat/42", "peer", "Hi"});
+ 
+         const QJsonObject kept = QJsonDocument::fromJson(
+@@ -72,17 +71,6 @@ private slots:
+         QCOMPARE(kept.value("text").toString(), QStringLiteral("Hi"));
+         QVERIFY(!repliesTo(message("Yes"), {}).extraProperties().contains("reply-to"));
+     }
+-
+-    // Our edit of a reply, still a reply, quotes as the reply did.
+-    void anEditedReplyKeepsItsQuote()
+-    {
+-        const Event original = message("> Peer wrote:\n> Hi\nYes");
+-
+-        QCOMPARE(quotingAs(message("Yes!"), original, true).freeText(),
+-                 QStringLiteral("> Peer wrote:\n> Hi\nYes!"));
+-        QCOMPARE(quotingAs(message("Yes!"), original, false).freeText(), QStringLiteral("Yes!"));
+-        QCOMPARE(quotingAs(message("Fine"), message("OK"), true).freeText(), QStringLiteral("Fine"));
+-    }
+ };
+ 
+ QTEST_GUILESS_MAIN(Ut_Replies)
+-- 
+2.98.0
+
