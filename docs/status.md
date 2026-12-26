@@ -252,6 +252,7 @@ Owners to be confirmed before each becomes an increment.
    - **Merging a linked chat** (`mergeChat`, `relinkTokens`): moving a linked ID's conversation into the chat's and giving its messages the chat's tokens restructures the history. telepathy-signal knows the link; commhistoryd should do the merge, through a `History` call.
    - **Storing a shared file's message** (`storeSent`): written by telepathy-signal because commhistoryd may not yet watch a channel opened for the share and would miss its `MessageSent`. That is a race in commhistoryd's channel watching, to fix there; then the share is announced like any sent message.
    - **Looking up a reaction's target** (`text(token)`): reads the history to pick which of a reaction's possible tokens is stored. Read-only, the smallest: commhistoryd could take the candidates and pick the stored one itself.
+10. **Telegram group events show as "unsupported"**: joining a new group showed "<own name>: Unsupported message type messageBasicGroupChatCreate". tdlib-purple turns any message type it doesn't handle into that text; of the group events it handles only messageChatChangeTitle. Group creation, members added, joined, left or removed, a photo change, pinned messages and the like (messageSupergroupChatCreate, messageChatAddMembers, messageChatJoinByLink, messageChatDeleteMember, messageChatChangePhoto, messagePinMessage, …) should become a system notice in tdlib-purple, as libpurple shows them ("X created the group"), not a message from a person. Signal's group changes to check likewise.
 
 ## Order
 
