@@ -1,0 +1,136 @@
+From 57cbfbd63b811d1f8103f294ec7c0be3bc136c80 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sat, 26 Dec 2026 18:07:23 +0200
+Subject: [PATCH] Delete an account's message by its token over D-Bus
+
+io.github.sailfish_telepathy.History gains DeleteMessage(localUid, token):
+a connection manager has its account's message deleted for everyone, or
+disappeared, removed from the history by commhistoryd, which owns it,
+instead of writing the history itself. True once no such message is
+left, also when there was none.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/historyservice.cpp              | 12 ++++++++++++
+ src/historyservice.h                |  4 ++++
+ src/supersede.cpp                   |  5 +++++
+ src/supersede.h                     |  4 ++++
+ tests/ut_supersede/ut_supersede.cpp | 19 +++++++++++++++++++
+ 5 files changed, 44 insertions(+)
+
+diff --git a/src/historyservice.cpp b/src/historyservice.cpp
+index badef59..5f7fa1d 100644
+--- a/src/historyservice.cpp
++++ b/src/historyservice.cpp
+@@ -10,8 +10,10 @@
+ 
+ #include "historyservice.h"
+ #include "groupmatch.h"
++#include "supersede.h"
+ 
+ #include <CommHistory/databaseio.h>
++#include <CommHistory/eventmodel.h>
+ #include <CommHistory/groupmodel.h>
+ #include <CommHistory/recipient.h>
+ 
+@@ -46,4 +48,14 @@ int HistoryService::EnsureRoom(const QString &localUid, const QString &room, con
+     return model.addGroup(conversation) ? conversation.id() : -1;
+ }
+ 
++bool HistoryService::DeleteMessage(const QString &localUid, const QString &token)
++{
++    CommHistory::Event event;
++    if (token.isEmpty() || !CommHistory::DatabaseIO::instance()->getEventByMessageToken(token, event)
++        || !removableFor(event, localUid))
++        return true;
++    CommHistory::EventModel model;
++    return model.deleteEvent(event.id());
++}
++
+ } // namespace RTComLogger
+diff --git a/src/historyservice.h b/src/historyservice.h
+index 097abd3..ec91620 100644
+--- a/src/historyservice.h
++++ b/src/historyservice.h
+@@ -31,6 +31,10 @@ public Q_SLOTS:
+     // so that Messages opens the room as a group before anyone wrote there;
+     // -1 for an account that is not an instant messaging one.
+     int EnsureRoom(const QString &localUid, const QString &room, const QString &title);
++    // Removes the account's message with this token, deleted for everyone or
++    // disappeared: true once the history holds no message of the account by
++    // the token, also when it held none; false when removing it failed.
++    bool DeleteMessage(const QString &localUid, const QString &token);
+ };
+ 
+ } // namespace RTComLogger
+diff --git a/src/supersede.cpp b/src/supersede.cpp
+index e3b1b9a..86293f4 100644
+--- a/src/supersede.cpp
++++ b/src/supersede.cpp
+@@ -40,6 +40,11 @@ bool removableByToken(const CommHistory::Event &event)
+     return event.isValid() && event.type() == CommHistory::Event::IMEvent;
+ }
+ 
++bool removableFor(const CommHistory::Event &event, const QString &localUid)
++{
++    return removableByToken(event) && event.localUid() == localUid;
++}
++
+ CommHistory::Event renamedTo(CommHistory::Event event, const QString &token)
+ {
+     if (!event.isValid() || token.isEmpty() || event.type() != CommHistory::Event::IMEvent
+diff --git a/src/supersede.h b/src/supersede.h
+index 105064f..4c433ff 100644
+--- a/src/supersede.h
++++ b/src/supersede.h
+@@ -31,6 +31,10 @@ CommHistory::Event editStandingIn(CommHistory::Event edit, const QString &origin
+ // from the history: instant messages only.
+ bool removableByToken(const CommHistory::Event &event);
+ 
++// Likewise, removed at the request of the account's connection manager: its
++// own account's messages only.
++bool removableFor(const CommHistory::Event &event, const QString &localUid);
++
+ // Our sent instant message under the new token its network gave it, to be
+ // found by from then on; an invalid event for anything else, or no token.
+ CommHistory::Event renamedTo(CommHistory::Event event, const QString &token);
+diff --git a/tests/ut_supersede/ut_supersede.cpp b/tests/ut_supersede/ut_supersede.cpp
+index 9f34790..c369f36 100644
+--- a/tests/ut_supersede/ut_supersede.cpp
++++ b/tests/ut_supersede/ut_supersede.cpp
+@@ -15,6 +15,7 @@
+ using namespace CommHistory;
+ using RTComLogger::superseded;
+ using RTComLogger::removableByToken;
++using RTComLogger::removableFor;
+ using RTComLogger::editStandingIn;
+ using RTComLogger::renamedTo;
+ 
+@@ -99,6 +100,24 @@ private slots:
+         QVERIFY(!removableByToken(Event()));
+     }
+ 
++    // A connection manager removes its own account's messages only: tokens
++    // are its network's, and another account may hold the same one.
++    void anAccountRemovesItsOwnMessagesOnly()
++    {
++        const QString signal = QStringLiteral("/org/freedesktop/Telepathy/Account/signal/signal/a");
++        Event im = message(QStringLiteral("hi"), 1000, true);
++        im.setId(3);
++        im.setType(Event::IMEvent);
++        im.setLocalUid(signal);
++
++        QVERIFY(removableFor(im, signal));
++        QVERIFY(!removableFor(im, QStringLiteral("/org/freedesktop/Telepathy/Account/haze/telegram/b")));
++        Event sms = im;
++        sms.setType(Event::SMSEvent);
++        QVERIFY(!removableFor(sms, signal));
++        QVERIFY(!removableFor(Event(), signal));
++    }
++
+     // Our instant message, once sent, may be known by another token, the
+     // one its network gave it; nothing else is renamed.
+     void ourSentInstantMessageTakesItsNewToken()
+-- 
+2.98.0
+
