@@ -267,7 +267,7 @@ Each fault found on the phones this week sat between components whose own tests 
 3. **M2, the matrix document from the rows**: the matrix is generated from the rows, or a check fails the build when a square has neither a row nor a "device only" mark.
 4. **M3, Telegram matrix**: Haze with a fake protocol plugin standing in for tdlib-purple, under the same rows.
 
-Device-only squares (the patch's menus, the real networks, notifications on screen) are marked so and go into the phone checklist.
+Device-only squares (the patch's menus, the real networks, notifications on screen) are marked so and go into the phone checklist, together with the invariant script.
 
 ## Order
 
