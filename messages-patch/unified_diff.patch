@@ -387,10 +387,10 @@ index cad24e6..e727588 100644
      function _findPage() {
          var parentItem = parent
 diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
-index aa56138..30456e7 100644
+index aa56138..67f5f5c 100644
 --- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
 +++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
-@@ -11,12 +11,29 @@ ListItem {
+@@ -11,12 +11,30 @@ ListItem {
      property bool canRetry
      property bool hasText: true
      property int eventStatus
@@ -400,8 +400,9 @@ index aa56138..30456e7 100644
 +    // text), or null, and the name of that message's sender ("" for none).
 +    property var reply: null
 +    property string replyName
-+    // The quote drawn for it: the text quoted, now, and its sender's name.
-+    property var quote: ({ text: "", name: "" })
++    // The quote drawn for it: the text quoted, now, its sender's name, and
++    // the quoted message's first picture (a message part), or null.
++    property var quote: ({ text: "", name: "", image: null })
 +    // Shown for a moment, as the message a tapped quote quotes.
 +    property bool flash
 +    // The quote was tapped, to show the message it quotes.
@@ -421,7 +422,7 @@ index aa56138..30456e7 100644
                                             + Theme.paddingSmall
      Behavior on contentHeight {
          NumberAnimation {
-@@ -25,6 +42,13 @@ ListItem {
+@@ -25,6 +43,13 @@ ListItem {
          }
      }
  
@@ -435,7 +436,7 @@ index aa56138..30456e7 100644
      Image {
          id: retryIcon
  
-@@ -43,15 +67,138 @@ ListItem {
+@@ -43,15 +68,150 @@ ListItem {
          horizontalAlignment: Text.AlignRight
  
          font.pixelSize: Theme.fontSizeExtraSmall
@@ -483,7 +484,7 @@ index aa56138..30456e7 100644
 +            left: textLabel.left
 +            right: textLabel.right
 +        }
-+        height: visible ? quoteColumn.height + Theme.paddingSmall : 0
++        height: visible ? Math.max(quoteColumn.height, quoteImage.height) + Theme.paddingSmall : 0
 +        visible: reply !== null
 +
 +        MouseArea {
@@ -494,7 +495,7 @@ index aa56138..30456e7 100644
 +
 +        Rectangle {
 +            width: Theme.paddingSmall / 2
-+            height: quoteColumn.height
++            height: Math.max(quoteColumn.height, quoteImage.height)
 +            radius: width / 2
 +            color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
 +        }
@@ -503,7 +504,7 @@ index aa56138..30456e7 100644
 +            id: quoteColumn
 +
 +            x: Theme.paddingMedium
-+            width: parent.width - x
++            width: parent.width - x - (quoteImage.visible ? quoteImage.width + Theme.paddingMedium : 0)
 +
 +            Label {
 +                width: parent.width
@@ -532,6 +533,18 @@ index aa56138..30456e7 100644
 +                font.pixelSize: Theme.fontSizeExtraSmall
 +                color: message.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
 +            }
++        }
++
++        // The quoted picture, as Signal's and Telegram's apps show it; tapping
++        // it shows the message, as the rest of the quote does.
++        AttachmentDelegate {
++            id: quoteImage
++
++            anchors.right: parent.right
++            visible: !!quote.image
++            size: visible ? Theme.itemSizeSmall : 0
++            messagePart: quote.image || ({ contentType: "", path: "" })
++            highlighted: message.highlighted
 +        }
 +    }
 +
@@ -576,7 +589,7 @@ index aa56138..30456e7 100644
          anchors {
              left: timeLabel.right
              leftMargin: Theme.paddingMedium
-@@ -61,12 +208,81 @@ ListItem {
+@@ -61,12 +221,81 @@ ListItem {
  
          font.pixelSize: Theme.fontSizeSmall
          wrapMode: Text.Wrap
@@ -659,7 +672,7 @@ index aa56138..30456e7 100644
      Label {
          id: errorLabel
  
-@@ -74,7 +290,7 @@ ListItem {
+@@ -74,7 +303,7 @@ ListItem {
          anchors {
              left: textLabel.left
              right: retryIcon.left
@@ -669,10 +682,10 @@ index aa56138..30456e7 100644
          }
          wrapMode: Text.Wrap
 diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-index 631f222..20d62a8 100644
+index 631f222..fd4ba4f 100644
 --- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 +++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-@@ -42,6 +42,47 @@ SilicaListView {
+@@ -42,6 +42,58 @@ SilicaListView {
          }
      }
  
@@ -692,12 +705,23 @@ index 631f222..20d62a8 100644
 +    function quoteOf(link) {
 +        var quoted = link ? messagesView.model.eventByToken(link.token) : null
 +        if (!quoted || quoted.eventId === undefined)
-+            return { text: link ? link.text : "", name: "" }
++            return { text: link ? link.text : "", name: "", image: null }
 +        return {
 +            text: conversation.message.ownText(quoted.freeText),
 +            name: quoted.direction === CommHistory.Inbound && quoted.extraProperties
-+                  ? (quoted.extraProperties.senderNickname || "") : ""
++                  ? (quoted.extraProperties.senderNickname || "") : "",
++            image: firstImage(quoted.messageParts)
 +        }
++    }
++
++    // The first picture among a message's parts, which a quote of it shows;
++    // null for none.
++    function firstImage(parts) {
++        for (var i = 0; parts && i < parts.length; ++i) {
++            if (parts[i].contentType.substr(0, 6) === "image/" && parts[i].path)
++                return parts[i]
++        }
++        return null
 +    }
 +
 +    // The message a tapped quote quotes, shown for a moment; nothing when it
@@ -720,7 +744,7 @@ index 631f222..20d62a8 100644
      delegate: Item {
          id: wrapper
  
-@@ -115,6 +156,23 @@ SilicaListView {
+@@ -115,6 +167,23 @@ SilicaListView {
              IMMessageDelegate {
                  modelData: model
                  eventStatus: wrapper.eventStatus
@@ -744,7 +768,7 @@ index 631f222..20d62a8 100644
              }
          }
      }
-@@ -184,9 +242,17 @@ SilicaListView {
+@@ -184,9 +253,17 @@ SilicaListView {
      }
  
      function remove(contentItem) {
@@ -763,7 +787,7 @@ index 631f222..20d62a8 100644
              })
      }
  
-@@ -213,6 +279,60 @@ SilicaListView {
+@@ -213,6 +290,60 @@ SilicaListView {
  
              width: parent ? parent.width : Screen.width
  
@@ -824,7 +848,7 @@ index 631f222..20d62a8 100644
              MenuItem {
                  id: retryItem
  
-@@ -238,6 +358,8 @@ SilicaListView {
+@@ -238,6 +369,8 @@ SilicaListView {
                  onClicked: copy(menu.parent)
              }
              MenuItem {

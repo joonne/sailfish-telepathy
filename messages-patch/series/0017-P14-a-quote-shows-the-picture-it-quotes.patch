@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 28 Dec 2026 09:17:29 +0200
+Subject: [PATCH] P14: a quote shows the picture it quotes
+
+A reply to a message with a picture shows that picture beside the quote,
+as Signal's and Telegram's apps do, while the quoted message is loaded.
+Tapping it shows the message, as the rest of the quote does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 23 ++++++++++++++++++-----
+ pages/conversation/MessagesView.qml      | 15 +++++++++++++--
+ 2 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 30456e7..67f5f5c 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -17,8 +17,9 @@ ListItem {
+     // text), or null, and the name of that message's sender ("" for none).
+     property var reply: null
+     property string replyName
+-    // The quote drawn for it: the text quoted, now, and its sender's name.
+-    property var quote: ({ text: "", name: "" })
++    // The quote drawn for it: the text quoted, now, its sender's name, and
++    // the quoted message's first picture (a message part), or null.
++    property var quote: ({ text: "", name: "", image: null })
+     // Shown for a moment, as the message a tapped quote quotes.
+     property bool flash
+     // The quote was tapped, to show the message it quotes.
+@@ -110,7 +111,7 @@ ListItem {
+             left: textLabel.left
+             right: textLabel.right
+         }
+-        height: visible ? quoteColumn.height + Theme.paddingSmall : 0
++        height: visible ? Math.max(quoteColumn.height, quoteImage.height) + Theme.paddingSmall : 0
+         visible: reply !== null
+ 
+         MouseArea {
+@@ -121,7 +122,7 @@ ListItem {
+ 
+         Rectangle {
+             width: Theme.paddingSmall / 2
+-            height: quoteColumn.height
++            height: Math.max(quoteColumn.height, quoteImage.height)
+             radius: width / 2
+             color: message.highlighted ? Theme.highlightColor : Theme.secondaryHighlightColor
+         }
+@@ -130,7 +131,7 @@ ListItem {
+             id: quoteColumn
+ 
+             x: Theme.paddingMedium
+-            width: parent.width - x
++            width: parent.width - x - (quoteImage.visible ? quoteImage.width + Theme.paddingMedium : 0)
+ 
+             Label {
+                 width: parent.width
+@@ -160,6 +161,18 @@ ListItem {
+                 color: message.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
+             }
+         }
++
++        // The quoted picture, as Signal's and Telegram's apps show it; tapping
++        // it shows the message, as the rest of the quote does.
++        AttachmentDelegate {
++            id: quoteImage
++
++            anchors.right: parent.right
++            visible: !!quote.image
++            size: visible ? Theme.itemSizeSmall : 0
++            messagePart: quote.image || ({ contentType: "", path: "" })
++            highlighted: message.highlighted
++        }
+     }
+ 
+     // Our message's progress, under its time: sent (dimmed), delivered, or
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index 20d62a8..fd4ba4f 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -58,14 +58,25 @@ SilicaListView {
+     function quoteOf(link) {
+         var quoted = link ? messagesView.model.eventByToken(link.token) : null
+         if (!quoted || quoted.eventId === undefined)
+-            return { text: link ? link.text : "", name: "" }
++            return { text: link ? link.text : "", name: "", image: null }
+         return {
+             text: conversation.message.ownText(quoted.freeText),
+             name: quoted.direction === CommHistory.Inbound && quoted.extraProperties
+-                  ? (quoted.extraProperties.senderNickname || "") : ""
++                  ? (quoted.extraProperties.senderNickname || "") : "",
++            image: firstImage(quoted.messageParts)
+         }
+     }
+ 
++    // The first picture among a message's parts, which a quote of it shows;
++    // null for none.
++    function firstImage(parts) {
++        for (var i = 0; parts && i < parts.length; ++i) {
++            if (parts[i].contentType.substr(0, 6) === "image/" && parts[i].path)
++                return parts[i]
++        }
++        return null
++    }
++
+     // The message a tapped quote quotes, shown for a moment; nothing when it
+     // is not loaded.
+     property string flashToken
