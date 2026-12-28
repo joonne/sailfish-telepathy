@@ -3,7 +3,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.1
-Release:    24
+Release:    25
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
 # Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
@@ -40,6 +40,7 @@ Patch27:    0028-Let-an-account-keep-received-media-out-of-the-galler.patch
 Patch28:    0029-Send-reactions-edits-and-replies-through-the-protoco.patch
 Patch29:    0030-Link-a-received-reply-to-the-message-it-replies-to.patch
 Patch30:    0031-Tell-the-prpl-that-replies-show-what-they-reply-to.patch
+Patch31:    0032-Ask-the-protocol-to-delete-our-message-for-everyone.patch
 BuildRequires:  pkgconfig(purple) >= 2.10.12
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)

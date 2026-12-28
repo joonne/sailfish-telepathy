@@ -1,0 +1,140 @@
+From 5c0347014956ad83ba6f95ed9db2d3774bdf78b9 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sun, 27 Dec 2026 23:17:26 +0200
+Subject: [PATCH] Delete our message for everyone when the UI asks
+
+The "delete-message" signal deletes our message with this token for
+everyone in its chat (deleteMessages, revoked), as Telegram's apps do;
+FALSE when the token names no message.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ message-edit.cpp           |  6 ++++++
+ message-edit.h             |  4 ++++
+ td-client.cpp              | 10 ++++++++++
+ td-client.h                |  1 +
+ tdlib-purple.cpp           | 15 +++++++++++++++
+ test/message-edit-test.cpp | 10 ++++++++++
+ 6 files changed, 46 insertions(+)
+
+diff --git a/message-edit.cpp b/message-edit.cpp
+index ef0c8e6..8cce100 100644
+--- a/message-edit.cpp
++++ b/message-edit.cpp
+@@ -27,3 +27,9 @@ const td::td_api::formattedText *editedText(const td::td_api::MessageContent &co
+         return nullptr;
+     }
+ }
++
++td::td_api::object_ptr<td::td_api::deleteMessages> deleteForEveryone(int64_t chatId, int64_t messageId)
++{
++    return td::td_api::make_object<td::td_api::deleteMessages>(chatId, std::vector<int64_t>{messageId},
++                                                                true);
++}
+diff --git a/message-edit.h b/message-edit.h
+index 3e810d3..2f921d4 100644
+--- a/message-edit.h
++++ b/message-edit.h
+@@ -7,4 +7,8 @@
+ // media. Null for content without either.
+ const td::td_api::formattedText *editedText(const td::td_api::MessageContent &content);
+ 
++// Deletes the message for everyone in its chat (revoked), as Telegram's apps
++// do when the user deletes their own message.
++td::td_api::object_ptr<td::td_api::deleteMessages> deleteForEveryone(int64_t chatId, int64_t messageId);
++
+ #endif
+diff --git a/td-client.cpp b/td-client.cpp
+index bd0ed3f..8dc7caf 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1180,6 +1180,16 @@ bool PurpleTdClient::editMessage(const char *token, const char *text)
+     return true;
+ }
+ 
++bool PurpleTdClient::deleteMessage(const char *token)
++{
++    int64_t chatId    = 0;
++    int64_t messageId = 0;
++    if (!token || !m_outgoingTokens.messageFor(token, chatId, messageId))
++        return false;
++    m_transceiver.sendQuery(deleteForEveryone(chatId, messageId), nullptr);
++    return true;
++}
++
+ void PurpleTdClient::sendReadReceipts(PurpleConversation *conversation)
+ {
+     if (conversation != NULL) {
+diff --git a/td-client.h b/td-client.h
+index 2ac972e..a1cabae 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -49,6 +49,7 @@ public:
+     // Our edit of our message with this token; false for a token naming no
+     // message.
+     bool editMessage(const char *token, const char *text);
++    bool deleteMessage(const char *token);
+ 
+     void addContact(const std::string &purpleName, const std::string &alias, const std::string &groupName);
+     void renameContact(const char *buddyName, const char *newAlias);
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index fee0dc4..4f8009a 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -953,6 +953,15 @@ static gboolean editMessageCb(PurpleAccount *account, const char *token, const c
+     return tdClient && tdClient->editMessage(token, text);
+ }
+ 
++// "delete-message": our message with this token is deleted for everyone;
++// FALSE when the token names no message
++//   gboolean (PurpleAccount *account, const char *token)
++static gboolean deleteMessageCb(PurpleAccount *account, const char *token, gpointer)
++{
++    PurpleTdClient *tdClient = getTdClient(account);
++    return tdClient && tdClient->deleteMessage(token);
++}
++
+ static gboolean tgprpl_load (PurplePlugin *plugin)
+ {
+     registerMessageTokenSignal(plugin);
+@@ -979,6 +988,11 @@ static gboolean tgprpl_load (PurplePlugin *plugin)
+                            purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
+                            purple_value_new(PURPLE_TYPE_STRING), purple_value_new(PURPLE_TYPE_STRING));
+     purple_signal_connect(plugin, "edit-message", plugin, PURPLE_CALLBACK(editMessageCb), NULL);
++    purple_signal_register(plugin, "delete-message", purple_marshal_BOOLEAN__POINTER_POINTER,
++                           purple_value_new(PURPLE_TYPE_BOOLEAN), 2,
++                           purple_value_new(PURPLE_TYPE_SUBTYPE, PURPLE_SUBTYPE_ACCOUNT),
++                           purple_value_new(PURPLE_TYPE_STRING));
++    purple_signal_connect(plugin, "delete-message", plugin, PURPLE_CALLBACK(deleteMessageCb), NULL);
+     // "outgoing-message-sent": the message the UI sent with this token (see
+     // "outgoing-token") was sent, and is known to Telegram by the other. A UI
+     // that renames its message returns TRUE: the plugin names it by the
+@@ -1061,6 +1075,7 @@ static gboolean tgprpl_unload (PurplePlugin *plugin)
+     purple_signal_unregister(plugin, "outgoing-reply-to");
+     purple_signal_unregister(plugin, "send-reaction");
+     purple_signal_unregister(plugin, "edit-message");
++    purple_signal_unregister(plugin, "delete-message");
+     purple_signal_unregister(plugin, "message-read");
+     purple_signal_unregister(plugin, "chat-read");
+     purple_signal_unregister(plugin, "im-message-edited");
+diff --git a/test/message-edit-test.cpp b/test/message-edit-test.cpp
+index 11ee02d..2361726 100644
+--- a/test/message-edit-test.cpp
++++ b/test/message-edit-test.cpp
+@@ -39,3 +39,13 @@ TEST(EditedText, IsNoneForContentWithoutText)
+ 
+     EXPECT_EQ(nullptr, editedText(sticker));
+ }
++
++// Our message deleted for everyone: Telegram revokes it in the chat.
++TEST(DeleteForEveryone, RevokesTheMessageInItsChat)
++{
++    const auto request = deleteForEveryone(5, 2001);
++
++    EXPECT_EQ(5, request->chat_id_);
++    EXPECT_EQ(std::vector<int64_t>{2001}, request->message_ids_);
++    EXPECT_TRUE(request->revoke_);
++}
+-- 
+2.98.0
+

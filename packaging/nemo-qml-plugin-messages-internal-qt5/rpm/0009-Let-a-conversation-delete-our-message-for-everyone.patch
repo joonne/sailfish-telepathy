@@ -1,0 +1,205 @@
+From 989a6d2f75719b3f7f333d962c516eedb03d646f Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sun, 27 Dec 2026 12:24:18 +0200
+Subject: [PATCH] Let a conversation delete our message for everyone
+
+sendDelete(token) sends our message's delete as a header alone, x-delete
+naming the message, as reactions are sent: Telepathy has no delete key,
+and connection managers that know this one delete the message on their
+network.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp               |  6 +++++
+ src/conversationchannel.h                 |  3 +++
+ src/deleteparts.cpp                       | 14 ++++++++++++
+ src/deleteparts.h                         | 15 +++++++++++++
+ src/src.pro                               |  2 ++
+ tests/tests.pro                           |  2 +-
+ tests/tests.xml.in                        |  3 +++
+ tests/tst_deleteparts/tst_deleteparts.cpp | 27 +++++++++++++++++++++++
+ tests/tst_deleteparts/tst_deleteparts.pro | 10 +++++++++
+ 9 files changed, 81 insertions(+), 1 deletion(-)
+ create mode 100644 src/deleteparts.cpp
+ create mode 100644 src/deleteparts.h
+ create mode 100644 tests/tst_deleteparts/tst_deleteparts.cpp
+ create mode 100644 tests/tst_deleteparts/tst_deleteparts.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index eaa1f65..0c76ee2 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -32,6 +32,7 @@
+ #include "conversationchannel.h"
+ #include "channelmanager.h"
+ #include "editparts.h"
++#include "deleteparts.h"
+ #include "reactionparts.h"
+ #include "replyparts.h"
+ #include "roomtarget.h"
+@@ -379,6 +380,11 @@ void ConversationChannel::sendReaction(const QString &targetToken, const QString
+     sendMessage(reactionParts(targetToken, targetSender, emoji, remove), -1, false);
+ }
+ 
++void ConversationChannel::sendDelete(const QString &targetToken)
++{
++    sendMessage(deleteParts(targetToken), -1, false);
++}
++
+ void ConversationChannel::sendMessage(const Tp::MessagePartList &parts, int eventId, bool alreadyPending)
+ {
+     Tp::TextChannelPtr textChannel(mChannels.isEmpty() ? Tp::TextChannelPtr() : mChannels.first());
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 7b29377..965601a 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -97,6 +97,9 @@ public:
+      * (empty for our own message), or takes the emoji away with remove. */
+     Q_INVOKABLE void sendReaction(const QString &targetToken, const QString &targetSender,
+                                   const QString &emoji, bool remove = false);
++    /* Deletes our message with this token for everyone; the history drops
++     * it once the delete is sent. */
++    Q_INVOKABLE void sendDelete(const QString &targetToken);
+ 
+     void addChannel(const Tp::ChannelPtr &channel);
+ 
+diff --git a/src/deleteparts.cpp b/src/deleteparts.cpp
+new file mode 100644
+index 0000000..9ac57e4
+--- /dev/null
++++ b/src/deleteparts.cpp
+@@ -0,0 +1,14 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "deleteparts.h"
++
++#include <QDBusVariant>
++
++Tp::MessagePartList deleteParts(const QString &targetToken)
++{
++    Tp::MessagePart header;
++    header.insert(QStringLiteral("x-delete"), QDBusVariant(targetToken));
++    return Tp::MessagePartList() << header;
++}
+diff --git a/src/deleteparts.h b/src/deleteparts.h
+new file mode 100644
+index 0000000..c3845cf
+--- /dev/null
++++ b/src/deleteparts.h
+@@ -0,0 +1,15 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef DELETEPARTS_H
++#define DELETEPARTS_H
++
++#include <TelepathyQt/Types>
++
++/* Our message deleted for everyone, as a message to send: a header naming
++ * it by its token (x-delete). Telepathy has no delete key: connection
++ * managers that know this one delete the message on their network. */
++Tp::MessagePartList deleteParts(const QString &targetToken);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 6683fa9..0845cdc 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -24,6 +24,7 @@ SOURCES += plugin.cpp \
+     smssender.cpp \
+     roomtarget.cpp \
+     editparts.cpp \
++    deleteparts.cpp \
+     reactionparts.cpp \
+     replyparts.cpp \
+     typingcontacts.cpp
+@@ -37,6 +38,7 @@ HEADERS += accountsmodel.h \
+     smssender.h \
+     roomtarget.h \
+     editparts.h \
++    deleteparts.h \
+     reactionparts.h \
+     replyparts.h \
+     typingcontacts.h
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 431a361..743bded 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index 205ad7d..ba20ccd 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -10,6 +10,9 @@
+            <case manual="false" name="typingcontacts">
+                <step>/opt/tests/@PACKAGENAME@/tst_typingcontacts</step>
+            </case>
++           <case manual="false" name="deleteparts">
++               <step>/opt/tests/@PACKAGENAME@/tst_deleteparts</step>
++           </case>
+            <case manual="false" name="reactionparts">
+                <step>/opt/tests/@PACKAGENAME@/tst_reactionparts</step>
+            </case>
+diff --git a/tests/tst_deleteparts/tst_deleteparts.cpp b/tests/tst_deleteparts/tst_deleteparts.cpp
+new file mode 100644
+index 0000000..68a442c
+--- /dev/null
++++ b/tests/tst_deleteparts/tst_deleteparts.cpp
+@@ -0,0 +1,27 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include <QtTest>
++
++#include "deleteparts.h"
++
++class tst_DeleteParts : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // Our message deleted for everyone, named by its token: in a header
++    // alone, with no text to show.
++    void aDeleteNamesOurMessage()
++    {
++        const Tp::MessagePartList parts = deleteParts(QStringLiteral("t1"));
++
++        QCOMPARE(parts.size(), 1);
++        QCOMPARE(parts.first().value(QStringLiteral("x-delete")).variant().toString(),
++                 QStringLiteral("t1"));
++    }
++};
++
++QTEST_GUILESS_MAIN(tst_DeleteParts)
++#include "tst_deleteparts.moc"
+diff --git a/tests/tst_deleteparts/tst_deleteparts.pro b/tests/tst_deleteparts/tst_deleteparts.pro
+new file mode 100644
+index 0000000..e6e7844
+--- /dev/null
++++ b/tests/tst_deleteparts/tst_deleteparts.pro
+@@ -0,0 +1,10 @@
++include(../common.pri)
++TARGET = tst_deleteparts
++
++CONFIG += link_pkgconfig
++PKGCONFIG += TelepathyQt5
++
++SOURCES += tst_deleteparts.cpp
++
++SOURCES += ../../src/deleteparts.cpp
++HEADERS += ../../src/deleteparts.h
+-- 
+2.98.0
+

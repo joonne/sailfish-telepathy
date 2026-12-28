@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    28
+Release:    29
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -34,6 +34,7 @@ Patch18:    0019-Hand-our-own-reactions-to-the-UI.patch
 Patch19:    0020-Send-reactions-replies-and-edits-the-UI-asks-for.patch
 Patch20:    0021-Tell-the-UI-what-a-shown-reply-replies-to.patch
 Patch21:    0022-Leave-the-quote-line-out-when-the-UI-shows-replies.patch
+Patch22:    0023-Delete-our-message-for-everyone-when-the-UI-asks.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35

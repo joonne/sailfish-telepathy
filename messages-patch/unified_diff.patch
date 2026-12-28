@@ -165,7 +165,7 @@ index 87bc960..094e6d1 100644
      property bool modelPopulated
      property string recipients: {
 diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-index e1ecacd..247b791 100644
+index e1ecacd..d75bd91 100644
 --- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
 +++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
 @@ -13,7 +13,17 @@ QtObject {
@@ -204,7 +204,7 @@ index e1ecacd..247b791 100644
          remoteUids = [ remote ]
          groupId = (group === undefined) ? -1 : group
          updateChannel(local)
-@@ -129,6 +143,110 @@ QtObject {
+@@ -129,6 +143,133 @@ QtObject {
          }
      }
  
@@ -222,6 +222,29 @@ index e1ecacd..247b791 100644
 +        return channels.length === 1 && !isSMS && !!event && !!event.messageToken
 +                && event.direction === CommHistory.Outbound
 +                && (Date.now() - event.startTime.getTime()) < 24 * 60 * 60 * 1000
++    }
++
++    // Whether the event is deleted only from the phone: an SMS or MMS, or our
++    // instant message that never reached its network (no token yet).
++    function deletesLocally(event) {
++        return !!event && (event.eventType !== CommHistory.IMEvent || !event.messageToken)
++    }
++
++    // Whether Delete deletes our instant message for everyone, through this
++    // conversation's account, which the network may still refuse (then the
++    // message stays). Others' messages cannot be deleted for everyone, and
++    // stay too.
++    function deletesEverywhere(event) {
++        return channels.length === 1 && !isSMS && !!event && !!event.messageToken
++                && event.eventType === CommHistory.IMEvent
++                && event.direction === CommHistory.Outbound && event.localUid === localUid
++    }
++
++    // Our instant message deleted for everyone; the history drops it once the
++    // delete is sent.
++    function deleteEverywhere(event) {
++        if (deletesEverywhere(event))
++            channels[0].sendDelete(event.messageToken)
 +    }
 +
 +    // Start editing our event: its text goes back to the editor.
@@ -646,7 +669,7 @@ index aa56138..30456e7 100644
          }
          wrapMode: Text.Wrap
 diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-index 631f222..e49cffc 100644
+index 631f222..20d62a8 100644
 --- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 +++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 @@ -42,6 +42,47 @@ SilicaListView {
@@ -721,7 +744,26 @@ index 631f222..e49cffc 100644
              }
          }
      }
-@@ -213,6 +271,60 @@ SilicaListView {
+@@ -184,9 +242,17 @@ SilicaListView {
+     }
+ 
+     function remove(contentItem) {
++        var event = contentItem.modelData
++        if (conversation.message.deletesEverywhere(event)) {
++            //% "Deleting for everyone"
++            var text = qsTrId("messages-me-deleting_for_everyone")
++            contentItem.remorseAction(text === "messages-me-deleting_for_everyone" ? "Deleting for everyone" : text,
++                                      function() { conversation.message.deleteEverywhere(event) })
++            return
++        }
+         contentItem.remorseDelete(
+             function() {
+-                messagesView.model.deleteEvent(contentItem.modelData.eventId)
++                messagesView.model.deleteEvent(event.eventId)
+             })
+     }
+ 
+@@ -213,6 +279,60 @@ SilicaListView {
  
              width: parent ? parent.width : Screen.width
  
@@ -782,3 +824,12 @@ index 631f222..e49cffc 100644
              MenuItem {
                  id: retryItem
  
+@@ -238,6 +358,8 @@ SilicaListView {
+                 onClicked: copy(menu.parent)
+             }
+             MenuItem {
++                visible: menu.parent && (conversation.message.deletesLocally(menu.parent.modelData)
++                                         || conversation.message.deletesEverywhere(menu.parent.modelData))
+                 //% "Delete"
+                 text: qsTrId("messages-me-delete_message")
+                 onClicked: remove(menu.parent)

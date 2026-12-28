@@ -1,0 +1,272 @@
+From 3840484309df185a2b34c5c4ca284b6f9476438f Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sun, 27 Dec 2026 22:24:07 +0200
+Subject: [PATCH] Remove our message when we delete it for everyone
+
+Our sent message whose header names a message to delete (x-delete), as
+nemo-qml-plugin-messages sends it, removes our own instant message of
+that account from the history, and is no message of its own, as our
+reactions are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/deletes.cpp                               | 28 ++++++++
+ src/deletes.h                                 | 29 ++++++++
+ src/src.pro                                   |  2 +
+ src/textchannellistener.cpp                   | 14 ++++
+ tests/tests.pro                               |  1 +
+ tests/ut_deletes/ut_deletes.cpp               | 68 +++++++++++++++++++
+ tests/ut_deletes/ut_deletes.pro               | 10 +++
+ .../ut_textchannellistener.pro                |  2 +
+ 8 files changed, 154 insertions(+)
+ create mode 100644 src/deletes.cpp
+ create mode 100644 src/deletes.h
+ create mode 100644 tests/ut_deletes/ut_deletes.cpp
+ create mode 100644 tests/ut_deletes/ut_deletes.pro
+
+diff --git a/src/deletes.cpp b/src/deletes.cpp
+new file mode 100644
+index 0000000..d8534d6
+--- /dev/null
++++ b/src/deletes.cpp
+@@ -0,0 +1,28 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "deletes.h"
++
++#include <QDBusVariant>
++
++namespace RTComLogger {
++
++QString deletedToken(const Tp::MessagePart &header)
++{
++    return header.value(QStringLiteral("x-delete")).variant().toString();
++}
++
++bool deletableAsOurs(const CommHistory::Event &event, const QString &localUid)
++{
++    return event.isValid() && event.type() == CommHistory::Event::IMEvent
++        && event.direction() == CommHistory::Event::Outbound && event.localUid() == localUid;
++}
++
++} // namespace RTComLogger
+diff --git a/src/deletes.h b/src/deletes.h
+new file mode 100644
+index 0000000..9672f3b
+--- /dev/null
++++ b/src/deletes.h
+@@ -0,0 +1,29 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#ifndef DELETES_H
++#define DELETES_H
++
++#include <CommHistory/Event>
++#include <TelepathyQt/Types>
++
++namespace RTComLogger {
++
++// The token of our message that our sent message deletes for everyone
++// (x-delete), empty for any other message.
++QString deletedToken(const Tp::MessagePart &header);
++
++// Whether our delete sent on the account removes this message: our own
++// instant message of that account only.
++bool deletableAsOurs(const CommHistory::Event &event, const QString &localUid);
++
++} // namespace RTComLogger
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 75b36bc..a42c8f3 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -61,6 +61,7 @@ HEADERS += logger.h \
+            sendernickname.h \
+            attachments.h \
+            historyservice.h \
++           deletes.h \
+            loggerclientobserver.h \
+            notificationmanager.h \
+            serialisable.h \
+@@ -94,6 +95,7 @@ SOURCES += main.cpp \
+            sendernickname.cpp \
+            attachments.cpp \
+            historyservice.cpp \
++           deletes.cpp \
+            loggerclientobserver.cpp \
+            notificationmanager.cpp \
+            serialisable.cpp \
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index a221e33..d1373c1 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -67,6 +67,7 @@
+ #include "groupmatch.h"
+ #include "supersede.h"
+ #include "reactions.h"
++#include "deletes.h"
+ #include "replies.h"
+ #include "sendernickname.h"
+ #include "attachments.h"
+@@ -1398,6 +1399,19 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+         }
+     }
+ 
++    // Our delete for everyone removes our message, and is no message of
++    // its own.
++    const QString deleted = deletedToken(message.header());
++    if (!deleted.isEmpty()) {
++        CommHistory::Event target;
++        if (CommHistory::DatabaseIO::instance()->getEventByMessageToken(deleted, target)
++            && deletableAsOurs(target, m_Account->objectPath())) {
++            CommHistory::EventModel model;
++            model.deleteEvent(target.id());
++        }
++        return;
++    }
++
+     // Our reaction is kept on its message, under the account's own ID, and
+     // is no message of its own.
+     const Reaction reaction = reactionOf(message.header());
+diff --git a/tests/tests.pro b/tests/tests.pro
+index e1ed122..683bbab 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -29,6 +29,7 @@ SUBDIRS = ut_groupmatch \
+           ut_sendernickname \
+           ut_attachments \
+           ut_reactions \
++          ut_deletes \
+           ut_replies \
+           ut_notificationmanager \
+           ut_textchannellistener \
+diff --git a/tests/ut_deletes/ut_deletes.cpp b/tests/ut_deletes/ut_deletes.cpp
+new file mode 100644
+index 0000000..6d95aae
+--- /dev/null
++++ b/tests/ut_deletes/ut_deletes.cpp
+@@ -0,0 +1,68 @@
++/******************************************************************************
++**
++** This file is part of commhistory-daemon.
++**
++** This library is free software; you can redistribute it and/or modify it
++** under the terms of the GNU Lesser General Public License version 2.1 as
++** published by the Free Software Foundation.
++**
++******************************************************************************/
++
++#include "deletes.h"
++
++#include <QtTest>
++#include <QDBusVariant>
++
++using namespace CommHistory;
++using RTComLogger::deletedToken;
++using RTComLogger::deletableAsOurs;
++
++namespace {
++
++const QString ACCOUNT = QStringLiteral("/org/freedesktop/Telepathy/Account/signal/signal/a");
++
++Event ours()
++{
++    Event event;
++    event.setId(3);
++    event.setType(Event::IMEvent);
++    event.setDirection(Event::Outbound);
++    event.setLocalUid(ACCOUNT);
++    return event;
++}
++
++} // namespace
++
++class Ut_Deletes : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    // Our delete for everyone names our message by its token (x-delete).
++    void ourDeleteNamesItsMessage()
++    {
++        Tp::MessagePart header;
++        header.insert(QStringLiteral("x-delete"), QDBusVariant(QStringLiteral("t1")));
++
++        QCOMPARE(deletedToken(header), QStringLiteral("t1"));
++        QVERIFY(deletedToken(Tp::MessagePart()).isEmpty());
++    }
++
++    // Only our own instant message of the account sending the delete goes.
++    void onlyOurInstantMessageOfTheAccountIsDeleted()
++    {
++        QVERIFY(deletableAsOurs(ours(), ACCOUNT));
++
++        Event theirs = ours();
++        theirs.setDirection(Event::Inbound);
++        QVERIFY(!deletableAsOurs(theirs, ACCOUNT));
++        QVERIFY(!deletableAsOurs(ours(), QStringLiteral("/org/freedesktop/Telepathy/Account/haze/telegram/b")));
++        Event sms = ours();
++        sms.setType(Event::SMSEvent);
++        QVERIFY(!deletableAsOurs(sms, ACCOUNT));
++        QVERIFY(!deletableAsOurs(Event(), ACCOUNT));
++    }
++};
++
++QTEST_MAIN(Ut_Deletes)
++#include "ut_deletes.moc"
+diff --git a/tests/ut_deletes/ut_deletes.pro b/tests/ut_deletes/ut_deletes.pro
+new file mode 100644
+index 0000000..653a001
+--- /dev/null
++++ b/tests/ut_deletes/ut_deletes.pro
+@@ -0,0 +1,10 @@
++!include(../tests.pri) : error( "Unable to include test.pri" )
++
++TARGET = ut_deletes
++PKGCONFIG += TelepathyQt5
++
++HEADERS += $$COMMHISTORYDSRCDIR/deletes.h
++SOURCES += ut_deletes.cpp \
++           $$COMMHISTORYDSRCDIR/deletes.cpp
++
++DESTDIR = ../bin
+diff --git a/tests/ut_textchannellistener/ut_textchannellistener.pro b/tests/ut_textchannellistener/ut_textchannellistener.pro
+index 6a01eee..9275db4 100644
+--- a/tests/ut_textchannellistener/ut_textchannellistener.pro
++++ b/tests/ut_textchannellistener/ut_textchannellistener.pro
+@@ -44,6 +44,7 @@ TEST_SOURCES += $$COMMHISTORYDSRCDIR/textchannellistener.cpp \
+                 $$COMMHISTORYDSRCDIR/groupmatch.cpp \
+                 $$COMMHISTORYDSRCDIR/supersede.cpp \
+                 $$COMMHISTORYDSRCDIR/reactions.cpp \
++                $$COMMHISTORYDSRCDIR/deletes.cpp \
+                 $$COMMHISTORYDSRCDIR/replies.cpp \
+                 $$COMMHISTORYDSRCDIR/sendernickname.cpp \
+                 $$COMMHISTORYDSRCDIR/attachments.cpp \
+@@ -53,6 +54,7 @@ TEST_HEADERS += $$COMMHISTORYDSRCDIR/textchannellistener.h \
+                 $$COMMHISTORYDSRCDIR/groupmatch.h \
+                 $$COMMHISTORYDSRCDIR/supersede.h \
+                 $$COMMHISTORYDSRCDIR/reactions.h \
++                $$COMMHISTORYDSRCDIR/deletes.h \
+                 $$COMMHISTORYDSRCDIR/replies.h \
+                 $$COMMHISTORYDSRCDIR/sendernickname.h \
+                 $$COMMHISTORYDSRCDIR/attachments.h \
+-- 
+2.98.0
+

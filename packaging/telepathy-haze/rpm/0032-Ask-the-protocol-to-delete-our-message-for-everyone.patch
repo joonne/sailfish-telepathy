@@ -1,0 +1,136 @@
+From 4bee772297e8e2422fe19e09729147d573aede75 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Sun, 27 Dec 2026 23:17:26 +0200
+Subject: [PATCH] Ask the protocol to delete our message for everyone
+
+A message whose header names our message to delete (x-delete), as
+Messages sends it, is asked of the protocol by its "delete-message"
+signal, as reactions and edits are, and refused when the protocol
+deletes nothing, so that the history keeps the message.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/outgoing-action.c        |  4 +++-
+ src/outgoing-action.h        |  6 ++++--
+ src/protocol-actions.c       |  4 ++++
+ src/protocol-actions.h       |  9 +++++----
+ tests/test-outgoing-action.c | 13 +++++++++++++
+ 5 files changed, 29 insertions(+), 7 deletions(-)
+
+diff --git a/src/outgoing-action.c b/src/outgoing-action.c
+index ab41abf..69f5a1b 100644
+--- a/src/outgoing-action.c
++++ b/src/outgoing-action.c
+@@ -22,7 +22,9 @@ haze_outgoing_action (TpMessage *message)
+ {
+   HazeOutgoingAction action = { HAZE_OUTGOING_TEXT, NULL, NULL, FALSE };
+ 
+-  if ((action.target = header_string (message, "x-reaction-to")) != NULL)
++  if ((action.target = header_string (message, "x-delete")) != NULL)
++    action.kind = HAZE_OUTGOING_DELETE;
++  else if ((action.target = header_string (message, "x-reaction-to")) != NULL)
+     {
+       action.emoji = header_string (message, "x-reaction");
+       action.remove = tp_asv_get_boolean (tp_message_peek (message, 0),
+diff --git a/src/outgoing-action.h b/src/outgoing-action.h
+index 4b09242..32d4408 100644
+--- a/src/outgoing-action.h
++++ b/src/outgoing-action.h
+@@ -18,6 +18,7 @@ typedef enum {
+   HAZE_OUTGOING_REPLY,     /* text replying to the target */
+   HAZE_OUTGOING_EDIT,      /* text superseding our message, the target */
+   HAZE_OUTGOING_REACTION,  /* our reaction to the target, no text */
++  HAZE_OUTGOING_DELETE,    /* our message, the target, deleted for everyone */
+   HAZE_OUTGOING_INVALID,   /* a reaction without its emoji */
+ } HazeOutgoingKind;
+ 
+@@ -31,8 +32,9 @@ typedef struct {
+ } HazeOutgoingAction;
+ 
+ /* What the message asks for: Telepathy's supersedes for an edit, our
+- * extension keys for a reply (x-reply-to) and a reaction (x-reaction-to,
+- * x-reaction, x-reaction-removed), as Messages sends them. */
++ * extension keys for a reply (x-reply-to), a reaction (x-reaction-to,
++ * x-reaction, x-reaction-removed) and a delete for everyone (x-delete), as
++ * Messages sends them. */
+ HazeOutgoingAction haze_outgoing_action (TpMessage *message);
+ 
+ G_END_DECLS
+diff --git a/src/protocol-actions.c b/src/protocol-actions.c
+index b3140a4..4ff18a9 100644
+--- a/src/protocol-actions.c
++++ b/src/protocol-actions.c
+@@ -36,6 +36,7 @@ haze_protocol_acts_on (const HazeOutgoingAction *action)
+ {
+   return action->kind == HAZE_OUTGOING_REACTION
+       || action->kind == HAZE_OUTGOING_EDIT
++      || action->kind == HAZE_OUTGOING_DELETE
+       || action->kind == HAZE_OUTGOING_INVALID;
+ }
+ 
+@@ -58,6 +59,9 @@ haze_protocol_act (PurpleAccount *account, const HazeOutgoingAction *action,
+   else if (prpl != NULL && action->kind == HAZE_OUTGOING_EDIT && text != NULL)
+     done = GPOINTER_TO_INT (purple_signal_emit_return_1 (prpl, "edit-message",
+         account, action->target, text));
++  else if (prpl != NULL && action->kind == HAZE_OUTGOING_DELETE)
++    done = GPOINTER_TO_INT (purple_signal_emit_return_1 (prpl, "delete-message",
++        account, action->target));
+   if (!done)
+     {
+       g_set_error (error, TP_ERROR, TP_ERROR_NOT_IMPLEMENTED,
+diff --git a/src/protocol-actions.h b/src/protocol-actions.h
+index 6ae8245..91e5d64 100644
+--- a/src/protocol-actions.h
++++ b/src/protocol-actions.h
+@@ -20,12 +20,13 @@ G_BEGIN_DECLS
+ gchar *haze_protocol_new_token (void);
+ 
+ /* Whether the message is an action the protocol does in place of sending
+- * text: a reaction, or an edit. */
++ * text: a reaction, an edit, or a delete for everyone. */
+ gboolean haze_protocol_acts_on (const HazeOutgoingAction *action);
+ 
+-/* Asks the protocol for the reaction or the edit (with its new text), by its
+- * signals "send-reaction" and "edit-message"; FALSE with the error when it
+- * takes no such action. The token names what was sent. */
++/* Asks the protocol for the reaction, the edit (with its new text) or the
++ * delete for everyone, by its signals "send-reaction", "edit-message" and
++ * "delete-message"; FALSE with the error when it takes no such action (the
++ * history then keeps the message). The token names what was sent. */
+ gboolean haze_protocol_act (PurpleAccount *account,
+     const HazeOutgoingAction *action, const gchar *text, gchar **token,
+     GError **error);
+diff --git a/tests/test-outgoing-action.c b/tests/test-outgoing-action.c
+index 22037a1..1404cc8 100644
+--- a/tests/test-outgoing-action.c
++++ b/tests/test-outgoing-action.c
+@@ -71,6 +71,18 @@ test_reaction_names_its_message_and_emoji (void)
+   g_object_unref (message);
+ }
+ 
++/* Our message deleted for everyone, named by its token, with no text. */
++static void
++test_delete_names_our_message (void)
++{
++  TpMessage *message = sent ("x-delete", "5:2001", NULL);
++  HazeOutgoingAction action = haze_outgoing_action (message);
++
++  g_assert_cmpint (action.kind, ==, HAZE_OUTGOING_DELETE);
++  g_assert_cmpstr (action.target, ==, "5:2001");
++  g_object_unref (message);
++}
++
+ /* A reaction without its emoji is nothing to send. */
+ static void
+ test_reaction_without_emoji_is_refused (void)
+@@ -89,6 +101,7 @@ main (int argc, char **argv)
+   g_test_add_func ("/outgoing-action/reply", test_reply_names_its_message);
+   g_test_add_func ("/outgoing-action/edit", test_edit_supersedes_its_message);
+   g_test_add_func ("/outgoing-action/reaction", test_reaction_names_its_message_and_emoji);
++  g_test_add_func ("/outgoing-action/delete", test_delete_names_our_message);
+   g_test_add_func ("/outgoing-action/reaction-without-emoji",
+       test_reaction_without_emoji_is_refused);
+   return g_test_run ();
+-- 
+2.98.0
+
