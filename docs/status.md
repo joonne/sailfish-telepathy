@@ -224,7 +224,7 @@ Built 2026-12-24 after 0.3.0 and tested one at a time on the phones.
 
 Decided 2026-12-25: the Messages patch is required, and replies move from quote text baked into the message to a link the patch draws, as Telegram's and Signal's apps do. Edits then keep their reply without rebuilding the quote, and image replies can show the picture.
 
-Release 0.4.0 comes after Q6 (decided 2026-12-25): E1–E4, C1 and C4 since 0.3.0, and all of Q0–Q6. Its notes say the patch is no longer optional.
+Release 0.4.0 comes after Q6 (decided 2026-12-25): E1–E4, C1 and C4 since 0.3.0, and all of Q0–Q6. Its notes say the patch is no longer optional. **Published 2026-12-28:** [v0.4.0](https://github.com/joonne/sailfish-telepathy/releases/tag/v0.4.0), also with E2b, D1–D3 and the group-title fix; tagged at sailfish-telepathy 4010a7a and telepathy-signal 9d35b12, 21 RPMs (meta 83), known issues linked to #1 and #2.
 
 1. **Q0, the patch required** — `sailfish-telepathy-messages` requires `sailfish-telepathy-messages-patch` (pin group `patch`, no longer an optional add-on); docs state that plain messaging still works without it. The next release notes need the same change: the patch is no longer optional.
 2. **Q1, commhistoryd keeps the reply link on received replies** (`reply-to`, commhistoryd 1.17.4.18).
