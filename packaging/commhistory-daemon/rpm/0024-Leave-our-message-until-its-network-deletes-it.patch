@@ -1,0 +1,138 @@
+From 851b558a41f6ce7a32e68f0fd2d55bb71f53a180 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 28 Dec 2026 11:52:12 +0200
+Subject: [PATCH] Leave our message until its network deletes it
+
+Our sent delete for everyone (x-delete) no longer removes our message:
+the network may still refuse it. The message goes once the connection
+manager tells it was deleted (MessageDeleted, or History.DeleteMessage),
+as for a delete made elsewhere, and stays when the delete is refused.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/deletes.cpp                 |  6 ------
+ src/deletes.h                   |  5 -----
+ src/textchannellistener.cpp     | 15 ++++-----------
+ tests/ut_deletes/ut_deletes.cpp | 33 ---------------------------------
+ 4 files changed, 4 insertions(+), 55 deletions(-)
+
+diff --git a/src/deletes.cpp b/src/deletes.cpp
+index d8534d6..8768676 100644
+--- a/src/deletes.cpp
++++ b/src/deletes.cpp
+@@ -19,10 +19,4 @@ QString deletedToken(const Tp::MessagePart &header)
+     return header.value(QStringLiteral("x-delete")).variant().toString();
+ }
+ 
+-bool deletableAsOurs(const CommHistory::Event &event, const QString &localUid)
+-{
+-    return event.isValid() && event.type() == CommHistory::Event::IMEvent
+-        && event.direction() == CommHistory::Event::Outbound && event.localUid() == localUid;
+-}
+-
+ } // namespace RTComLogger
+diff --git a/src/deletes.h b/src/deletes.h
+index 9672f3b..2b4b360 100644
+--- a/src/deletes.h
++++ b/src/deletes.h
+@@ -11,7 +11,6 @@
+ #ifndef DELETES_H
+ #define DELETES_H
+ 
+-#include <CommHistory/Event>
+ #include <TelepathyQt/Types>
+ 
+ namespace RTComLogger {
+@@ -20,10 +19,6 @@ namespace RTComLogger {
+ // (x-delete), empty for any other message.
+ QString deletedToken(const Tp::MessagePart &header);
+ 
+-// Whether our delete sent on the account removes this message: our own
+-// instant message of that account only.
+-bool deletableAsOurs(const CommHistory::Event &event, const QString &localUid);
+-
+ } // namespace RTComLogger
+ 
+ #endif
+diff --git a/src/textchannellistener.cpp b/src/textchannellistener.cpp
+index d1373c1..bdf2622 100644
+--- a/src/textchannellistener.cpp
++++ b/src/textchannellistener.cpp
+@@ -1399,18 +1399,11 @@ void TextChannelListener::slotMessageSent(const Tp::Message &message,
+         }
+     }
+ 
+-    // Our delete for everyone removes our message, and is no message of
+-    // its own.
+-    const QString deleted = deletedToken(message.header());
+-    if (!deleted.isEmpty()) {
+-        CommHistory::Event target;
+-        if (CommHistory::DatabaseIO::instance()->getEventByMessageToken(deleted, target)
+-            && deletableAsOurs(target, m_Account->objectPath())) {
+-            CommHistory::EventModel model;
+-            model.deleteEvent(target.id());
+-        }
++    // Our delete for everyone is no message of its own. Our message goes
++    // once its network has deleted it, as the connection manager then tells
++    // (MessageDeleted, History.DeleteMessage): a refused delete leaves it.
++    if (!deletedToken(message.header()).isEmpty())
+         return;
+-    }
+ 
+     // Our reaction is kept on its message, under the account's own ID, and
+     // is no message of its own.
+diff --git a/tests/ut_deletes/ut_deletes.cpp b/tests/ut_deletes/ut_deletes.cpp
+index 6d95aae..e5f178f 100644
+--- a/tests/ut_deletes/ut_deletes.cpp
++++ b/tests/ut_deletes/ut_deletes.cpp
+@@ -13,25 +13,7 @@
+ #include <QtTest>
+ #include <QDBusVariant>
+ 
+-using namespace CommHistory;
+ using RTComLogger::deletedToken;
+-using RTComLogger::deletableAsOurs;
+-
+-namespace {
+-
+-const QString ACCOUNT = QStringLiteral("/org/freedesktop/Telepathy/Account/signal/signal/a");
+-
+-Event ours()
+-{
+-    Event event;
+-    event.setId(3);
+-    event.setType(Event::IMEvent);
+-    event.setDirection(Event::Outbound);
+-    event.setLocalUid(ACCOUNT);
+-    return event;
+-}
+-
+-} // namespace
+ 
+ class Ut_Deletes : public QObject
+ {
+@@ -47,21 +29,6 @@ private slots:
+         QCOMPARE(deletedToken(header), QStringLiteral("t1"));
+         QVERIFY(deletedToken(Tp::MessagePart()).isEmpty());
+     }
+-
+-    // Only our own instant message of the account sending the delete goes.
+-    void onlyOurInstantMessageOfTheAccountIsDeleted()
+-    {
+-        QVERIFY(deletableAsOurs(ours(), ACCOUNT));
+-
+-        Event theirs = ours();
+-        theirs.setDirection(Event::Inbound);
+-        QVERIFY(!deletableAsOurs(theirs, ACCOUNT));
+-        QVERIFY(!deletableAsOurs(ours(), QStringLiteral("/org/freedesktop/Telepathy/Account/haze/telegram/b")));
+-        Event sms = ours();
+-        sms.setType(Event::SMSEvent);
+-        QVERIFY(!deletableAsOurs(sms, ACCOUNT));
+-        QVERIFY(!deletableAsOurs(Event(), ACCOUNT));
+-    }
+ };
+ 
+ QTEST_MAIN(Ut_Deletes)
+-- 
+2.98.0
+
