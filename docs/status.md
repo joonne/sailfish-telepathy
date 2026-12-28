@@ -262,6 +262,23 @@ Owners to be confirmed before each becomes an increment.
 12. **Others' partial Telegram quotes** (feature, after 0.4.0): Telegram's apps let a reply quote a selected part of a message, and show only that part; the patch shows the original's whole text whenever it is loaded (since Q4 part 2), so such a reply received on the phone quotes the start of the whole message. tdlib-purple knows a picked part for certain (the reply's quote): it could say so with the link (a header such as `x-reply-to-text-picked`), commhistoryd keep it in `reply-to`, and the patch show the link's text then.
 13. **A Telegram reply without its original keeps the quote line** (rare bug): when tdlib-purple cannot fetch the replied message (deleted, or a channel post) there is no link (Q3), so the reply keeps the old "> Name wrote: …" line in its text (Q5b leaves it out only with a link) and its quote is not drawn or tappable. The patch could draw such a quote line as a quote block.
 
+### Group pages and muting, G1–G2 and U0–U3 (planned 2026-12-28, after 0.4.0)
+
+What was found:
+- **The group page:** Messages' conversation page attaches a contact page by its recipients (ContactPageAttacher). A group's conversation has one recipient, the group's ID, so it opens a stock person's contact card (ContactCardPage) for an unknown "person" named by that ID. That is item 3 above.
+- **Members:** neither connection manager tells a room's members over Telepathy (`Channel.Interface.Group`): telepathy-signal's and Haze's room channels have no Group interface, though tdlib-purple gives libpurple the members (client-utils.cpp).
+- **Muting:** Messages and commhistoryd have none. commhistoryd notifies every message unless the conversation is on screen (`isCurrentlyObservedByUI`), and libcommhistory keeps no per-conversation setting (Groups have no extra properties). Telepathy has no mute interface. Both networks keep the mute on the account, so it syncs across devices: Telegram in a chat's notification settings (`mute_for`), Signal in the Storage Service records (`mutedUntilTimestamp` on contact and group records) **[A]**.
+
+Group page:
+1. **G1, the patch opens a group page for a group** (Messages patch): a room conversation attaches a group page in place of the contact card: the group's title and network, no IDs. Fixes item 3 alone.
+2. **G2, members by name** (telepathy-signal, telepathy-haze, nemo-qml-plugin-messages, the patch): the room channels implement `Channel.Interface.Group` with the members (telepathy-signal from the group's member list, Haze from libpurple's chat users), nemo-qml-plugin-messages' ConversationChannel lists them, and the group page shows them by name, opening a member's contact card. The rest of item 4 (picture, description, admins, invite link, leaving) stays there.
+
+Muting (1:1 chats too):
+1. **U0, spike** (no product code): where the mute is kept (a per-conversation property in libcommhistory, upstreamable, or commhistoryd's own setting), and whether Presage can write a Storage Service record (needed for U3 on Signal).
+2. **U1, commhistoryd keeps a conversation muted** (commhistory-daemon, libcommhistory per U0): `History.SetMuted(localUid, remoteUid, until)`; a muted conversation's messages are stored and shown but not notified until then.
+3. **U2, mutes from the networks** (telepathy-signal, tdlib-purple, telepathy-haze): a mute set on another device reaches commhistoryd. telepathy-signal calls `SetMuted` from the Storage Service records; Telegram's goes tdlib-purple → Haze → commhistoryd as `MessageDeleted` does (a Haze signal commhistoryd listens to).
+4. **U3, muting from the phone** (the patch, nemo-qml-plugin-messages, the connection managers): Mute and Unmute in the conversation's menu (for an hour, 8 hours, a day, always, as Signal's and Telegram's apps offer), sent to the network, which syncs it back through U2: Telegram through `setChatNotificationSettings` in tdlib-purple, Signal through a Storage Service write.
+
 ### Feature matrix tests, M0–M3 (planned 2026-12-27)
 
 Each fault found on the phones this week sat between components whose own tests passed: a group delete dropped at telepathy-signal's front end (D2, release 91), a room without a title renamed by commhistoryd (release 92). The matrix of features (message, reply, edit, reaction, delete, disappearing, title) by network (Signal, Telegram), chat (1:1, group) and origin (them, us from the phone, us from another device) becomes tests that run across the components, so that an empty square fails the build instead of showing on the phone.
