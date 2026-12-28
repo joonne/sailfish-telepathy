@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 28 Dec 2026 18:07:47 +0200
+Subject: [PATCH] P15: a group conversation opens a group page
+
+A group's conversation attached a contact card for an unknown person
+named by the group's ID. It now attaches a group page with the group's
+title and its network, also when the conversation turns out to be a
+group after its people are known. The network is named as Messages
+names a contact's account, by its provider, here from our own contact's
+account (Messages' sandbox may not read the accounts; the account's
+display name is the name its contacts see).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml                  | 38 ++++++++++++++++++++++++++++
+ pages/common/ContactPageAttacher.qml | 24 +++++++++++++++---
+ 2 files changed, 59 insertions(+), 3 deletions(-)
+ create mode 100644 pages/GroupPage.qml
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+new file mode 100644
+index 0000000..479337e
+--- /dev/null
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -0,0 +1,38 @@
++import QtQuick 2.0
++import Sailfish.Silica 1.0
++import Sailfish.Messages 1.0
++
++// A group conversation's page, attached in place of a contact card: the
++// group's title and the network it is on.
++Page {
++    property QtObject groupConversation
++
++    // The network's name, as Messages names a contact's account: by its
++    // provider (serviceProviderDisplayName), which contactsd sets on our
++    // own contact's account from Mission Control's storage information.
++    // Messages may not read the accounts themselves (its sandbox has no
++    // Accounts permission), and the account's display name is the name its
++    // contacts see.
++    readonly property QtObject selfPerson: MessageUtils.peopleModel.selfPerson()
++
++    function networkName(localUid) {
++        var accounts = selfPerson ? selfPerson.accountDetails : []
++        for (var i = 0; i < accounts.length; i++) {
++            if (accounts[i].accountPath === localUid)
++                return accounts[i].serviceProviderDisplayName || ""
++        }
++        return ""
++    }
++
++    SilicaFlickable {
++        anchors.fill: parent
++        contentHeight: header.height
++
++        PageHeader {
++            id: header
++
++            title: groupConversation ? (groupConversation.chatName || groupConversation.title) : ""
++            description: groupConversation ? networkName(groupConversation.message.localUid) : ""
++        }
++    }
++}
+diff --git a/usr/share/jolla-messages/pages/common/ContactPageAttacher.qml b/usr/share/jolla-messages/pages/common/ContactPageAttacher.qml
+index 83c1ddf..394f285 100644
+--- a/usr/share/jolla-messages/pages/common/ContactPageAttacher.qml
++++ b/usr/share/jolla-messages/pages/common/ContactPageAttacher.qml
+@@ -114,10 +114,21 @@ Item {
+         to: 1
+     }
+ 
++    // A conversation turns out to be a group once its history group is
++    // known, which may be after its people.
++    Connections {
++        target: conversation
++        onIsRoomChanged: {
++            if (basePage.status === PageStatus.Active || (page && (page.status === PageStatus.Active))) {
++                updatePerson()
++            }
++        }
++    }
++
+     function updatePerson() {
+-        if (people.length === 0
++        if (!conversation.isRoom && (people.length === 0
+                    // Don't show contact card for a service/operator recipient without an actual phone number
+-                || (!conversation.hasPhoneNumber && conversation.message.isSMS)) {
++                || (!conversation.hasPhoneNumber && conversation.message.isSMS))) {
+             if (page) {
+                 if (basePage && basePage.pageContainer) {
+                     pageStack.popAttached(basePage)
+@@ -127,7 +138,14 @@ Item {
+             return
+         }
+ 
+-        if (people.length > 1) {
++        if (conversation.isRoom) {
++            // A group has a page of its own, not a contact card named by
++            // the group's ID.
++            if (page !== null && page.hasOwnProperty('groupConversation'))
++                return
++            attachedPageSource = Qt.resolvedUrl("../GroupPage.qml")
++            attachedPageProperties = { 'groupConversation': conversation }
++        } else if (people.length > 1) {
+             if (page === null || !page.hasOwnProperty('recipients')) {
+                 attachedPageSource = Qt.resolvedUrl("../RecipientsPage.qml")
+                 attachedPageProperties = { 'recipients': people }
