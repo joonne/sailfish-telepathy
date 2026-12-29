@@ -5,7 +5,7 @@
 
 Name:       sailfish-telepathy
 Version:    0.1.0
-Release:    93
+Release:    94
 Summary:    Telegram and Signal in the Sailfish OS Messages app
 License:    GPL-2.0-or-later
 URL:        https://github.com/joonne/sailfish-telepathy
@@ -44,7 +44,7 @@ Summary:    Telegram in the Messages app
 Requires:   %{name}-messages = %{version}-%{release}
 # pins telegram
 Requires:   libpurple = 2.14.14-2
-Requires:   tdlib-purple = 0.8.1+git20250517-32
+Requires:   tdlib-purple = 0.8.1+git20250517-33
 Requires:   telepathy-haze = 0.8.1-27
 Requires:   telegram-tdlib-login = 0.1.0-1
 Requires:   sailfish-account-telegram = 0.1.0-8

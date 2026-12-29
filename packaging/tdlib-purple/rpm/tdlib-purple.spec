@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    32
+Release:    33
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -37,6 +37,7 @@ Patch21:    0022-Leave-the-quote-line-out-when-the-UI-shows-replies.patch
 Patch22:    0023-Delete-our-message-for-everyone-when-the-UI-asks.patch
 Patch23:    0024-Give-a-group-member-s-real-name-for-their-display-name.patch
 Patch24:    0025-Know-ourselves-in-a-group-s-members-by-our-user-ID.patch
+Patch25:    0026-Name-a-deleted-account-s-buddy-as-Telegram-s-apps-do.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35

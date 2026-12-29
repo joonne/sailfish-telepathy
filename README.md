@@ -64,6 +64,26 @@ Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and to
    (cd meta && ./pins.sh --check && sfdk -c target=SailfishOS-5.2.0.22-aarch64 -c specfile=rpm/sailfish-telepathy.spec build)
    ```
 
+### Another build target
+
+The commands above name the plain target (`SailfishOS-5.2.0.22-aarch64`) and the Rust
+target (`SailfishOS-5.2.0.22-aarch64-rust`) separately; to build against another plain
+target, pass it to `packaging/build.sh <package> <target>` and to the `-c target=` of the
+other commands. An RPM build installs the package's build requirements into the target's
+snapshot itself, our own ones (`libpurple-devel`, `tdlib-devel`, …) from `packaging/RPMS`,
+so build them in the order above.
+
+A unit-test run in the target's build shell (`sfdk build-shell`) installs nothing: pull the
+package's build requirements into the snapshot first, from its packaging directory, then
+let the build tree's CMake configure again:
+
+```sh
+cd packaging/tdlib-purple
+sfdk -c target=<target> -c no-vcs-apply -c no-fix-version \
+     -c output-dir=$PWD/../RPMS -c search-output-dir build-requires pull
+sfdk -c target=<target> build-shell sh -c 'cd <build tree> && cmake . && make <test>'
+```
+
 ## Install on the phone
 
 Copy the RPMs over, then:

@@ -1,0 +1,199 @@
+From d09f4e668432d026b37c05862e86daeab1f401b0 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 14:01:08 +0200
+Subject: [PATCH] Name a deleted account's buddy as Telegram's apps do
+
+TDLib clears a deleted account's names, and the title of its private
+chat with them, so its buddy had no alias and showed by its user name.
+It is now named "Deleted Account", as Telegram's own apps show it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt            |  1 +
+ buddy-alias.cpp           | 21 +++++++++++++++++++++
+ buddy-alias.h             | 15 +++++++++++++++
+ client-utils.cpp          | 13 ++-----------
+ client-utils.h            |  2 +-
+ test/CMakeLists.txt       | 11 +++++++++++
+ test/buddy-alias-test.cpp | 29 +++++++++++++++++++++++++++++
+ 7 files changed, 80 insertions(+), 12 deletions(-)
+ create mode 100644 buddy-alias.cpp
+ create mode 100644 buddy-alias.h
+ create mode 100644 test/buddy-alias-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6e64f24..4ee9347 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -75,6 +75,7 @@ add_library(telegram-tdlib SHARED
+     last-update.cpp
+     history-gap.cpp
+     member-name.cpp
++    buddy-alias.cpp
+     client-info.cpp
+     message-reaction.cpp
+     message-reply.cpp
+diff --git a/buddy-alias.cpp b/buddy-alias.cpp
+new file mode 100644
+index 0000000..87df553
+--- /dev/null
++++ b/buddy-alias.cpp
+@@ -0,0 +1,21 @@
++#include "buddy-alias.h"
++
++std::string makeBasicDisplayName(const td::td_api::user &user)
++{
++    std::string result = user.first_name_;
++    if (!result.empty() && !user.last_name_.empty())
++        result += ' ';
++    result += user.last_name_;
++
++    return result;
++}
++
++std::string buddyAlias(const std::string &chatTitle, const td::td_api::user &user,
++                       const std::string &deletedName)
++{
++    if (!chatTitle.empty())
++        return chatTitle;
++    if (user.type_ && (user.type_->get_id() == td::td_api::userTypeDeleted::ID))
++        return deletedName;
++    return makeBasicDisplayName(user);
++}
+diff --git a/buddy-alias.h b/buddy-alias.h
+new file mode 100644
+index 0000000..bff134b
+--- /dev/null
++++ b/buddy-alias.h
+@@ -0,0 +1,15 @@
++#ifndef _BUDDY_ALIAS_H
++#define _BUDDY_ALIAS_H
++
++#include <td/telegram/td_api.h>
++#include <string>
++
++// A user's first and last name.
++std::string makeBasicDisplayName(const td::td_api::user &user);
++
++// The alias of the buddy for a user, whose private chat has chatTitle:
++// a deleted account, whose names TDLib clears, is deletedName.
++std::string buddyAlias(const std::string &chatTitle, const td::td_api::user &user,
++                       const std::string &deletedName);
++
++#endif
+diff --git a/client-utils.cpp b/client-utils.cpp
+index 51312a0..f5cf895 100644
+--- a/client-utils.cpp
++++ b/client-utils.cpp
+@@ -269,7 +269,8 @@ bool conversationHasFocus(PurpleConversation *conv)
+ void updatePrivateChat(TdAccountData &account, const td::td_api::chat *chat, const td::td_api::user &user)
+ {
+     std::string purpleUserName = getPurpleBuddyName(user);
+-    std::string alias          = chat ? chat->title_ : makeBasicDisplayName(user);
++    // TRANSLATOR: The name of a user whose account was deleted, as Telegram's apps show it
++    std::string alias          = buddyAlias(chat ? chat->title_ : std::string(), user, _("Deleted Account"));
+ 
+     PurpleBuddy *buddy = purple_find_buddy(account.purpleAccount, purpleUserName.c_str());
+     if (buddy == NULL) {
+@@ -478,16 +479,6 @@ MessageId getChatLastMessage(TdAccountData &account, ChatId chatId)
+     return value ? MessageId::fromString(value) : MessageId();
+ }
+ 
+-std::string makeBasicDisplayName(const td::td_api::user &user)
+-{
+-    std::string result = user.first_name_;
+-    if (!result.empty() && !user.last_name_.empty())
+-        result += ' ';
+-    result += user.last_name_;
+-
+-    return result;
+-}
+-
+ std::string getIncomingGroupchatSenderPurpleName(const td::td_api::chat &chat, const td::td_api::message &message,
+                                                  const TdAccountData &account)
+ {
+diff --git a/client-utils.h b/client-utils.h
+index 4020516..3cd4b8f 100644
+--- a/client-utils.h
++++ b/client-utils.h
+@@ -2,6 +2,7 @@
+ #define _CLIENT_UTILS_H
+ 
+ #include "account-data.h"
++#include "buddy-alias.h"
+ #include <purple.h>
+ #include <thread>
+ 
+@@ -30,7 +31,6 @@ void                removeGroupChat(PurpleAccount *purpleAccount, const td::td_a
+ void                removePrivateChat(TdAccountData &account, const td::td_api::chat &chat);
+ void                saveChatLastMessage(TdAccountData &account, ChatId chatId, MessageId messageId);
+ MessageId           getChatLastMessage(TdAccountData &account, ChatId chatId);
+-std::string         makeBasicDisplayName(const td::td_api::user &user);
+ std::string         getIncomingGroupchatSenderPurpleName(const td::td_api::chat &chat, const td::td_api::message &message,
+                                                          const TdAccountData &account);
+ std::string         getForwardSource(const td::td_api::messageForwardInfo &forwardInfo,
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 80feb5f..46698e4 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -157,6 +157,16 @@ target_include_directories(member-name-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(member-name-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests member-name-tests)
+ 
++# What a buddy is named.
++add_executable(buddy-alias-tests EXCLUDE_FROM_ALL
++    buddy-alias-test.cpp
++    ../buddy-alias.cpp
++)
++set_property(TARGET buddy-alias-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(buddy-alias-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(buddy-alias-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests buddy-alias-tests)
++
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
+@@ -164,4 +174,5 @@ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/last-update-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/history-gap-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/member-name-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/buddy-alias-tests
+     DEPENDS unit-tests)
+diff --git a/test/buddy-alias-test.cpp b/test/buddy-alias-test.cpp
+new file mode 100644
+index 0000000..06d17f3
+--- /dev/null
++++ b/test/buddy-alias-test.cpp
+@@ -0,0 +1,29 @@
++#include "buddy-alias.h"
++#include <gtest/gtest.h>
++
++using namespace td::td_api;
++
++static const std::string Deleted = "Deleted Account";
++
++TEST(BuddyAlias, ADeletedUserIsADeletedAccount)
++{
++    user deleted;
++    deleted.type_ = make_object<userTypeDeleted>();
++    EXPECT_EQ(Deleted, buddyAlias("", deleted, Deleted));
++}
++
++TEST(BuddyAlias, TheChatTitleNamesTheBuddy)
++{
++    user regular;
++    regular.type_ = make_object<userTypeRegular>();
++    EXPECT_EQ("Ada", buddyAlias("Ada", regular, Deleted));
++}
++
++TEST(BuddyAlias, WithoutAChatTheUsersNamesNameTheBuddy)
++{
++    user regular;
++    regular.type_       = make_object<userTypeRegular>();
++    regular.first_name_ = "Ada";
++    regular.last_name_  = "Lovelace";
++    EXPECT_EQ("Ada Lovelace", buddyAlias("", regular, Deleted));
++}
+-- 
+2.98.0
+
