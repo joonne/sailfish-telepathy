@@ -316,7 +316,7 @@ The group's picture and description:
 9. **P2** (nemo-qml-plugin-messages): ConversationChannel exposes them, as `members`.
 10. **P3** (the patch): the group page's header shows them.
 
-11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes.
+11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes. Issues fixed so far, to close on publishing: [#20](https://github.com/joonne/sailfish-telepathy/issues/20) (N1, N3), [#21](https://github.com/joonne/sailfish-telepathy/issues/21) (N2, N3; contacts with no name anywhere are #22's).
 
 Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures, #26 small gaps; #11 muting open (network mutes only, or dropped).
 
