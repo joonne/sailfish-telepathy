@@ -1,0 +1,240 @@
+From faa8daa45a6259bcb05ff1b36232e778bb58f036 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 15:59:56 +0200
+Subject: [PATCH] Rename a contact whose alias changes, unless named otherwise
+
+A new contact is named from its alias, but a later alias change only
+reached its nickname: a contact first seen without an alias kept no
+name, and a renamed one kept the old name. A contact's name now follows
+its alias while it is the one taken from the previous alias, or the
+contact has none.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/telepathy/cdtpaliasname.cpp   | 15 ++++++++++
+ plugins/telepathy/cdtpaliasname.h     | 20 ++++++++++++++
+ plugins/telepathy/cdtpstorage.cpp     | 29 +++++++++++++++----
+ plugins/telepathy/telepathy.pro       |  6 ++--
+ tests/tests.pro                       |  2 +-
+ tests/ut_aliasname/test-aliasname.cpp | 40 +++++++++++++++++++++++++++
+ tests/ut_aliasname/ut_aliasname.pro   | 14 ++++++++++
+ 7 files changed, 118 insertions(+), 8 deletions(-)
+ create mode 100644 plugins/telepathy/cdtpaliasname.cpp
+ create mode 100644 plugins/telepathy/cdtpaliasname.h
+ create mode 100644 tests/ut_aliasname/test-aliasname.cpp
+ create mode 100644 tests/ut_aliasname/ut_aliasname.pro
+
+diff --git a/plugins/telepathy/cdtpaliasname.cpp b/plugins/telepathy/cdtpaliasname.cpp
+new file mode 100644
+index 0000000..1625354
+--- /dev/null
++++ b/plugins/telepathy/cdtpaliasname.cpp
+@@ -0,0 +1,15 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#include "cdtpaliasname.h"
++
++bool cdtpNameFollowsAlias(const QContactName &name, const QString &previousAlias)
++{
++    return name.isEmpty()
++        || (!previousAlias.isEmpty()
++            && name.value<QString>(QContactName::FieldCustomLabel) == previousAlias);
++}
+diff --git a/plugins/telepathy/cdtpaliasname.h b/plugins/telepathy/cdtpaliasname.h
+new file mode 100644
+index 0000000..c1117c8
+--- /dev/null
++++ b/plugins/telepathy/cdtpaliasname.h
+@@ -0,0 +1,20 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#ifndef CDTPALIASNAME_H
++#define CDTPALIASNAME_H
++
++#include <QContactName>
++#include <QString>
++
++QTCONTACTS_USE_NAMESPACE
++
++// Whether a contact's name is to follow its alias, which was previousAlias:
++// the name is the one taken from that alias, or the contact has none.
++bool cdtpNameFollowsAlias(const QContactName &name, const QString &previousAlias);
++
++#endif // CDTPALIASNAME_H
+diff --git a/plugins/telepathy/cdtpstorage.cpp b/plugins/telepathy/cdtpstorage.cpp
+index 120e29c..3faf3ee 100644
+--- a/plugins/telepathy/cdtpstorage.cpp
++++ b/plugins/telepathy/cdtpstorage.cpp
+@@ -35,6 +35,8 @@
+ 
+ #include <seasidecache.h>
+ 
++#include "cdtpaliasname.h"
++
+ #include <QContact>
+ #include <QContactManager>
+ #include <QContactDetail>
+@@ -414,6 +416,19 @@ static void output(const QContact &contact)
+     }
+ }
+ 
++// The name a contact takes from its alias, kept as the name's custom label.
++QContactName nameFromAlias(QContactName name, const QString &alias)
++{
++    name.setPrefix(QString());
++    name.setFirstName(QString());
++    name.setMiddleName(QString());
++    name.setLastName(QString());
++    name.setSuffix(QString());
++    SeasideCache::decomposeDisplayLabel(alias, &name);
++    name.setValue(QContactName::FieldCustomLabel, alias);
++    return name;
++}
++
+ bool storeContactDetail(QContact &contact, QContactDetail &detail, const QString &location)
+ {
+ #ifdef DEBUG_OVERLOAD
+@@ -1355,6 +1370,14 @@ CDTpContact::Changes updateContactDetails(QNetworkAccessManager &network, QConta
+ 
+         const QString newNickname(contact->alias().trimmed());
+         if (nickname.nickname() != newNickname) {
++            const QContactName name(existing.detail<QContactName>());
++            if (!newNickname.isEmpty() && cdtpNameFollowsAlias(name, nickname.nickname())) {
++                QContactName newName(nameFromAlias(name, newNickname));
++                if (!storeContactDetail(existing, newName, SRC_LOC)) {
++                    qCWarning(lcContactsd) << SRC_LOC << "Unable to save name to contact for:" << contactAddress;
++                }
++            }
++
+             nickname.setNickname(newNickname);
+ 
+             if (!storeContactDetail(existing, nickname, SRC_LOC)) {
+@@ -2078,11 +2101,7 @@ bool CDTpStorage::initializeNewContact(QContact &newContact, CDTpAccountPtr acco
+ 
+     // Initially we will have no name detail - try to extract it from the alias
+     if (!alias.isEmpty()) {
+-        QContactName name;
+-
+-        SeasideCache::decomposeDisplayLabel(alias, &name);
+-
+-        name.setValue(QContactName::FieldCustomLabel, alias);
++        QContactName name(nameFromAlias(QContactName(), alias));
+ 
+         if (!storeContactDetail(newContact, name, SRC_LOC)) {
+             qCWarning(lcContactsd) << SRC_LOC << "Unable to save name to contact for:" << contactAddress;
+diff --git a/plugins/telepathy/telepathy.pro b/plugins/telepathy/telepathy.pro
+index ba5b40f..7de6919 100644
+--- a/plugins/telepathy/telepathy.pro
++++ b/plugins/telepathy/telepathy.pro
+@@ -53,7 +53,8 @@ HEADERS  = cdtpaccount.h \
+     cdtpstorage.h \
+     buddymanagementadaptor.h \
+     devicepresenceadaptor.h \
+-    cdtpavatarupdate.h
++    cdtpavatarupdate.h \
++    cdtpaliasname.h
+ 
+ SOURCES  = cdtpaccount.cpp \
+     cdtpaccountcacheloader.cpp \
+@@ -65,7 +66,8 @@ SOURCES  = cdtpaccount.cpp \
+     cdtpstorage.cpp \
+     buddymanagementadaptor.cpp \
+     devicepresenceadaptor.cpp \
+-    cdtpavatarupdate.cpp
++    cdtpavatarupdate.cpp \
++    cdtpaliasname.cpp
+ 
+ VERSIONED_PACKAGENAME=contactsd-1.0
+ 
+diff --git a/tests/tests.pro b/tests/tests.pro
+index e4e404d..1ab7c2b 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -23,7 +23,7 @@
+ PACKAGENAME = contactsd
+ 
+ TEMPLATE = subdirs
+-SUBDIRS += libtelepathy ut_birthdayplugin ut_telepathyplugin ut_simplugin
++SUBDIRS += libtelepathy ut_birthdayplugin ut_telepathyplugin ut_simplugin ut_aliasname
+ 
+ ut_telepathyplugin.depends = libtelepathy
+ 
+diff --git a/tests/ut_aliasname/test-aliasname.cpp b/tests/ut_aliasname/test-aliasname.cpp
+new file mode 100644
+index 0000000..523c297
+--- /dev/null
++++ b/tests/ut_aliasname/test-aliasname.cpp
+@@ -0,0 +1,40 @@
++#include "cdtpaliasname.h"
++
++#include <QContactName>
++#include <QtTest>
++
++QTCONTACTS_USE_NAMESPACE
++
++class TestAliasName : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void aContactWithoutANameFollowsItsAlias()
++    {
++        QVERIFY(cdtpNameFollowsAlias(QContactName(), QString()));
++    }
++
++    void aNameOfItsOwnStays()
++    {
++        QContactName name;
++        name.setFirstName(QStringLiteral("Grandma"));
++
++        QVERIFY(!cdtpNameFollowsAlias(name, QStringLiteral("Ada Lovelace")));
++    }
++
++    // contactsd names a new contact from its alias, keeping the alias as the
++    // name's custom label.
++    void aNameTakenFromThePreviousAliasFollows()
++    {
++        QContactName name;
++        name.setFirstName(QStringLiteral("Ada"));
++        name.setLastName(QStringLiteral("Lovelace"));
++        name.setValue(QContactName::FieldCustomLabel, QStringLiteral("Ada Lovelace"));
++
++        QVERIFY(cdtpNameFollowsAlias(name, QStringLiteral("Ada Lovelace")));
++    }
++};
++
++QTEST_GUILESS_MAIN(TestAliasName)
++#include "test-aliasname.moc"
+diff --git a/tests/ut_aliasname/ut_aliasname.pro b/tests/ut_aliasname/ut_aliasname.pro
+new file mode 100644
+index 0000000..e471776
+--- /dev/null
++++ b/tests/ut_aliasname/ut_aliasname.pro
+@@ -0,0 +1,14 @@
++TARGET = ut_aliasname
++TEMPLATE = app
++CONFIG += test link_pkgconfig
++QT -= gui
++QT += testlib
++PKGCONFIG += Qt5Contacts
++
++INCLUDEPATH += $$PWD/../../plugins/telepathy
++HEADERS += $$PWD/../../plugins/telepathy/cdtpaliasname.h
++SOURCES += test-aliasname.cpp \
++    $$PWD/../../plugins/telepathy/cdtpaliasname.cpp
++
++target.path = /opt/tests/contactsd
++INSTALLS += target
+-- 
+2.98.0
+

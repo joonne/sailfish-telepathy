@@ -24,6 +24,7 @@ rust=$plain-rust
 # tdlib-purple, not shipped.
 built="libpurple tdlib tdlib-purple telepathy-haze libcommhistory-qt5 commhistory-daemon"
 built="$built nemo-qml-plugin-messages-internal-qt5 telepathy-accounts-signon sailfish-components-accounts-qt5"
+built="$built contactsd"
 built_list=$(printf '%s' "$built" | tr ' ' ',')
 
 "$here/preflight.sh"

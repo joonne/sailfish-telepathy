@@ -31,3 +31,5 @@ rust-cross 741c8f7ea75830c622cac7e65d533d4fe38e169e6bb25fe37e3c8c23352f0f29 http
 telepathy-accounts-signon 71a66d629aa4a072d698159c8eb0c22b9733995ce5d4da8625fc9b6f48d9207a https://github.com/sailfishos/telepathy-accounts-signon/archive/6d1ba0e3d5759ddf7d259fe29ce76f61ccd9373e.tar.gz
 # sailfish-components-accounts-qt5: Sailfish OS upstream, tag 0.4.9 (as installed on 5.2).
 sailfish-components-accounts-qt5 f52c50db3b2ea9b22dfd69ddeb057211fe0fc16cc55a82b82afe55f24ea4b35b https://github.com/sailfishos/sailfish-components-accounts/archive/fe8e88315a3dd1009a377193fbd56e1e93c67617.tar.gz
+# contactsd: Sailfish OS upstream, tag 1.5.0 (as installed on 5.2).
+contactsd 95b9b85fd4812c00c0d1415d9d76f593afd6f0b9fd63cfd8e910fc425729a372 https://github.com/sailfishos/contactsd/archive/79b20ce217465fae3e5d2adefcfea5d3d046d696.tar.gz

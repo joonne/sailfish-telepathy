@@ -10,7 +10,7 @@
 
 | Group | Packages |
 |---|---|
-| Replace Jolla's (open source, tied to one OS release) | Messages: `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `libcommhistory-qt5-tools`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5`. Sign-in recovery (P10): `telepathy-accounts-signon`, `sailfish-components-accounts-qt5` and `sailfish-components-accounts-qt5-tools` |
+| Replace Jolla's (open source, tied to one OS release) | Messages: `libcommhistory-qt5`, `libcommhistory-qt5-declarative`, `libcommhistory-qt5-tools`, `commhistory-daemon`, `nemo-qml-plugin-messages-internal-qt5`. Sign-in recovery (P10): `telepathy-accounts-signon`, `sailfish-components-accounts-qt5` and `sailfish-components-accounts-qt5-tools`. Names in People (N3): `contactsd` |
 | Telegram | `libpurple`, `tdlib-purple` (tdlib linked in), `telepathy-haze`, `telegram-tdlib-login`, `sailfish-account-telegram` |
 | Signal | `signal-register`, `telepathy-signal`, `sailfish-account-signal`, `sailfish-share-signal` |
 
@@ -52,7 +52,7 @@ Not shipped: `-devel`, `-tests`, `-tools` (except `libcommhistory-qt5-tools` and
 ### Licences and sources
 
 - **Licence files** — done in R1 (2026-12-10): each component has its `LICENSE` (GPL-2.0-or-later for the account plugins and login helper, LGPL-2.1-or-later for the share plugin, AGPL-3.0-or-later for signal-register and telepathy-signal), installed by its RPM.
-- The shipped set also contains GPLv2+ (libpurple, tdlib-purple, telepathy-haze), LGPLv2 (libcommhistory, commhistory-daemon), GPLv2+ and LGPLv2+ (telepathy-accounts-signon), BSD (nemo-qml-plugin-messages, sailfish-components-accounts), BSL-1.0 (tdlib) and AGPL-3.0 (Presage, libsignal).
+- The shipped set also contains GPLv2+ (libpurple, tdlib-purple, telepathy-haze), LGPLv2 (libcommhistory, commhistory-daemon), LGPLv2+ (contactsd), GPLv2+ and LGPLv2+ (telepathy-accounts-signon), BSD (nemo-qml-plugin-messages, sailfish-components-accounts), BSL-1.0 (tdlib) and AGPL-3.0 (Presage, libsignal).
 - **Rust crates are build-time inputs, but not only that.** The RPMs contain no crate sources, yet Rust links statically: Presage, libsignal and every crate in `vendor/` are compiled into `telepathy-signal` and `signal-register`. Shipping those binaries therefore means:
   - **copyleft crates** (AGPL Presage and libsignal): offer their corresponding source, the exact vendored crates (`Cargo.lock` pins them);
   - **permissive crates** (MIT, Apache-2.0, BSD): no source obligation, but their copyright and licence notices must come with the binary. Done in R1: `vendor.sh` writes `THIRD-PARTY-LICENSES` with cargo-about from the vendored crates (only those linked for aarch64; licences outside an AGPL-compatible list fail it), and the RPMs install it; the specs refuse to build without it. 16 crates ship no licence file and get the standard text; for the two MIT ones (`mac`, `oncemutex`) no copyright line exists to copy.
@@ -79,7 +79,7 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
 1. `packaging/preflight.sh`: refuse if any repo has uncommitted changes or unpushed commits, if `packaging/tdlib-purple/defines.local` is missing or holds tdlib-purple's sample key, or if the pins are stale.
 2. It also checks that both SDK targets exist (`SailfishOS-5.2.0.22-aarch64` and `-rust`). The toolchain is a prerequisite, not rebuilt.
 3. Build in order:
-   1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5, telepathy-accounts-signon, sailfish-components-accounts-qt5;
+   1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5, telepathy-accounts-signon, sailfish-components-accounts-qt5, contactsd;
    2. login-helper;
    3. signal-register;
    4. the account plugins;

@@ -1,0 +1,159 @@
+From 53ba24bf6d38504aaa131a41286d1157421aae5e Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 19:12:23 +0200
+Subject: [PATCH] Store a renamed contact whole, to file it under its new name
+
+The contacts database regenerates a contact's display label on each
+save, but writes it only when the save's details include it: a rename
+stored as the nickname and the name left the contact under its old
+name's letter. A change of alias now stores the whole contact, as does
+a contact without a cached record; the cache's version 3 stores every
+contact whole once, to file those renamed before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/telepathy/cdtpchanges.cpp     | 18 +++++++++------
+ plugins/telepathy/cdtpchanges.h       |  3 +++
+ plugins/telepathy/cdtprostercache.h   |  7 +++---
+ plugins/telepathy/cdtpstorage.cpp     |  2 +-
+ tests/ut_aliasname/test-aliasname.cpp | 33 ++++++++++++++++++++++++---
+ 5 files changed, 49 insertions(+), 14 deletions(-)
+
+diff --git a/plugins/telepathy/cdtpchanges.cpp b/plugins/telepathy/cdtpchanges.cpp
+index 20623d5..a57d353 100644
+--- a/plugins/telepathy/cdtpchanges.cpp
++++ b/plugins/telepathy/cdtpchanges.cpp
+@@ -9,8 +9,6 @@
+ 
+ #include <QContactAvatar>
+ #include <QContactGlobalPresence>
+-#include <QContactName>
+-#include <QContactNickname>
+ #include <QContactOnlineAccount>
+ #include <QContactOriginMetadata>
+ #include <QContactPresence>
+@@ -19,11 +17,9 @@ QList<QContactDetail::DetailType> cdtpChangedDetails(CDTpContact::Changes change
+ {
+     QList<QContactDetail::DetailType> rv;
+ 
+-    if ((changes & CDTpContact::Information) == 0) {
+-        if (changes & CDTpContact::Alias) {
+-            rv.append(QContactNickname::Type);
+-            rv.append(QContactName::Type);
+-        }
++    // A change of alias renames the contact, and so changes its display
++    // label: the whole contact is stored.
++    if ((changes & (CDTpContact::Information | CDTpContact::Alias)) == 0) {
+         if (changes & CDTpContact::Presence) {
+             rv.append(QContactPresence::Type);
+             rv.append(QContactGlobalPresence::Type);
+@@ -39,3 +35,11 @@ QList<QContactDetail::DetailType> cdtpChangedDetails(CDTpContact::Changes change
+ 
+     return rv;
+ }
++
++CDTpContact::Changes cdtpChangesToStore(CDTpContact::Changes requested, CDTpContact::Changes made)
++{
++    // A contact without a cached record is stored whole.
++    if ((requested & CDTpContact::Added) == CDTpContact::Added)
++        return CDTpContact::All;
++    return made;
++}
+diff --git a/plugins/telepathy/cdtpchanges.h b/plugins/telepathy/cdtpchanges.h
+index 4165bdb..5ff0b48 100644
+--- a/plugins/telepathy/cdtpchanges.h
++++ b/plugins/telepathy/cdtpchanges.h
+@@ -18,4 +18,7 @@ QTCONTACTS_USE_NAMESPACE
+ // The details a contact's changes touch, to store only those; none for all.
+ QList<QContactDetail::DetailType> cdtpChangedDetails(CDTpContact::Changes changes);
+ 
++// The changes to store for a contact, of those requested and those made.
++CDTpContact::Changes cdtpChangesToStore(CDTpContact::Changes requested, CDTpContact::Changes made);
++
+ #endif // CDTPCHANGES_H
+diff --git a/plugins/telepathy/cdtprostercache.h b/plugins/telepathy/cdtprostercache.h
+index 6887880..74e335e 100644
+--- a/plugins/telepathy/cdtprostercache.h
++++ b/plugins/telepathy/cdtprostercache.h
+@@ -10,9 +10,10 @@
+ 
+ #include <QDataStream>
+ 
+-// The version of the roster cache's format. 2: contacts stored before their
+-// names followed their aliases are synchronised in full once.
+-static const int CDTpRosterCacheVersion = 2;
++// The version of the roster cache's format. A new version synchronises the
++// contacts in full once: 2, as names now follow aliases; 3, as a rename now
++// stores the display label.
++static const int CDTpRosterCacheVersion = 3;
+ 
+ // The roster cache a stream holds; none if written in another version.
+ template<typename Cache>
+diff --git a/plugins/telepathy/cdtpstorage.cpp b/plugins/telepathy/cdtpstorage.cpp
+index 7d70cc3..7114d34 100644
+--- a/plugins/telepathy/cdtpstorage.cpp
++++ b/plugins/telepathy/cdtpstorage.cpp
+@@ -2135,7 +2135,7 @@ void CDTpStorage::updateContactChanges(CDTpContactPtr contactWrapper, CDTpContac
+             needAllChanges = true;
+         }
+ 
+-        changes = updateContactDetails(mNetwork, existing, contactWrapper, changes);
++        changes = cdtpChangesToStore(changes, updateContactDetails(mNetwork, existing, contactWrapper, changes));
+         if (needAllChanges) changes = CDTpContact::All;
+         appendContactChange(saveSet, existing, changes);
+     }
+diff --git a/tests/ut_aliasname/test-aliasname.cpp b/tests/ut_aliasname/test-aliasname.cpp
+index ef03a69..caae8fd 100644
+--- a/tests/ut_aliasname/test-aliasname.cpp
++++ b/tests/ut_aliasname/test-aliasname.cpp
+@@ -63,10 +63,11 @@ private slots:
+                                      QStringLiteral("Deleted Account")));
+     }
+ 
+-    // The name follows the alias, so a change of alias stores it too.
+-    void aChangeOfAliasStoresTheName()
++    // The name follows the alias, and the display label the name: a change
++    // of alias stores the whole contact.
++    void aChangeOfAliasStoresTheWholeContact()
+     {
+-        QVERIFY(cdtpChangedDetails(CDTpContact::Alias).contains(QContactName::Type));
++        QVERIFY(cdtpChangedDetails(CDTpContact::Alias).isEmpty());
+     }
+ 
+     void aRosterCacheOfAnotherVersionIsNotRead()
+@@ -101,6 +102,32 @@ private slots:
+         QDataStream in(data);
+         QVERIFY((cdtpReadRosterCache<QHash<QString, int>>(in).isEmpty()));
+     }
++
++    // Contacts renamed before a rename stored their display label are
++    // synchronised in full once more, to file them under their new names.
++    void aRosterCacheFromBeforeRenamesStoredTheLabelIsNotRead()
++    {
++        QByteArray data;
++        QDataStream out(&data, QIODevice::WriteOnly);
++        out << 2 << QHash<QString, int>({ { QStringLiteral("id1"), 1 } });
++
++        QDataStream in(data);
++        QVERIFY((cdtpReadRosterCache<QHash<QString, int>>(in).isEmpty()));
++    }
++
++    // A contact without a cached record, as after a new cache version, is
++    // stored whole, even with nothing of it changed.
++    void aContactWithoutACachedRecordIsStoredWhole()
++    {
++        QCOMPARE(int(cdtpChangesToStore(CDTpContact::Added, CDTpContact::Changes())),
++                 int(CDTpContact::All));
++    }
++
++    void aCachedContactStoresWhatChanged()
++    {
++        QCOMPARE(int(cdtpChangesToStore(CDTpContact::Presence | CDTpContact::Alias, CDTpContact::Presence)),
++                 int(CDTpContact::Presence));
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(TestAliasName)
+-- 
+2.98.0
+

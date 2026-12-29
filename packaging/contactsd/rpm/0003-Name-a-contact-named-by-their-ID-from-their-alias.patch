@@ -1,0 +1,120 @@
+From 1e502e01426d0af4fc61ac291edefe470a11cd97 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 17:24:25 +0200
+Subject: [PATCH] Name a contact named by their ID from their alias
+
+Until a contact is named, Telepathy gives their ID as their alias, and
+contactsd names a contact it first sees then by the ID. That name now
+follows their alias too, as no name of theirs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/telepathy/cdtpaliasname.cpp   |  5 +++--
+ plugins/telepathy/cdtpaliasname.h     |  7 ++++---
+ plugins/telepathy/cdtpstorage.cpp     |  2 +-
+ tests/ut_aliasname/test-aliasname.cpp | 20 ++++++++++++++++----
+ 4 files changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/plugins/telepathy/cdtpaliasname.cpp b/plugins/telepathy/cdtpaliasname.cpp
+index 90d5999..1e300d5 100644
+--- a/plugins/telepathy/cdtpaliasname.cpp
++++ b/plugins/telepathy/cdtpaliasname.cpp
+@@ -7,9 +7,10 @@
+ 
+ #include "cdtpaliasname.h"
+ 
+-bool cdtpNameFollowsAlias(const QContactName &name, const QString &previousAlias, const QString &alias)
++bool cdtpNameFollowsAlias(const QContactName &name, const QString &id, const QString &previousAlias, const QString &alias)
+ {
+     const QString label(name.value<QString>(QContactName::FieldCustomLabel));
+     return label != alias
+-        && (name.isEmpty() || (!previousAlias.isEmpty() && label == previousAlias));
++        && (name.isEmpty() || (!previousAlias.isEmpty() && label == previousAlias)
++            || (!id.isEmpty() && label == id));
+ }
+diff --git a/plugins/telepathy/cdtpaliasname.h b/plugins/telepathy/cdtpaliasname.h
+index e09b9b5..5ccd961 100644
+--- a/plugins/telepathy/cdtpaliasname.h
++++ b/plugins/telepathy/cdtpaliasname.h
+@@ -14,9 +14,10 @@
+ QTCONTACTS_USE_NAMESPACE
+ 
+ // Whether a contact's name is to be taken from its alias, which was
+-// previousAlias: the name is the one taken from that alias, or the contact
+-// has none.
+-bool cdtpNameFollowsAlias(const QContactName &name, const QString &previousAlias,
++// previousAlias: the name is the one taken from that alias, or from the
++// contact's ID, which Telepathy gives as the alias of an unnamed contact, or
++// the contact has none.
++bool cdtpNameFollowsAlias(const QContactName &name, const QString &id, const QString &previousAlias,
+                           const QString &alias);
+ 
+ #endif // CDTPALIASNAME_H
+diff --git a/plugins/telepathy/cdtpstorage.cpp b/plugins/telepathy/cdtpstorage.cpp
+index 35b296f..80c09e0 100644
+--- a/plugins/telepathy/cdtpstorage.cpp
++++ b/plugins/telepathy/cdtpstorage.cpp
+@@ -1370,7 +1370,7 @@ CDTpContact::Changes updateContactDetails(QNetworkAccessManager &network, QConta
+ 
+         const QString newNickname(contact->alias().trimmed());
+         const QContactName name(existing.detail<QContactName>());
+-        if (!newNickname.isEmpty() && cdtpNameFollowsAlias(name, nickname.nickname(), newNickname)) {
++        if (!newNickname.isEmpty() && cdtpNameFollowsAlias(name, contact->id(), nickname.nickname(), newNickname)) {
+             QContactName newName(nameFromAlias(name, newNickname));
+             if (!storeContactDetail(existing, newName, SRC_LOC)) {
+                 qCWarning(lcContactsd) << SRC_LOC << "Unable to save name to contact for:" << contactAddress;
+diff --git a/tests/ut_aliasname/test-aliasname.cpp b/tests/ut_aliasname/test-aliasname.cpp
+index f13b1d5..080f270 100644
+--- a/tests/ut_aliasname/test-aliasname.cpp
++++ b/tests/ut_aliasname/test-aliasname.cpp
+@@ -12,7 +12,7 @@ class TestAliasName : public QObject
+ private slots:
+     void aContactWithoutANameFollowsItsAlias()
+     {
+-        QVERIFY(cdtpNameFollowsAlias(QContactName(), QString(), QStringLiteral("Ada")));
++        QVERIFY(cdtpNameFollowsAlias(QContactName(), QStringLiteral("id1"), QString(), QStringLiteral("Ada")));
+     }
+ 
+     void aNameOfItsOwnStays()
+@@ -20,7 +20,7 @@ private slots:
+         QContactName name;
+         name.setFirstName(QStringLiteral("Grandma"));
+ 
+-        QVERIFY(!cdtpNameFollowsAlias(name, QStringLiteral("Ada Lovelace"), QStringLiteral("Ada")));
++        QVERIFY(!cdtpNameFollowsAlias(name, QStringLiteral("id1"), QStringLiteral("Ada Lovelace"), QStringLiteral("Ada")));
+     }
+ 
+     // contactsd names a new contact from its alias, keeping the alias as the
+@@ -32,7 +32,7 @@ private slots:
+         name.setLastName(QStringLiteral("Lovelace"));
+         name.setValue(QContactName::FieldCustomLabel, QStringLiteral("Ada Lovelace"));
+ 
+-        QVERIFY(cdtpNameFollowsAlias(name, QStringLiteral("Ada Lovelace"), QStringLiteral("Ada")));
++        QVERIFY(cdtpNameFollowsAlias(name, QStringLiteral("id1"), QStringLiteral("Ada Lovelace"), QStringLiteral("Ada")));
+     }
+ 
+     // Without a change of alias, as when contactsd starts, a name it took
+@@ -43,7 +43,19 @@ private slots:
+         name.setFirstName(QStringLiteral("Ada"));
+         name.setValue(QContactName::FieldCustomLabel, QStringLiteral("Ada"));
+ 
+-        QVERIFY(!cdtpNameFollowsAlias(name, QStringLiteral("Ada"), QStringLiteral("Ada")));
++        QVERIFY(!cdtpNameFollowsAlias(name, QStringLiteral("id1"), QStringLiteral("Ada"), QStringLiteral("Ada")));
++    }
++
++    // Until a contact is named, Telepathy gives their ID as their alias: a
++    // name taken from it is no name of theirs.
++    void aNameTakenFromTheContactsIdFollows()
++    {
++        QContactName name;
++        name.setFirstName(QStringLiteral("id1"));
++        name.setValue(QContactName::FieldCustomLabel, QStringLiteral("id1"));
++
++        QVERIFY(cdtpNameFollowsAlias(name, QStringLiteral("id1"), QStringLiteral("Deleted Account"),
++                                     QStringLiteral("Deleted Account")));
+     }
+ };
+ 
+-- 
+2.98.0
+

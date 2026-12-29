@@ -1,0 +1,183 @@
+From 58b5ef0e22f0acc776773286e95d05839facb7a1 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 18:39:33 +0200
+Subject: [PATCH] Synchronise contacts in full once, to name them by their
+ aliases
+
+A roster cache of another version was removed, but still read and used:
+it is now left unread, and its contacts synchronised in full. The
+cache's version is now 2, so contacts stored before their names followed
+their aliases are named by them once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/telepathy/cdtpaccountcache.h         |  3 +-
+ plugins/telepathy/cdtpaccountcacheloader.cpp | 13 +++-----
+ plugins/telepathy/cdtprostercache.h          | 30 +++++++++++++++++
+ plugins/telepathy/telepathy.pro              |  3 +-
+ tests/ut_aliasname/test-aliasname.cpp        | 34 ++++++++++++++++++++
+ tests/ut_aliasname/ut_aliasname.pro          |  3 +-
+ 6 files changed, 75 insertions(+), 11 deletions(-)
+ create mode 100644 plugins/telepathy/cdtprostercache.h
+
+diff --git a/plugins/telepathy/cdtpaccountcache.h b/plugins/telepathy/cdtpaccountcache.h
+index de77859..31abd78 100644
+--- a/plugins/telepathy/cdtpaccountcache.h
++++ b/plugins/telepathy/cdtpaccountcache.h
+@@ -28,9 +28,10 @@
+ 
+ #include "cdtpaccount.h"
+ #include "base-plugin.h"
++#include "cdtprostercache.h"
+ 
+ namespace CDTpAccountCache {
+-    static int Version = 1;
++    static const int Version = CDTpRosterCacheVersion;
+ 
+     static QString cacheFilePath(const CDTpAccount *account) {
+         return Contactsd::BasePlugin::cacheDir().absoluteFilePath(account->account()->objectPath().replace(QLatin1Char('/'), QLatin1Char('_')));
+diff --git a/plugins/telepathy/cdtpaccountcacheloader.cpp b/plugins/telepathy/cdtpaccountcacheloader.cpp
+index a8db2ae..631a5b5 100644
+--- a/plugins/telepathy/cdtpaccountcacheloader.cpp
++++ b/plugins/telepathy/cdtpaccountcacheloader.cpp
+@@ -62,17 +62,14 @@ void CDTpAccountCacheLoader::run()
+         return;
+     }
+ 
+-    int cacheVersion;
+-    stream >> cacheVersion;
+-
+-    if (cacheVersion != CDTpAccountCache::Version) {
+-        qCWarning(lcContactsd) << "Wrong cache version for file" << cacheFile.fileName();
++    const QHash<QString, CDTpContact::Info> cache(
++            cdtpReadRosterCache<QHash<QString, CDTpContact::Info>>(stream));
++    if (cache.isEmpty()) {
++        qCWarning(lcContactsd) << "No cache of this version in file" << cacheFile.fileName();
+         cacheFile.remove();
++        return;
+     }
+ 
+-    QHash<QString, CDTpContact::Info> cache;
+-    stream >> cache;
+-
+     mAccount->setRosterCache(cache);
+ 
+     qCDebug(lcContactsd) << "Loaded" << cache.size() << "contacts from cache for account" << accountPath;
+diff --git a/plugins/telepathy/cdtprostercache.h b/plugins/telepathy/cdtprostercache.h
+new file mode 100644
+index 0000000..6887880
+--- /dev/null
++++ b/plugins/telepathy/cdtprostercache.h
+@@ -0,0 +1,30 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#ifndef CDTPROSTERCACHE_H
++#define CDTPROSTERCACHE_H
++
++#include <QDataStream>
++
++// The version of the roster cache's format. 2: contacts stored before their
++// names followed their aliases are synchronised in full once.
++static const int CDTpRosterCacheVersion = 2;
++
++// The roster cache a stream holds; none if written in another version.
++template<typename Cache>
++Cache cdtpReadRosterCache(QDataStream &stream)
++{
++    int version = 0;
++    stream >> version;
++    Cache cache;
++    if (version == CDTpRosterCacheVersion) {
++        stream >> cache;
++    }
++    return cache;
++}
++
++#endif // CDTPROSTERCACHE_H
+diff --git a/plugins/telepathy/telepathy.pro b/plugins/telepathy/telepathy.pro
+index 5968674..565aaf7 100644
+--- a/plugins/telepathy/telepathy.pro
++++ b/plugins/telepathy/telepathy.pro
+@@ -55,7 +55,8 @@ HEADERS  = cdtpaccount.h \
+     devicepresenceadaptor.h \
+     cdtpavatarupdate.h \
+     cdtpaliasname.h \
+-    cdtpchanges.h
++    cdtpchanges.h \
++    cdtprostercache.h
+ 
+ SOURCES  = cdtpaccount.cpp \
+     cdtpaccountcacheloader.cpp \
+diff --git a/tests/ut_aliasname/test-aliasname.cpp b/tests/ut_aliasname/test-aliasname.cpp
+index d32e4cc..ef03a69 100644
+--- a/tests/ut_aliasname/test-aliasname.cpp
++++ b/tests/ut_aliasname/test-aliasname.cpp
+@@ -1,5 +1,6 @@
+ #include "cdtpaliasname.h"
+ #include "cdtpchanges.h"
++#include "cdtprostercache.h"
+ 
+ // The extensions' definitions, as the plugin links them.
+ #include <qcontactoriginmetadata_impl.h>
+@@ -67,6 +68,39 @@ private slots:
+     {
+         QVERIFY(cdtpChangedDetails(CDTpContact::Alias).contains(QContactName::Type));
+     }
++
++    void aRosterCacheOfAnotherVersionIsNotRead()
++    {
++        QByteArray data;
++        QDataStream out(&data, QIODevice::WriteOnly);
++        out << (CDTpRosterCacheVersion + 1) << QHash<QString, int>({ { QStringLiteral("id1"), 1 } });
++
++        QDataStream in(data);
++        QVERIFY((cdtpReadRosterCache<QHash<QString, int>>(in).isEmpty()));
++    }
++
++    void aRosterCacheOfThisVersionIsRead()
++    {
++        const QHash<QString, int> cache({ { QStringLiteral("id1"), 1 } });
++        QByteArray data;
++        QDataStream out(&data, QIODevice::WriteOnly);
++        out << CDTpRosterCacheVersion << cache;
++
++        QDataStream in(data);
++        QCOMPARE((cdtpReadRosterCache<QHash<QString, int>>(in)), cache);
++    }
++
++    // Contacts stored before their names followed their aliases are
++    // synchronised in full once, to name them.
++    void aRosterCacheFromBeforeNamesFollowedAliasesIsNotRead()
++    {
++        QByteArray data;
++        QDataStream out(&data, QIODevice::WriteOnly);
++        out << 1 << QHash<QString, int>({ { QStringLiteral("id1"), 1 } });
++
++        QDataStream in(data);
++        QVERIFY((cdtpReadRosterCache<QHash<QString, int>>(in).isEmpty()));
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(TestAliasName)
+diff --git a/tests/ut_aliasname/ut_aliasname.pro b/tests/ut_aliasname/ut_aliasname.pro
+index ae8bf7a..b2b55dc 100644
+--- a/tests/ut_aliasname/ut_aliasname.pro
++++ b/tests/ut_aliasname/ut_aliasname.pro
+@@ -7,7 +7,8 @@ PKGCONFIG += Qt5Contacts TelepathyQt5 qtcontacts-sqlite-qt5-extensions
+ 
+ INCLUDEPATH += $$PWD/../../plugins/telepathy
+ HEADERS += $$PWD/../../plugins/telepathy/cdtpaliasname.h \
+-    $$PWD/../../plugins/telepathy/cdtpchanges.h
++    $$PWD/../../plugins/telepathy/cdtpchanges.h \
++    $$PWD/../../plugins/telepathy/cdtprostercache.h
+ SOURCES += test-aliasname.cpp \
+     $$PWD/../../plugins/telepathy/cdtpaliasname.cpp \
+     $$PWD/../../plugins/telepathy/cdtpchanges.cpp
+-- 
+2.98.0
+

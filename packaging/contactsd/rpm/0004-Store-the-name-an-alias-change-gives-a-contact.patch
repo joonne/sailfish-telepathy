@@ -1,0 +1,237 @@
+From 243fe2762dc5e80c50774085d5e3984f57365b72 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 17:43:11 +0200
+Subject: [PATCH] Store the name an alias change gives a contact
+
+An update stores only the details its changes touch, and a change of
+alias touched only the nickname: the name taken from the alias was
+dropped. A change of alias now stores the name too, and a name taken
+from an unchanged alias counts as one. The list of details moves out of
+cdtpstorage.cpp, to be tested.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/telepathy/cdtpchanges.cpp     | 41 +++++++++++++++++++++++++++
+ plugins/telepathy/cdtpchanges.h       | 21 ++++++++++++++
+ plugins/telepathy/cdtpstorage.cpp     | 31 ++++----------------
+ plugins/telepathy/telepathy.pro       |  6 ++--
+ tests/ut_aliasname/test-aliasname.cpp | 10 +++++++
+ tests/ut_aliasname/ut_aliasname.pro   |  8 ++++--
+ 6 files changed, 86 insertions(+), 31 deletions(-)
+ create mode 100644 plugins/telepathy/cdtpchanges.cpp
+ create mode 100644 plugins/telepathy/cdtpchanges.h
+
+diff --git a/plugins/telepathy/cdtpchanges.cpp b/plugins/telepathy/cdtpchanges.cpp
+new file mode 100644
+index 0000000..20623d5
+--- /dev/null
++++ b/plugins/telepathy/cdtpchanges.cpp
+@@ -0,0 +1,41 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#include "cdtpchanges.h"
++
++#include <QContactAvatar>
++#include <QContactGlobalPresence>
++#include <QContactName>
++#include <QContactNickname>
++#include <QContactOnlineAccount>
++#include <QContactOriginMetadata>
++#include <QContactPresence>
++
++QList<QContactDetail::DetailType> cdtpChangedDetails(CDTpContact::Changes changes)
++{
++    QList<QContactDetail::DetailType> rv;
++
++    if ((changes & CDTpContact::Information) == 0) {
++        if (changes & CDTpContact::Alias) {
++            rv.append(QContactNickname::Type);
++            rv.append(QContactName::Type);
++        }
++        if (changes & CDTpContact::Presence) {
++            rv.append(QContactPresence::Type);
++            rv.append(QContactGlobalPresence::Type);
++        }
++        if (changes & CDTpContact::Capabilities) {
++            rv.append(QContactOnlineAccount::Type);
++            rv.append(QContactOriginMetadata::Type);
++        }
++        if (changes & CDTpContact::Avatar) {
++            rv.append(QContactAvatar::Type);
++        }
++    }
++
++    return rv;
++}
+diff --git a/plugins/telepathy/cdtpchanges.h b/plugins/telepathy/cdtpchanges.h
+new file mode 100644
+index 0000000..4165bdb
+--- /dev/null
++++ b/plugins/telepathy/cdtpchanges.h
+@@ -0,0 +1,21 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#ifndef CDTPCHANGES_H
++#define CDTPCHANGES_H
++
++#include <QContactDetail>
++#include <QList>
++
++#include "cdtpcontact.h"
++
++QTCONTACTS_USE_NAMESPACE
++
++// The details a contact's changes touch, to store only those; none for all.
++QList<QContactDetail::DetailType> cdtpChangedDetails(CDTpContact::Changes changes);
++
++#endif // CDTPCHANGES_H
+diff --git a/plugins/telepathy/cdtpstorage.cpp b/plugins/telepathy/cdtpstorage.cpp
+index 80c09e0..7d70cc3 100644
+--- a/plugins/telepathy/cdtpstorage.cpp
++++ b/plugins/telepathy/cdtpstorage.cpp
+@@ -36,6 +36,7 @@
+ #include <seasidecache.h>
+ 
+ #include "cdtpaliasname.h"
++#include "cdtpchanges.h"
+ 
+ #include <QContact>
+ #include <QContactManager>
+@@ -446,33 +447,9 @@ bool storeContactDetail(QContact &contact, QContactDetail &detail, const QString
+     return true;
+ }
+ 
+-DetailList contactChangesList(CDTpContact::Changes changes)
+-{
+-    DetailList rv;
+-
+-    if ((changes & CDTpContact::Information) == 0) {
+-        if (changes & CDTpContact::Alias) {
+-            rv.append(detailType<QContactNickname>());
+-        }
+-        if (changes & CDTpContact::Presence) {
+-            rv.append(detailType<QContactPresence>());
+-            rv.append(detailType<QContactGlobalPresence>());
+-        }
+-        if (changes & CDTpContact::Capabilities) {
+-            rv.append(detailType<QContactOnlineAccount>());
+-            rv.append(detailType<QContactOriginMetadata>());
+-        }
+-        if (changes & CDTpContact::Avatar) {
+-            rv.append(detailType<QContactAvatar>());
+-        }
+-    }
+-
+-    return rv;
+-}
+-
+ bool storeContact(QContact &contact, const QString &location, CDTpContact::Changes changes = CDTpContact::All)
+ {
+-    const DetailList updates = contactChangesList(changes);
++    const DetailList updates = cdtpChangedDetails(changes);
+     const bool minimizedUpdate(!updates.isEmpty());
+ 
+ #ifdef DEBUG_OVERLOAD
+@@ -678,7 +655,7 @@ void updateContacts(const QString &location, CDTpStorage::ContactChangeSet *save
+ 
+             if (saveList && !saveList->isEmpty()) {
+                 // Restrict the update to only modify the detail types that have changed for these contacts
+-                const DetailList detailList(contactChangesList(changes));
++                const DetailList detailList(cdtpChangedDetails(changes));
+ 
+                 QElapsedTimer t;
+                 t.start();
+@@ -1375,6 +1352,8 @@ CDTpContact::Changes updateContactDetails(QNetworkAccessManager &network, QConta
+             if (!storeContactDetail(existing, newName, SRC_LOC)) {
+                 qCWarning(lcContactsd) << SRC_LOC << "Unable to save name to contact for:" << contactAddress;
+             }
++
++            contactChanges |= CDTpContact::Alias;
+         }
+ 
+         if (nickname.nickname() != newNickname) {
+diff --git a/plugins/telepathy/telepathy.pro b/plugins/telepathy/telepathy.pro
+index 7de6919..5968674 100644
+--- a/plugins/telepathy/telepathy.pro
++++ b/plugins/telepathy/telepathy.pro
+@@ -54,7 +54,8 @@ HEADERS  = cdtpaccount.h \
+     buddymanagementadaptor.h \
+     devicepresenceadaptor.h \
+     cdtpavatarupdate.h \
+-    cdtpaliasname.h
++    cdtpaliasname.h \
++    cdtpchanges.h
+ 
+ SOURCES  = cdtpaccount.cpp \
+     cdtpaccountcacheloader.cpp \
+@@ -67,7 +68,8 @@ SOURCES  = cdtpaccount.cpp \
+     buddymanagementadaptor.cpp \
+     devicepresenceadaptor.cpp \
+     cdtpavatarupdate.cpp \
+-    cdtpaliasname.cpp
++    cdtpaliasname.cpp \
++    cdtpchanges.cpp
+ 
+ VERSIONED_PACKAGENAME=contactsd-1.0
+ 
+diff --git a/tests/ut_aliasname/test-aliasname.cpp b/tests/ut_aliasname/test-aliasname.cpp
+index 080f270..d32e4cc 100644
+--- a/tests/ut_aliasname/test-aliasname.cpp
++++ b/tests/ut_aliasname/test-aliasname.cpp
+@@ -1,4 +1,8 @@
+ #include "cdtpaliasname.h"
++#include "cdtpchanges.h"
++
++// The extensions' definitions, as the plugin links them.
++#include <qcontactoriginmetadata_impl.h>
+ 
+ #include <QContactName>
+ #include <QtTest>
+@@ -57,6 +61,12 @@ private slots:
+         QVERIFY(cdtpNameFollowsAlias(name, QStringLiteral("id1"), QStringLiteral("Deleted Account"),
+                                      QStringLiteral("Deleted Account")));
+     }
++
++    // The name follows the alias, so a change of alias stores it too.
++    void aChangeOfAliasStoresTheName()
++    {
++        QVERIFY(cdtpChangedDetails(CDTpContact::Alias).contains(QContactName::Type));
++    }
+ };
+ 
+ QTEST_GUILESS_MAIN(TestAliasName)
+diff --git a/tests/ut_aliasname/ut_aliasname.pro b/tests/ut_aliasname/ut_aliasname.pro
+index e471776..ae8bf7a 100644
+--- a/tests/ut_aliasname/ut_aliasname.pro
++++ b/tests/ut_aliasname/ut_aliasname.pro
+@@ -3,12 +3,14 @@ TEMPLATE = app
+ CONFIG += test link_pkgconfig
+ QT -= gui
+ QT += testlib
+-PKGCONFIG += Qt5Contacts
++PKGCONFIG += Qt5Contacts TelepathyQt5 qtcontacts-sqlite-qt5-extensions
+ 
+ INCLUDEPATH += $$PWD/../../plugins/telepathy
+-HEADERS += $$PWD/../../plugins/telepathy/cdtpaliasname.h
++HEADERS += $$PWD/../../plugins/telepathy/cdtpaliasname.h \
++    $$PWD/../../plugins/telepathy/cdtpchanges.h
+ SOURCES += test-aliasname.cpp \
+-    $$PWD/../../plugins/telepathy/cdtpaliasname.cpp
++    $$PWD/../../plugins/telepathy/cdtpaliasname.cpp \
++    $$PWD/../../plugins/telepathy/cdtpchanges.cpp
+ 
+ target.path = /opt/tests/contactsd
+ INSTALLS += target
+-- 
+2.98.0
+
