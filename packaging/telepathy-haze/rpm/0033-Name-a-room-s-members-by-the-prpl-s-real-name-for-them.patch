@@ -1,0 +1,330 @@
+From 9adf1312423b90e39127a1ac89bd45daa76c93a7 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 28 Dec 2026 23:17:17 +0200
+Subject: [PATCH] Name a room's members by the prpl's real name for them
+
+A chat member, message sender, editor or reactor is the contact the
+prpl's get_cb_real_name gives for their chat name, when it gives one,
+so that one person is one handle whichever name the chat shows them
+by. A member named so keeps their chat name as their alias.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am           |  2 ++
+ src/connection-aliasing.c | 11 +++++++-
+ src/connection-aliasing.h |  4 +++
+ src/mu-channel.c          | 59 ++++++++++++++++++++++++++++-----------
+ src/room-member.c         | 16 +++++++++++
+ src/room-member.h         | 22 +++++++++++++++
+ tests/Makefile.am         |  5 ++--
+ tests/test-room-member.c  | 35 +++++++++++++++++++++++
+ 8 files changed, 135 insertions(+), 19 deletions(-)
+ create mode 100644 src/room-member.c
+ create mode 100644 src/room-member.h
+ create mode 100644 tests/test-room-member.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 07e639d..6ab349e 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -92,6 +92,8 @@ libhaze_pure_la_SOURCES = media-note.c \
+                           privacy.h \
+                           room-title.c \
+                           room-title.h \
++                          room-member.c \
++                          room-member.h \
+                           room-join.c \
+                           room-join.h \
+                           share-request.c \
+diff --git a/src/connection-aliasing.c b/src/connection-aliasing.c
+index 8400e59..a9f4938 100644
+--- a/src/connection-aliasing.c
++++ b/src/connection-aliasing.c
+@@ -60,6 +60,12 @@ haze_connection_get_alias_flags (TpSvcConnectionInterfaceAliasing *self,
+             context, flags);
+ }
+ 
++GQuark
++haze_member_nickname_quark (void)
++{
++    return g_quark_from_static_string ("haze-member-nickname");
++}
++
+ static const gchar *
+ get_alias (HazeConnection *self,
+            TpHandle handle)
+@@ -90,8 +96,11 @@ get_alias (HazeConnection *self,
+         }
+         else
+         {
++            const gchar *nickname = tp_handle_get_qdata (contact_handles,
++                handle, haze_member_nickname_quark ());
++
+             DEBUG ("%s not on blist", bname);
+-            alias = bname;
++            alias = nickname != NULL ? nickname : bname;
+         }
+     }
+     DEBUG ("%s has alias \"%s\"", bname, alias);
+diff --git a/src/connection-aliasing.h b/src/connection-aliasing.h
+index b1002ec..af23a77 100644
+--- a/src/connection-aliasing.h
++++ b/src/connection-aliasing.h
+@@ -29,4 +29,8 @@ void haze_connection_aliasing_iface_init (gpointer g_iface,
+ void haze_connection_aliasing_class_init (GObjectClass *object_class);
+ void haze_connection_aliasing_init (GObject *object);
+ 
++/* The handle qdata holding the name a chat member who is not a buddy goes
++ * by in their chats, their alias. */
++GQuark haze_member_nickname_quark (void);
++
+ #endif
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 7da600e..ff35186 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -40,6 +40,8 @@
+ #include "protocol-actions.h"
+ #include "room-join.h"
+ #include "room-title.h"
++#include "room-member.h"
++#include "connection-aliasing.h"
+ 
+ 
+ /* properties */
+@@ -926,6 +928,42 @@ haze_mu_channel_get_conversation (HazeMUChannel *self)
+     return self->priv->conv;
+ }
+ 
++/* The member libpurple names `who` in this chat: the prpl's real name for
++ * them, if it has one. A member named so keeps `who` as their alias. */
++static TpHandle
++_member_handle (HazeMUChannel *self, const char *who)
++{
++    HazeMUChannelPrivate *priv = self->priv;
++    TpHandleRepoIface *contact_handles = tp_base_connection_get_handles (
++        (TpBaseConnection *) priv->conn, TP_HANDLE_TYPE_CONTACT);
++    PurpleConnection *gc = purple_account_get_connection (priv->conn->account);
++    PurplePluginProtocolInfo *prpl_info =
++        gc != NULL ? PURPLE_PLUGIN_PROTOCOL_INFO (gc->prpl) : NULL;
++    /* The prpl names the members while joining, before the channel holds
++     * the conversation it joins */
++    PurpleConversation *conv = priv->conv != NULL ? priv->conv
++        : purple_find_conversation_with_account (PURPLE_CONV_TYPE_CHAT,
++            tp_handle_inspect (contact_handles, priv->handle),
++            priv->conn->account);
++    gchar *real_name = NULL;
++    const gchar *id;
++    TpHandle handle;
++
++    if (conv != NULL && prpl_info != NULL
++        && prpl_info->get_cb_real_name != NULL)
++        real_name = prpl_info->get_cb_real_name (gc,
++            purple_conv_chat_get_id (PURPLE_CONV_CHAT (conv)), who);
++
++    id = haze_room_member_id (who, real_name);
++    handle = tp_handle_ensure (contact_handles, id, NULL, NULL);
++    if (handle != 0 && id != who)
++        tp_handle_set_qdata (contact_handles, handle,
++            haze_member_nickname_quark (), g_strdup (who), g_free);
++
++    g_free (real_name);
++    return handle;
++}
++
+ /* The name a member wrote under, as libpurple knows it */
+ static const gchar *
+ _sender_nickname (HazeMUChannel *self, const char *who)
+@@ -1014,9 +1052,7 @@ haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+     GPtrArray *attachments = haze_attachments_new ();
+     HazeMediaSink media = haze_received_media (attachments,
+         priv->conn->save_to_gallery);
+-    TpHandleRepoIface *contact_handles =
+-        tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
+-    TpHandle handle = tp_handle_ensure (contact_handles, who, NULL, NULL);
++    TpHandle handle = _member_handle (self, who);
+     HazeMessageRoute route = haze_message_route (flags);
+ 
+     /* As in HazeIMChannel: media is saved, goes with the message and leaves
+@@ -1076,15 +1112,12 @@ haze_mu_channel_add_users (HazeMUChannel *self, GList *cbuddies,
+     gboolean new_arrivals)
+ {
+     HazeMUChannelPrivate *priv = self->priv;
+-    TpHandleRepoIface *contact_handles = tp_base_connection_get_handles (
+-        (TpBaseConnection *) priv->conn, TP_HANDLE_TYPE_CONTACT);
+     TpIntset *add_set = tp_intset_new();
+ 
+     for (; cbuddies; cbuddies = cbuddies->next)
+     {
+         PurpleConvChatBuddy *buddy = cbuddies->data;
+-        TpHandle handle = tp_handle_ensure (
+-            contact_handles, buddy->name, NULL, NULL);
++        TpHandle handle = _member_handle (self, buddy->name);
+ 
+         if (handle)
+             tp_intset_add(add_set, handle);
+@@ -1100,14 +1133,12 @@ void
+ haze_mu_channel_remove_users(HazeMUChannel *self, GList *users)
+ {
+     HazeMUChannelPrivate *priv = self->priv;
+-    TpHandleRepoIface *contact_handles = tp_base_connection_get_handles (
+-        (TpBaseConnection *) priv->conn, TP_HANDLE_TYPE_CONTACT);
+     TpIntset *remove_set = tp_intset_new();
+ 
+     for (; users; users = users->next)
+     {
+         const char *user = users->data;
+-        TpHandle handle = tp_handle_ensure (contact_handles, user, NULL, NULL);
++        TpHandle handle = _member_handle (self, user);
+ 
+         if (handle)
+             tp_intset_add(remove_set, handle);
+@@ -1146,10 +1177,8 @@ haze_mu_channel_receive_edit (HazeMUChannel *self, const char *sender,
+     const char *token, const char *text)
+ {
+     TpBaseConnection *conn = (TpBaseConnection *) self->priv->conn;
+-    TpHandleRepoIface *contact_handles =
+-        tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
+     TpHandle handle = (sender != NULL && sender[0] != '\0')
+-        ? tp_handle_ensure (contact_handles, sender, NULL, NULL) : 0;
++        ? _member_handle (self, sender) : 0;
+     TpMessage *message = tp_cm_message_new (conn, 2);
+ 
+     tp_cm_message_set_sender (message,
+@@ -1173,11 +1202,9 @@ haze_mu_channel_receive_reaction (HazeMUChannel *self, const char *reactor,
+     const char *line, const char *token, const char *emoji)
+ {
+     TpBaseConnection *conn = (TpBaseConnection *) self->priv->conn;
+-    TpHandleRepoIface *contact_handles =
+-        tp_base_connection_get_handles (conn, TP_HANDLE_TYPE_CONTACT);
+     gboolean ours = (reactor == NULL || reactor[0] == '\0');
+     TpHandle handle = ours ? tp_base_connection_get_self_handle (conn)
+-        : tp_handle_ensure (contact_handles, reactor, NULL, NULL);
++        : _member_handle (self, reactor);
+     TpMessage *message;
+ 
+     if (handle == 0)
+diff --git a/src/room-member.c b/src/room-member.c
+new file mode 100644
+index 0000000..fd1fa56
+--- /dev/null
++++ b/src/room-member.c
+@@ -0,0 +1,16 @@
++/*
++ * room-member.c — the contact a multi-user chat's member is
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "room-member.h"
++
++const gchar *
++haze_room_member_id (const gchar *name, const gchar *real_name)
++{
++  return real_name != NULL && *real_name != '\0' ? real_name : name;
++}
+diff --git a/src/room-member.h b/src/room-member.h
+new file mode 100644
+index 0000000..864585c
+--- /dev/null
++++ b/src/room-member.h
+@@ -0,0 +1,22 @@
++#ifndef HAZE_ROOM_MEMBER_H
++#define HAZE_ROOM_MEMBER_H
++/*
++ * room-member.h — the contact a multi-user chat's member is
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++/* The ID of the member libpurple names `name` in a chat, given the
++ * prpl's real name for them (get_cb_real_name), if any. */
++const gchar *haze_room_member_id (const gchar *name, const gchar *real_name);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index b14ecad..14e385b 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -9,7 +9,7 @@ endif
+ CLEANFILES = haze-testing.log
+ 
+ TESTS = test-media-note test-message-attachments test-message-reaction test-message-reply test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
+-	test-persistence test-privacy test-room-title test-room-join test-share-request
++	test-persistence test-privacy test-room-title test-room-member test-room-join test-share-request
+ check_PROGRAMS = $(TESTS)
+ 
+ test_media_note_SOURCES = test-media-note.c
+@@ -34,6 +34,7 @@ test_message_token_SOURCES = test-message-token.c
+ test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+ test_room_title_SOURCES = test-room-title.c
++test_room_member_SOURCES = test-room-member.c
+ test_room_join_SOURCES = test-room-join.c
+ test_share_request_SOURCES = test-share-request.c
+ 
+@@ -49,7 +50,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+ LINT_HELPERS = media-note message-attachments message-reaction message-body message-route message-token persistence privacy \
+-	received-media room-title room-join share-request
++	received-media room-title room-member room-join share-request
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-room-member.c b/tests/test-room-member.c
+new file mode 100644
+index 0000000..59cc009
+--- /dev/null
++++ b/tests/test-room-member.c
+@@ -0,0 +1,35 @@
++#include <glib.h>
++
++#include "src/room-member.h"
++
++static void
++test_real_name_is_the_id (void)
++{
++  g_assert_cmpstr (haze_room_member_id ("Ada Lovelace", "id42"), ==, "id42");
++}
++
++static void
++test_without_a_real_name_the_name_is_the_id (void)
++{
++  /* a buddy, or ourselves, by their libpurple name */
++  g_assert_cmpstr (haze_room_member_id ("id42", NULL), ==, "id42");
++}
++
++static void
++test_an_empty_real_name_is_no_id (void)
++{
++  g_assert_cmpstr (haze_room_member_id ("Ada Lovelace", ""), ==,
++      "Ada Lovelace");
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/room-member/real-name", test_real_name_is_the_id);
++  g_test_add_func ("/room-member/no-real-name",
++      test_without_a_real_name_the_name_is_the_id);
++  g_test_add_func ("/room-member/empty-real-name",
++      test_an_empty_real_name_is_no_id);
++  return g_test_run ();
++}
+-- 
+2.98.0
+

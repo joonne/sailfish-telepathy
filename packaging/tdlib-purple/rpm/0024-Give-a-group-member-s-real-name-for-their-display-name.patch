@@ -1,0 +1,166 @@
+From 66ff4a6ffabcef7b46c155cf75c282f2761a6cb7 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Mon, 28 Dec 2026 23:07:53 +0200
+Subject: [PATCH] Give a group member's real name for their display name
+
+libpurple names a group chat member who is not a buddy by their display
+name. get_cb_real_name maps such a name back to the buddy name a buddy
+of theirs would have, so that a UI can tell the member apart from
+another of the same name and reach them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt            |  1 +
+ member-name.cpp           |  6 ++++++
+ member-name.h             | 11 +++++++++++
+ tdlib-purple.cpp          | 18 +++++++++++++++++-
+ test/CMakeLists.txt       | 11 +++++++++++
+ test/member-name-test.cpp | 24 ++++++++++++++++++++++++
+ 6 files changed, 70 insertions(+), 1 deletion(-)
+ create mode 100644 member-name.cpp
+ create mode 100644 member-name.h
+ create mode 100644 test/member-name-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0d0de5b..6e64f24 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -74,6 +74,7 @@ add_library(telegram-tdlib SHARED
+     login-step.cpp
+     last-update.cpp
+     history-gap.cpp
++    member-name.cpp
+     client-info.cpp
+     message-reaction.cpp
+     message-reply.cpp
+diff --git a/member-name.cpp b/member-name.cpp
+new file mode 100644
+index 0000000..c2ffa5a
+--- /dev/null
++++ b/member-name.cpp
+@@ -0,0 +1,6 @@
++#include "member-name.h"
++
++const td::td_api::user *memberNamed(const std::vector<const td::td_api::user *> &users)
++{
++    return users.size() == 1 ? users.front() : nullptr;
++}
+diff --git a/member-name.h b/member-name.h
+new file mode 100644
+index 0000000..711bab2
+--- /dev/null
++++ b/member-name.h
+@@ -0,0 +1,11 @@
++#ifndef _MEMBER_NAME_H
++#define _MEMBER_NAME_H
++
++#include <td/telegram/td_api.h>
++#include <vector>
++
++// The user a group chat member's name stands for, of the users with that
++// display name: libpurple names a member not in the buddy list by it.
++const td::td_api::user *memberNamed(const std::vector<const td::td_api::user *> &users);
++
++#endif
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index 4f8009a..8a1f61a 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -5,6 +5,8 @@
+ #include "format.h"
+ #include "buildopt.h"
+ #include "message-token-signal.h"
++#include "member-name.h"
++#include "client-utils.h"
+ #include <purple.h>
+ 
+ #include <cstdint>
+@@ -756,6 +758,20 @@ static void tgprpl_set_chat_topic(PurpleConnection *gc, int id, const char *topi
+     tdClient->setGroupDescription(id, topic);
+ }
+ 
++// A group chat member's own name, for a member libpurple names by their
++// display name: the buddy name a buddy of theirs would have.
++static char *tgprpl_get_cb_real_name(PurpleConnection *gc, int id, const char *who)
++{
++    PurpleTdClient *tdClient = getTdClient(purple_connection_get_account(gc));
++    if (!tdClient || !who)
++        return NULL;
++
++    std::vector<const td::td_api::user *> users;
++    tdClient->getUsers(who, users);
++    const td::td_api::user *member = memberNamed(users);
++    return member ? g_strdup(getPurpleBuddyName(*member).c_str()) : NULL;
++}
++
+ static PurpleCmdRet tgprpl_cmd_kick(PurpleConversation *conv, const gchar *cmd, gchar **args, gchar **error, void *data)
+ {
+     PurpleTdClient *tdClient = getTdClient(purple_conversation_get_account(conv));
+@@ -867,7 +883,7 @@ static PurplePluginProtocolInfo prpl_info = {
+     .normalize                = NULL,
+     .set_buddy_icon           = NULL,
+     .remove_group             = NULL,
+-    .get_cb_real_name         = NULL,
++    .get_cb_real_name         = tgprpl_get_cb_real_name,
+     .set_chat_topic           = tgprpl_set_chat_topic,
+     .find_blist_chat          = NULL,
+     .roomlist_get_list        = tgprpl_roomlist_get_list,
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index e28d2e2..80feb5f 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -147,10 +147,21 @@ target_include_directories(history-gap-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(history-gap-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests history-gap-tests)
+ 
++# Which user a group chat member's name stands for.
++add_executable(member-name-tests EXCLUDE_FROM_ALL
++    member-name-test.cpp
++    ../member-name.cpp
++)
++set_property(TARGET member-name-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(member-name-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(member-name-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests member-name-tests)
++
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/login-step-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/last-update-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/history-gap-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/member-name-tests
+     DEPENDS unit-tests)
+diff --git a/test/member-name-test.cpp b/test/member-name-test.cpp
+new file mode 100644
+index 0000000..3e513d1
+--- /dev/null
++++ b/test/member-name-test.cpp
+@@ -0,0 +1,24 @@
++#include "member-name.h"
++#include <gtest/gtest.h>
++
++using namespace td::td_api;
++
++TEST(MemberName, TheOneUserWithTheNameIsTheMember)
++{
++    user named;
++    named.id_ = 42;
++    EXPECT_EQ(&named, memberNamed({&named}));
++}
++
++TEST(MemberName, ANameNoUserHasIsNoMember)
++{
++    EXPECT_EQ(nullptr, memberNamed({}));
++}
++
++TEST(MemberName, ASharedNameIsNoOneMember)
++{
++    user first, second;
++    first.id_  = 42;
++    second.id_ = 43;
++    EXPECT_EQ(nullptr, memberNamed({&first, &second}));
++}
+-- 
+2.98.0
+

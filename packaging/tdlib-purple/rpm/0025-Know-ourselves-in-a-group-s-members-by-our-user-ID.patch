@@ -1,0 +1,98 @@
+From d4fb405aa0572406d5a0b5db48b1d259b60e0d06 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 00:17:31 +0200
+Subject: [PATCH] Know ourselves in a group's members by our user ID
+
+A member list may hide our own phone number from us, and we may be a
+buddy of ours (Saved Messages), so comparing phone numbers after the
+buddy list named us as a buddy or a stranger. Our user ID (the my_id
+option) always tells, and is asked first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ client-utils.cpp          | 12 +++++++-----
+ member-name.cpp           |  5 +++++
+ member-name.h             |  3 +++
+ test/member-name-test.cpp | 14 ++++++++++++++
+ 4 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/client-utils.cpp b/client-utils.cpp
+index 374541c..51312a0 100644
+--- a/client-utils.cpp
++++ b/client-utils.cpp
+@@ -1,4 +1,5 @@
+ #include "client-utils.h"
++#include "member-name.h"
+ #include "purple-info.h"
+ #include "config.h"
+ #include "format.h"
+@@ -627,13 +628,14 @@ static void setChatMembers(PurpleConvChat *purpleChat,
+             continue;
+ 
+         std::string userName    = getPurpleBuddyName(*user);
+-        const char *phoneNumber = getCanonicalPhoneNumber(user->phone_number_.c_str());
+-        if (purple_find_buddy(account.purpleAccount, userName.c_str()))
++        if (isOurs(*user, account.options.myId))
++            // This is us, so libpurple will map phone number to alias. Our
++            // phone number may be hidden from us in a member list, and we may
++            // be a buddy of ours (Saved Messages).
++            nameData.emplace_back(purple_account_get_username(account.purpleAccount));
++        else if (purple_find_buddy(account.purpleAccount, userName.c_str()))
+             // libpurple will be able to map user name to alias because there is a buddy
+             nameData.emplace_back(userName);
+-        else if (!strcmp(getCanonicalPhoneNumber(purple_account_get_username(account.purpleAccount)), phoneNumber))
+-            // This is us, so again libpurple will map phone number to alias
+-            nameData.emplace_back(purple_account_get_username(account.purpleAccount));
+         else {
+             // Use first and last name instead
+             std::string displayName = account.getDisplayName(*user);
+diff --git a/member-name.cpp b/member-name.cpp
+index c2ffa5a..210f87a 100644
+--- a/member-name.cpp
++++ b/member-name.cpp
+@@ -4,3 +4,8 @@ const td::td_api::user *memberNamed(const std::vector<const td::td_api::user *>
+ {
+     return users.size() == 1 ? users.front() : nullptr;
+ }
++
++bool isOurs(const td::td_api::user &user, int64_t myId)
++{
++    return user.id_ == myId;
++}
+diff --git a/member-name.h b/member-name.h
+index 711bab2..06df96e 100644
+--- a/member-name.h
++++ b/member-name.h
+@@ -8,4 +8,7 @@
+ // display name: libpurple names a member not in the buddy list by it.
+ const td::td_api::user *memberNamed(const std::vector<const td::td_api::user *> &users);
+ 
++// Whether the member is us: the user with our own ID (the my_id option).
++bool isOurs(const td::td_api::user &user, int64_t myId);
++
+ #endif
+diff --git a/test/member-name-test.cpp b/test/member-name-test.cpp
+index 3e513d1..e9f4323 100644
+--- a/test/member-name-test.cpp
++++ b/test/member-name-test.cpp
+@@ -22,3 +22,17 @@ TEST(MemberName, ASharedNameIsNoOneMember)
+     second.id_ = 43;
+     EXPECT_EQ(nullptr, memberNamed({&first, &second}));
+ }
++
++TEST(MemberName, TheUserWithOurIdIsUs)
++{
++    user ours;
++    ours.id_ = 42;
++    EXPECT_TRUE(isOurs(ours, 42));
++}
++
++TEST(MemberName, AnotherUserIsNotUs)
++{
++    user other;
++    other.id_ = 43;
++    EXPECT_FALSE(isOurs(other, 42));
++}
+-- 
+2.98.0
+
