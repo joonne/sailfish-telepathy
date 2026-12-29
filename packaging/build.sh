@@ -14,7 +14,7 @@ set -eu
 
 [ "$#" -ge 1 ] || { printf 'usage: %s <package> [sfdk-target]\n' "$0" >&2; exit 2; }
 package=$1
-target=${2:-SailfishOS-5.2.0.22-aarch64}
+target=${2:-SailfishOS-5.2.0.23-aarch64}
 here=$(cd "$(dirname "$0")" && pwd)
 dir="$here/$package"
 

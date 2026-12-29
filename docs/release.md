@@ -4,7 +4,7 @@
 
 ## What a release is
 
-- **One version for the whole set,** `sailfish-telepathy X.Y.Z`, built for **one OS release and architecture**, e.g. 5.2.0.22 aarch64. Git tags `vX.Y.Z` in sailfish-telepathy and telepathy-signal; `sailfish-telepathy-vX.Y.Z` on each fork branch whose patches went in.
+- **One version for the whole set,** `sailfish-telepathy X.Y.Z`, built for **one OS release and architecture**, e.g. 5.2.0.23 aarch64. Git tags `vX.Y.Z` in sailfish-telepathy and telepathy-signal; `sailfish-telepathy-vX.Y.Z` on each fork branch whose patches went in.
 - **Assets:** the runtime RPMs, a manifest, `manifest.json` (set version, OS release, architecture, the source commit of every repo and fork, and per RPM its name, version-release, file, sha256, licence and whether it replaces a Jolla package; Jolla's exact versions are left out: they live only in Jolla's repository metadata, and the uninstaller takes whatever the OS release has), `SHA256SUMS`, and the sources (below).
 - **Built clean from tagged commits,** never from whatever lies in `RPMS/`.
 
@@ -70,14 +70,14 @@ Release files, manifests and notes contain no phone numbers, account IDs or devi
   - commhistoryd and Messages are *user* services, and install scripts run as root. Restarting them from a script **[A]** needs checking; otherwise the release notes give `systemctl --user restart commhistoryd jolla-messages.service`, and a reboot always works.
 - **Revert:** an `uninstall.sh` that removes our packages and reinstalls Jolla's exact versions of the replaced ones (`zypper in --oldpackage …`, or `version --dup` **[A]**), tested on the phone. Accounts are removed in Settings first.
 - **OS upgrade:** it replaces our rebuilt Jolla packages, so their patches are lost (Messages integration; Settings asking to sign in again after a failed sign-in), and our other packages may break against the new libraries. The release notes say to install the matching set for the new OS release.
-- **Other versions:** only 5.2.0.22 aarch64 is built. The account plugins are architecture-independent; nothing else is. armv7hl would need its own SDK target and Rust standard library.
+- **Other versions:** only 5.2.0.23 aarch64 is built (the Rust packages with the toolchain target on 5.2.0.22, which builds for 5.2.0.23 too). The account plugins are architecture-independent; nothing else is. armv7hl would need its own SDK target and Rust standard library.
 
 ## Release build
 
 `packaging/release.sh <version>` on a clean checkout:
 
 1. `packaging/preflight.sh`: refuse if any repo has uncommitted changes or unpushed commits, if `packaging/tdlib-purple/defines.local` is missing or holds tdlib-purple's sample key, or if the pins are stale.
-2. It also checks that both SDK targets exist (`SailfishOS-5.2.0.22-aarch64` and `-rust`). The toolchain is a prerequisite, not rebuilt.
+2. It also checks that both SDK targets exist (`SailfishOS-5.2.0.23-aarch64` and `SailfishOS-5.2.0.22-aarch64-rust`). The toolchain is a prerequisite, not rebuilt.
 3. Build in order:
    1. `build.sh` for libpurple, tdlib, tdlib-purple, telepathy-haze, libcommhistory-qt5, commhistory-daemon, nemo-qml-plugin-messages-internal-qt5, telepathy-accounts-signon, sailfish-components-accounts-qt5, contactsd;
    2. login-helper;

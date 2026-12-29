@@ -12,7 +12,7 @@ set -eu
 [ "$#" -ge 2 ] || { printf 'usage: %s <cache> <package> [sfdk-target]\n' "$0" >&2; exit 2; }
 cache=$1
 package=$2
-target=${3:-SailfishOS-5.2.0.22-aarch64}
+target=${3:-SailfishOS-5.2.0.23-aarch64}
 here=$(cd "$(dirname "$0")" && pwd)
 
 key=$( (cd "$here/$package/rpm" && find . -type f | LC_ALL=C sort | xargs sha256sum

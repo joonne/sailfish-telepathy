@@ -61,7 +61,7 @@ mkdir -p "$work/bin"
 cat > "$work/bin/sfdk" <<'STUB'
 #!/bin/sh
 [ "$*" = "tools target list" ] || exit 2
-printf '%s\n' ${FAKE_TARGETS:-SailfishOS-5.2.0.22-aarch64 SailfishOS-5.2.0.22-aarch64-rust}
+printf '%s\n' ${FAKE_TARGETS:-SailfishOS-5.2.0.23-aarch64 SailfishOS-5.2.0.22-aarch64-rust}
 STUB
 chmod +x "$root/meta/pins.sh" "$work/bin/sfdk"
 
@@ -106,7 +106,7 @@ expect "the sample key stops the release" 1 "is tdlib-purple's sample"
 case "$output" in *12345*) fail "the key is not printed" ;; *) printf 'ok: the key is not printed\n' ;; esac
 cp "$work/defines.saved" "$defines"
 
-FAKE_TARGETS=SailfishOS-5.2.0.22-aarch64 preflight_with_env
+FAKE_TARGETS=SailfishOS-5.2.0.23-aarch64 preflight_with_env
 expect "a missing SDK target stops the release" 1 "SailfishOS-5.2.0.22-aarch64-rust: no such SDK target"
 
 FAKE_PINS_STATUS=1 preflight_with_env

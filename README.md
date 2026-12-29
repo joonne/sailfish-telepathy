@@ -20,9 +20,9 @@ support uses the Telegram API through [TDLib](https://github.com/tdlib/td) and
 
 ## Build
 
-Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and tooling `SailfishOS-5.1.0.11`. RPMs go to `packaging/RPMS/`.
+Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.23-aarch64` and tooling `SailfishOS-5.1.0.11`. RPMs go to `packaging/RPMS/`.
 
-1. **Rust 1.95 in the SDK** (once, ~13 h (i7-6600U)): [docs/sdk-rust-toolchain.md](docs/sdk-rust-toolchain.md). It creates the target `SailfishOS-5.2.0.22-aarch64-rust`.
+1. **Rust 1.95 in the SDK** (once, ~13 h (i7-6600U)): [docs/sdk-rust-toolchain.md](docs/sdk-rust-toolchain.md). It creates the target `SailfishOS-5.2.0.22-aarch64-rust` from the 5.2.0.22 target, so that one is needed too; the Rust packages built there run on 5.2.0.23.
 2. **Telegram API key**: get one at https://my.telegram.org, then
 
    ```sh
@@ -42,7 +42,7 @@ Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and to
 
    ```sh
    T="-c target=SailfishOS-5.2.0.22-aarch64-rust -c no-snapshot"
-   R="-c target=SailfishOS-5.2.0.22-aarch64 -c no-vcs-apply -c output-dir=$PWD/packaging/RPMS -c search-output-dir"
+   R="-c target=SailfishOS-5.2.0.23-aarch64 -c no-vcs-apply -c output-dir=$PWD/packaging/RPMS -c search-output-dir"
    (cd login-helper && sfdk $R build)
    (cd signal-register && ./vendor.sh && sfdk $T build)   # vendor.sh needs cargo-about: cargo install --locked --features cli cargo-about
    (cd account-plugin && sfdk $T -c specfile=rpm/sailfish-account-telegram.spec build \
@@ -61,12 +61,12 @@ Needs the Sailfish SDK (`sfdk`) with target `SailfishOS-5.2.0.22-aarch64` and to
    update the pins with `meta/pins.sh --write`:
 
    ```sh
-   (cd meta && ./pins.sh --check && sfdk -c target=SailfishOS-5.2.0.22-aarch64 -c specfile=rpm/sailfish-telepathy.spec build)
+   (cd meta && ./pins.sh --check && sfdk -c target=SailfishOS-5.2.0.23-aarch64 -c specfile=rpm/sailfish-telepathy.spec build)
    ```
 
 ### Another build target
 
-The commands above name the plain target (`SailfishOS-5.2.0.22-aarch64`) and the Rust
+The commands above name the plain target (`SailfishOS-5.2.0.23-aarch64`) and the Rust
 target (`SailfishOS-5.2.0.22-aarch64-rust`) separately; to build against another plain
 target, pass it to `packaging/build.sh <package> <target>` and to the `-c target=` of the
 other commands. An RPM build installs the package's build requirements into the target's

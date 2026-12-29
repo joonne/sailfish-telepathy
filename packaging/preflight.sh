@@ -55,7 +55,7 @@ fi
 # The toolchain is a prerequisite, not rebuilt: the plain target builds the
 # C++ packages, the -rust one the Rust ones.
 targets=$(sfdk tools target list 2> /dev/null | awk '{ print $1 }')
-for target in ${TARGETS:-SailfishOS-5.2.0.22-aarch64 SailfishOS-5.2.0.22-aarch64-rust}; do
+for target in ${TARGETS:-SailfishOS-5.2.0.23-aarch64 SailfishOS-5.2.0.22-aarch64-rust}; do
     if ! printf '%s\n' "$targets" | grep -qx "$target"; then
         problem "$target: no such SDK target"
     fi

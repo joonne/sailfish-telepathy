@@ -16,10 +16,12 @@ version=$1
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
 signal_repo=$(cd "${SIGNAL_REPO:-$root/../telepathy-signal}" && pwd)
-os_release=5.2.0.22
+os_release=5.2.0.23
 arch=aarch64
 plain=SailfishOS-$os_release-$arch
-rust=$plain-rust
+# The Rust toolchain target (docs/sdk-rust-toolchain.md) takes about 13 hours
+# to build; the one on 5.2.0.22 builds for 5.2.0.23 too.
+rust=SailfishOS-5.2.0.22-$arch-rust
 # Built from tarballs and patches with build.sh; tdlib is linked into
 # tdlib-purple, not shipped.
 built="libpurple tdlib tdlib-purple telepathy-haze libcommhistory-qt5 commhistory-daemon"
