@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 09:28:28 +0200
+Subject: [PATCH] P16: a group page lists the group's members
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml             | 52 +++++++++++++++++++++++++++++----
+ pages/common/MessageChannel.qml |  2 ++
+ 2 files changed, 48 insertions(+), 6 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index 479337e..c451ff9 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -1,10 +1,13 @@
+ import QtQuick 2.0
+ import Sailfish.Silica 1.0
+ import Sailfish.Messages 1.0
++import Sailfish.Contacts 1.0
+ 
+ // A group conversation's page, attached in place of a contact card: the
+-// group's title and the network it is on.
++// group's title, the network it is on, and its members.
+ Page {
++    id: page
++
+     property QtObject groupConversation
+ 
+     // The network's name, as Messages names a contact's account: by its
+@@ -14,6 +17,8 @@ Page {
+     // Accounts permission), and the account's display name is the name its
+     // contacts see.
+     readonly property QtObject selfPerson: MessageUtils.peopleModel.selfPerson()
++    readonly property var channel: groupConversation ? groupConversation.message : null
++    readonly property string localUid: channel ? channel.localUid : ""
+ 
+     function networkName(localUid) {
+         var accounts = selfPerson ? selfPerson.accountDetails : []
+@@ -24,15 +29,50 @@ Page {
+         return ""
+     }
+ 
+-    SilicaFlickable {
+-        anchors.fill: parent
+-        contentHeight: header.height
++    // A member's People contact, if they have one on this account.
++    function personOf(member) {
++        return member.self ? null : MessageUtils.peopleModel.personByOnlineAccount(localUid, member.id)
++    }
++
++    function youText() {
++        //% "You"
++        var you = qsTrId("messages-la-group_member_you")
++        return you === "messages-la-group_member_you" ? "You" : you
++    }
++
++    // The members come from the room's channel, which opens on demand.
++    onStatusChanged: {
++        if (status === PageStatus.Active && channel && channel.channels.length === 1)
++            channel.channels[0].ensureChannel()
++    }
+ 
+-        PageHeader {
+-            id: header
++    SilicaListView {
++        id: list
+ 
++        anchors.fill: parent
++        model: channel ? channel.members : [ ]
++
++        header: PageHeader {
+             title: groupConversation ? (groupConversation.chatName || groupConversation.title) : ""
+             description: groupConversation ? networkName(groupConversation.message.localUid) : ""
+         }
++
++        delegate: ContactItem {
++            readonly property var member: modelData
++            readonly property QtObject person: personOf(member)
++
++            width: list.width
++            firstText: member.self ? youText()
++                                   : (person ? person.displayLabel : (member.alias || member.id))
++            presenceState: person ? person.globalPresenceState : 0
++
++            // Only a contact has a card to open.
++            onClicked: {
++                if (person)
++                    pageStack.animatorPush("Sailfish.Contacts.ContactCardPage", { "contact": person })
++            }
++        }
++
++        VerticalScrollDecorator {}
+     }
+ }
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index d75bd91..5d30327 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -18,6 +18,8 @@ QtObject {
+     readonly property bool isSMS: MessageUtils.isSMS(localUid)
+     // The ID our reactions are kept under, in a single conversation.
+     readonly property string ownId: channels.length === 1 && channels[0].ownId ? channels[0].ownId : ""
++    // A room's members, us first: { id, alias, self }, from the channel.
++    readonly property var members: channels.length === 1 && channels[0].members ? channels[0].members : [ ]
+ 
+     // The message our next one replies to: { token, sender (empty for ours),
+     // name, text }, or null.

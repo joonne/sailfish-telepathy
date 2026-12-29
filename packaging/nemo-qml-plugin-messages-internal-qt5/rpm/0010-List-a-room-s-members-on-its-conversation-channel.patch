@@ -1,0 +1,352 @@
+From d1cdc88a2ddf9d445a3ea77eb608b13920f0b46f Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Tue, 29 Dec 2026 09:27:20 +0200
+Subject: [PATCH] List a room's members on its conversation channel
+
+ConversationChannel's members are its room's members, us first, then
+by alias: each with their id, their alias (empty when the connection
+manager has no name for them) and whether they are us. They follow the
+room's members and their aliases.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp               | 47 ++++++++++++++++++++++
+ src/conversationchannel.h                 | 11 +++++
+ src/plugins.qmltypes                      |  1 +
+ src/roommembers.cpp                       | 25 ++++++++++++
+ src/roommembers.h                         | 24 +++++++++++
+ src/src.pro                               |  6 ++-
+ tests/tests.pro                           |  2 +-
+ tests/tests.xml.in                        |  3 ++
+ tests/tst_roommembers/tst_roommembers.cpp | 49 +++++++++++++++++++++++
+ tests/tst_roommembers/tst_roommembers.pro |  7 ++++
+ 10 files changed, 172 insertions(+), 3 deletions(-)
+ create mode 100644 src/roommembers.cpp
+ create mode 100644 src/roommembers.h
+ create mode 100644 tests/tst_roommembers/tst_roommembers.cpp
+ create mode 100644 tests/tst_roommembers/tst_roommembers.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index 0c76ee2..e38403f 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -43,6 +43,8 @@
+ #include <TelepathyQt/PendingReady>
+ #include <TelepathyQt/Connection>
+ #include <TelepathyQt/Contact>
++#include <TelepathyQt/ContactManager>
++#include <TelepathyQt/PendingContacts>
+ #include <TelepathyQt/ReferencedHandles>
+ #include <TelepathyQt/Account>
+ 
+@@ -183,6 +185,11 @@ void ConversationChannel::addChannel(const Tp::ChannelPtr &c)
+             this, &ConversationChannel::chatStateChanged);
+     connect(textChannel.data(), &Tp::TextChannel::invalidated,
+             this, &ConversationChannel::channelInvalidated);
++    // A room tells its members once its core is ready, and as they change.
++    connect(textChannel->becomeReady(Tp::Channel::FeatureCore), &Tp::PendingOperation::finished,
++            this, &ConversationChannel::groupMembersChanged);
++    connect(textChannel.data(), &Tp::Channel::groupMembersChanged,
++            this, &ConversationChannel::groupMembersChanged);
+ 
+     setState(PendingReady);
+ 
+@@ -278,6 +285,46 @@ void ConversationChannel::channelReady(Tp::PendingOperation *op)
+         textChannel->acknowledge(textChannel->messageQueue());
+ }
+ 
++/* Names the room's members by their aliases, which the contacts are
++ * upgraded to know, then lists them. */
++void ConversationChannel::groupMembersChanged()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    if (!channel->isReady(Tp::Channel::FeatureCore)
++            || !channel->interfaces().contains(TP_QT_IFACE_CHANNEL_INTERFACE_GROUP))
++        return;
++
++    const QList<Tp::ContactPtr> contacts = channel->groupContacts().toList();
++    Tp::PendingContacts *upgrade = channel->connection()->contactManager()->upgradeContacts(
++                contacts, Tp::Features() << Tp::Contact::FeatureAlias);
++    connect(upgrade, &Tp::PendingOperation::finished, this, [this, contacts]() {
++        for (const Tp::ContactPtr &contact : contacts)
++            connect(contact.data(), &Tp::Contact::aliasChanged,
++                    this, &ConversationChannel::listMembers, Qt::UniqueConnection);
++        listMembers();
++    });
++}
++
++void ConversationChannel::listMembers()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    const Tp::ContactPtr self = channel->groupSelfContact();
++
++    QList<RoomMember> members;
++    for (const Tp::ContactPtr &contact : channel->groupContacts())
++        members << RoomMember{contact->id(), contact->alias(), contact == self};
++
++    const QVariantList listed = listRoomMembers(members);
++    if (listed != mMembers) {
++        mMembers = listed;
++        emit membersChanged();
++    }
++}
++
+ void ConversationChannel::channelDestroyed()
+ {
+     qWarning() << Q_FUNC_INFO;
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 965601a..6b5135b 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -41,6 +41,7 @@
+ #include <TelepathyQt/ReceivedMessage>
+ 
+ #include "typingcontacts.h"
++#include "roommembers.h"
+ 
+ /* ConversationChannel represents a telepathy channel for QML. */
+ class ConversationChannel : public QObject
+@@ -58,6 +59,10 @@ class ConversationChannel : public QObject
+     /* The ID the account goes by in its chats, which our reactions are kept
+      * under; empty until the account is ready. */
+     Q_PROPERTY(QString ownId READ ownId NOTIFY ownIdChanged)
++    /* A room's members, us first: maps of their id, alias (empty when the
++     * connection manager has no name for them) and self. Empty for a
++     * conversation that is no room, and until its channel is ready. */
++    Q_PROPERTY(QVariantList members READ members NOTIFY membersChanged)
+ 
+ public:
+     enum State {
+@@ -86,6 +91,7 @@ public:
+     QString remoteUid() const { return mRemoteUid; }
+     int sequence() const { return mSequence; }
+     QStringList typing() const { return mTyping.ids(); }
++    QVariantList members() const { return mMembers; }
+     QString ownId();
+ 
+     Q_INVOKABLE void ensureChannel();
+@@ -130,6 +136,7 @@ signals:
+     void sequenceChanged();
+     void typingChanged();
+     void ownIdChanged();
++    void membersChanged();
+ 
+ private slots:
+     void accountReadyForChannel(Tp::PendingOperation *op);
+@@ -145,6 +152,9 @@ private slots:
+ 
+     void sendingFinished(Tp::PendingOperation *op);
+ 
++    void groupMembersChanged();
++    void listMembers();
++
+ private:
+     Tp::PendingChannelRequest *mPendingRequest;
+     Tp::ChannelRequestPtr mRequest;
+@@ -163,6 +173,7 @@ private:
+     QBasicTimer mTimer;
+     TypingContacts mTyping;
+     OwnChatState mOwnChatState;
++    QVariantList mMembers;
+ 
+     virtual void timerEvent(QTimerEvent *timerEvent);
+ 
+diff --git a/src/plugins.qmltypes b/src/plugins.qmltypes
+index fc68b19..cdd5415 100644
+--- a/src/plugins.qmltypes
++++ b/src/plugins.qmltypes
+@@ -106,6 +106,7 @@ Module {
+         }
+         Property { name: "state"; type: "State"; isReadonly: true }
+         Property { name: "typing"; type: "QStringList"; isReadonly: true }
++        Property { name: "members"; type: "QVariantList"; isReadonly: true }
+         Property { name: "localUid"; type: "string"; isReadonly: true }
+         Property { name: "remoteUid"; type: "string"; isReadonly: true }
+         Property { name: "sequence"; type: "int"; isReadonly: true }
+diff --git a/src/roommembers.cpp b/src/roommembers.cpp
+new file mode 100644
+index 0000000..5556a15
+--- /dev/null
++++ b/src/roommembers.cpp
+@@ -0,0 +1,25 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "roommembers.h"
++
++#include <algorithm>
++
++QVariantList listRoomMembers(const QList<RoomMember> &members)
++{
++    QList<RoomMember> ordered = members;
++    std::stable_sort(ordered.begin(), ordered.end(), [](const RoomMember &a, const RoomMember &b) {
++        if (a.self != b.self)
++            return a.self;
++        return QString::compare(a.alias, b.alias, Qt::CaseInsensitive) < 0;
++    });
++
++    QVariantList listed;
++    for (const RoomMember &member : ordered) {
++        listed << QVariantMap{{QStringLiteral("id"), member.id},
++                              {QStringLiteral("alias"), member.alias != member.id ? member.alias : QString()},
++                              {QStringLiteral("self"), member.self}};
++    }
++    return listed;
++}
+diff --git a/src/roommembers.h b/src/roommembers.h
+new file mode 100644
+index 0000000..390c572
+--- /dev/null
++++ b/src/roommembers.h
+@@ -0,0 +1,24 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef ROOMMEMBERS_H
++#define ROOMMEMBERS_H
++
++#include <QList>
++#include <QString>
++#include <QVariantList>
++
++/* A member of a conversation's room, as its channel tells them. */
++struct RoomMember
++{
++    QString id;
++    QString alias;
++    bool self;
++};
++
++/* The members as QML lists them: maps of their id, alias and whether
++ * they are us. */
++QVariantList listRoomMembers(const QList<RoomMember> &members);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 0845cdc..2df1d69 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -27,7 +27,8 @@ SOURCES += plugin.cpp \
+     deleteparts.cpp \
+     reactionparts.cpp \
+     replyparts.cpp \
+-    typingcontacts.cpp
++    typingcontacts.cpp \
++    roommembers.cpp
+ 
+ HEADERS += accountsmodel.h \
+     conversationchannel.h \
+@@ -41,7 +42,8 @@ HEADERS += accountsmodel.h \
+     deleteparts.h \
+     reactionparts.h \
+     replyparts.h \
+-    typingcontacts.h
++    typingcontacts.h \
++    roommembers.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+   mmstransferlist.xml
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 743bded..7eff08d 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts tst_roommembers
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index ba20ccd..8ffa74b 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -10,6 +10,9 @@
+            <case manual="false" name="typingcontacts">
+                <step>/opt/tests/@PACKAGENAME@/tst_typingcontacts</step>
+            </case>
++           <case manual="false" name="roommembers">
++               <step>/opt/tests/@PACKAGENAME@/tst_roommembers</step>
++           </case>
+            <case manual="false" name="deleteparts">
+                <step>/opt/tests/@PACKAGENAME@/tst_deleteparts</step>
+            </case>
+diff --git a/tests/tst_roommembers/tst_roommembers.cpp b/tests/tst_roommembers/tst_roommembers.cpp
+new file mode 100644
+index 0000000..f7b6110
+--- /dev/null
++++ b/tests/tst_roommembers/tst_roommembers.cpp
+@@ -0,0 +1,49 @@
++#include <QtTest>
++
++#include "roommembers.h"
++
++class tst_RoomMembers : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void aMemberIsListedWithTheirIdAndAlias()
++    {
++        const QVariantList listed = listRoomMembers({{QStringLiteral("id42"), QStringLiteral("Ada"), false}});
++
++        QCOMPARE(listed.size(), 1);
++        const QVariantMap member = listed.first().toMap();
++        QCOMPARE(member.value(QStringLiteral("id")).toString(), QStringLiteral("id42"));
++        QCOMPARE(member.value(QStringLiteral("alias")).toString(), QStringLiteral("Ada"));
++    }
++
++    void weAreMarkedAsSelf()
++    {
++        const QVariantList listed = listRoomMembers({{QStringLiteral("+100"), QStringLiteral("Me"), true}});
++
++        QVERIFY(listed.first().toMap().value(QStringLiteral("self")).toBool());
++    }
++
++    // Connection managers alias a contact they cannot name by their ID.
++    void anAliasThatIsTheIdIsNoAlias()
++    {
++        const QVariantList listed = listRoomMembers({{QStringLiteral("id42"), QStringLiteral("id42"), false}});
++
++        QCOMPARE(listed.first().toMap().value(QStringLiteral("alias")).toString(), QString());
++    }
++
++    void weComeFirstThenTheOthersByAlias()
++    {
++        const QVariantList listed = listRoomMembers({{QStringLiteral("id2"), QStringLiteral("bob"), false},
++                                                     {QStringLiteral("id1"), QStringLiteral("Ada"), false},
++                                                     {QStringLiteral("+100"), QStringLiteral("Zed"), true}});
++
++        QStringList ids;
++        for (const QVariant &member : listed)
++            ids << member.toMap().value(QStringLiteral("id")).toString();
++        QCOMPARE(ids, (QStringList{QStringLiteral("+100"), QStringLiteral("id1"), QStringLiteral("id2")}));
++    }
++};
++
++QTEST_MAIN(tst_RoomMembers)
++#include "tst_roommembers.moc"
+diff --git a/tests/tst_roommembers/tst_roommembers.pro b/tests/tst_roommembers/tst_roommembers.pro
+new file mode 100644
+index 0000000..09683c8
+--- /dev/null
++++ b/tests/tst_roommembers/tst_roommembers.pro
+@@ -0,0 +1,7 @@
++include(../common.pri)
++TARGET = tst_roommembers
++
++SOURCES += tst_roommembers.cpp
++
++SOURCES += ../../src/roommembers.cpp
++HEADERS += ../../src/roommembers.h
+-- 
+2.98.0
+
