@@ -291,6 +291,34 @@ Muting (1:1 chats too): ([#11](https://github.com/joonne/sailfish-telepathy/issu
 3. **U2, mutes from the networks** (telepathy-signal, tdlib-purple, telepathy-haze): a mute set on another device reaches commhistoryd. telepathy-signal calls `SetMuted` from the Storage Service records; Telegram's goes tdlib-purple → Haze → commhistoryd as `MessageDeleted` does (a Haze signal commhistoryd listens to).
 4. **U3, muting from the phone** (the patch, nemo-qml-plugin-messages, the connection managers): Mute and Unmute in the conversation's menu (for an hour, 8 hours, a day, always, as Signal's and Telegram's apps offer), sent to the network, which syncs it back through U2: Telegram through `setChatNotificationSettings` in tdlib-purple, Signal through a Storage Service write.
 
+### 0.5.0, groups and people (planned 2026-12-29)
+
+[#20](https://github.com/joonne/sailfish-telepathy/issues/20), [#21](https://github.com/joonne/sailfish-telepathy/issues/21), [#22](https://github.com/joonne/sailfish-telepathy/issues/22), [#3](https://github.com/joonne/sailfish-telepathy/issues/3), [#23](https://github.com/joonne/sailfish-telepathy/issues/23), [#6](https://github.com/joonne/sailfish-telepathy/issues/6). Spikes first, then the small visible fixes, then the larger group-page pieces; each item tested on both phones and committed in its own feature before the next.
+
+Names in People:
+1. **N0, spike** (no product code): counts-only phone checks of why contacts have no name. Telegram: of the unnamed `idNNNN` buddies, how many are deleted accounts, users TDLib never sent, or have an empty name. Signal: of the unnamed ACIs, how many have no profile key, a profile that won't read, or one without a name. The answer names each fix and its owner.
+2. **N1, Telegram names** (tdlib-purple, per N0): e.g. asking TDLib for users it hasn't sent, and leaving deleted accounts out of the buddy list.
+3. **N2, Signal names** (telepathy-signal, maybe presage, per N0): e.g. fetching the missing profiles, or naming a contact from storage records or the address book.
+
+Group events:
+4. **E1** (tdlib-purple): TDLib's service messages (group created, member joined or left, title or picture changed, contact joined Telegram) become notices such as "Ada joined the group", written as system messages; one pure helper per kind, one test per cycle. Checked on the phone that commhistoryd and Messages keep them as notices, or the gap goes to its owner.
+
+Edited mark:
+5. **D1** (the patch): "edited" goes after the message's text, by the time, as in the networks' apps.
+
+A card for members not in People:
+6. **C1** (the patch): tapping such a member opens a contact card for an unsaved person with their network ID and name and Sailfish's own "add to People", from stock Sailfish.Contacts components (checked first).
+
+The group's picture and description:
+7. **P0, spike**: Telepathy's RoomConfig (Description, and whether there is an avatar), how TelepathyQt reads it, and what tdlib-purple, libpurple and presage give.
+8. **P1** (the connection managers): telepathy-signal from the group's stored state; tdlib-purple and Haze for Telegram.
+9. **P2** (nemo-qml-plugin-messages): ConversationChannel exposes them, as `members`.
+10. **P3** (the patch): the group page's header shows them.
+
+11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes.
+
+Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures, #26 small gaps; #11 muting open (network mutes only, or dropped).
+
 ### Feature matrix tests, M0–M3 (planned 2026-12-27)
 
 Each fault found on the phones this week sat between components whose own tests passed: a group delete dropped at telepathy-signal's front end (D2, release 91), a room without a title renamed by commhistoryd (release 92). The matrix of features (message, reply, edit, reaction, delete, disappearing, title) by network (Signal, Telegram), chat (1:1, group) and origin (them, us from the phone, us from another device) becomes tests that run across the components, so that an empty square fails the build instead of showing on the phone.
