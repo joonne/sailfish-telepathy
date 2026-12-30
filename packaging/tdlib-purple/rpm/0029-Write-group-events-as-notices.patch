@@ -1,0 +1,317 @@
+From b1b1d0d9f11904bf6f9260b89ad65a8f53c2c502 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 23:26:26 +0200
+Subject: [PATCH] Write group events as notices
+
+Creating a group, members joining, being added, leaving or being
+removed, the group's picture changing and a contact joining Telegram
+showed as "Unsupported message type". Write each as a notice such as
+"Ada added Bob", as Telegram's apps do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt               |  1 +
+ identifiers.cpp              | 10 +++++++
+ identifiers.h                |  4 +++
+ receiving.cpp                | 46 +++++++++++++++++++++++++++++++
+ service-notice.cpp           | 49 +++++++++++++++++++++++++++++++++
+ service-notice.h             | 22 +++++++++++++++
+ test/CMakeLists.txt          | 11 ++++++++
+ test/service-notice-test.cpp | 53 ++++++++++++++++++++++++++++++++++++
+ 8 files changed, 196 insertions(+)
+ create mode 100644 service-notice.cpp
+ create mode 100644 service-notice.h
+ create mode 100644 test/service-notice-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 222883a..71c75bf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -58,6 +58,7 @@ add_library(telegram-tdlib SHARED
+     transceiver.cpp
+     account-data.cpp
+     group-membership.cpp
++    service-notice.cpp
+     purple-info.cpp
+     ${CMAKE_BINARY_DIR}/config.cpp
+     client-utils.cpp
+diff --git a/identifiers.cpp b/identifiers.cpp
+index 1a486f7..4458918 100644
+--- a/identifiers.cpp
++++ b/identifiers.cpp
+@@ -90,6 +90,16 @@ UserId getUserId(const td::td_api::users &users, unsigned index)
+     return UserId(users.user_ids_[index]);
+ }
+ 
++UserId getUserId(const td::td_api::messageChatAddMembers &added, unsigned index)
++{
++    return UserId(added.member_user_ids_[index]);
++}
++
++UserId getUserId(const td::td_api::messageChatDeleteMember &removed)
++{
++    return UserId(removed.user_id_);
++}
++
+ UserId getUserId(const td::td_api::object_ptr<td::td_api::MessageSender>& sender) {
+     if(sender && (sender->get_id() == td::td_api::messageSenderUser::ID)) {
+         return UserId(static_cast<const td::td_api::messageSenderUser &>(*sender.get()).user_id_);
+diff --git a/identifiers.h b/identifiers.h
+index 2930855..462915c 100644
+--- a/identifiers.h
++++ b/identifiers.h
+@@ -66,6 +66,8 @@ DEFINE_ID_CLASS(UserId, int64_t)
+     friend UserId getUserId(const td::td_api::updateChatAction &update);
+     friend UserId getUserId(const td::td_api::importedContacts &contacts, unsigned index);
+     friend UserId getUserId(const td::td_api::users &users, unsigned index);
++    friend UserId getUserId(const td::td_api::messageChatAddMembers &added, unsigned index);
++    friend UserId getUserId(const td::td_api::messageChatDeleteMember &removed);
+     friend UserId getUserId(const td::td_api::object_ptr<td::td_api::MessageSender>& sender);
+ };
+ 
+@@ -123,6 +125,8 @@ UserId       getUserId(const td::td_api::updateUserStatus &update);
+ UserId       getUserId(const td::td_api::updateChatAction &update);
+ UserId       getUserId(const td::td_api::importedContacts &contacts, unsigned index);
+ UserId       getUserId(const td::td_api::users &users, unsigned index);
++UserId       getUserId(const td::td_api::messageChatAddMembers &added, unsigned index);
++UserId       getUserId(const td::td_api::messageChatDeleteMember &removed);
+ UserId 	     getUserId(const td::td_api::object_ptr<td::td_api::MessageSender>& sender);
+ 
+ ChatId       getChatId(const td::td_api::updateChatPosition &update);
+diff --git a/receiving.cpp b/receiving.cpp
+index 8bcc0ef..fd73495 100644
+--- a/receiving.cpp
++++ b/receiving.cpp
+@@ -10,12 +10,43 @@
+ #include "message-token.h"
+ #include "message-token-signal.h"
+ #include "message-reply.h"
++#include "service-notice.h"
+ #include <algorithm>
+ 
+ enum {
+     HISTORY_MESSAGES_ABSOLUTE_LIMIT = 80
+ };
+ 
++// A group event's notice; the actor is the message's sender.
++static std::string serviceNotice(const td::td_api::MessageContent &content, const std::string &actor,
++                                 const TdAccountData &account)
++{
++    switch (content.get_id()) {
++    case td::td_api::messageBasicGroupChatCreate::ID:
++        return createdNotice(actor, static_cast<const td::td_api::messageBasicGroupChatCreate &>(content).title_);
++    case td::td_api::messageSupergroupChatCreate::ID:
++        return createdNotice(actor, static_cast<const td::td_api::messageSupergroupChatCreate &>(content).title_);
++    case td::td_api::messageChatAddMembers::ID: {
++        const auto &added = static_cast<const td::td_api::messageChatAddMembers &>(content);
++        std::vector<std::string> members;
++        for (unsigned i = 0; i < added.member_user_ids_.size(); i++)
++            members.push_back(account.getDisplayName(getUserId(added, i)));
++        return addedNotice(actor, members);
++    }
++    case td::td_api::messageChatDeleteMember::ID:
++        return removedNotice(actor, account.getDisplayName(
++            getUserId(static_cast<const td::td_api::messageChatDeleteMember &>(content))));
++    case td::td_api::messageChatChangePhoto::ID:
++        return pictureNotice(actor, false);
++    case td::td_api::messageChatDeletePhoto::ID:
++        return pictureNotice(actor, true);
++    case td::td_api::messageContactRegistered::ID:
++        return registeredNotice(actor);
++    default:
++        return joinedNotice(actor);
++    }
++}
++
+ std::string makeNoticeWithSender(const td::td_api::chat &chat, const TgMessageInfo &message,
+                                  const char *noticeText, PurpleAccount *account)
+ {
+@@ -746,6 +777,21 @@ void showMessage(const td::td_api::chat &chat, IncomingMessage &fullMessage,
+             showMessageText(account, chat, messageInfo, NULL, notice.c_str());
+             break;
+         }
++        case td::td_api::messageBasicGroupChatCreate::ID:
++        case td::td_api::messageSupergroupChatCreate::ID:
++        case td::td_api::messageChatAddMembers::ID:
++        case td::td_api::messageChatJoinByLink::ID:
++        case td::td_api::messageChatJoinByRequest::ID:
++        case td::td_api::messageChatDeleteMember::ID:
++        case td::td_api::messageChatChangePhoto::ID:
++        case td::td_api::messageChatDeletePhoto::ID:
++        case td::td_api::messageContactRegistered::ID: {
++            std::string notice = serviceNotice(*message.content_,
++                                               getSenderDisplayName(chat, messageInfo, account.purpleAccount),
++                                               account);
++            showMessageText(account, chat, messageInfo, NULL, notice.c_str());
++            break;
++        }
+         case td::td_api::messageCall::ID:
+             showCallMessage(chat, messageInfo, static_cast<td::td_api::messageCall &>(*message.content_), account);
+             break;
+diff --git a/service-notice.cpp b/service-notice.cpp
+new file mode 100644
+index 0000000..5516644
+--- /dev/null
++++ b/service-notice.cpp
+@@ -0,0 +1,49 @@
++#include "service-notice.h"
++#include "format.h"
++
++std::string joinedNotice(const std::string &member)
++{
++    // TRANSLATOR: In-chat status update, argument is a person's name.
++    return formatMessage(_("{} joined the group"), member);
++}
++
++std::string addedNotice(const std::string &actor, const std::vector<std::string> &members)
++{
++    // TRANSLATOR: In-chat status update, arguments are people's names.
++    if (members.size() == 1 && members.front() == actor)
++        return joinedNotice(actor);
++    std::string names;
++    for (const std::string &member : members)
++        names += (names.empty() ? "" : ", ") + member;
++    return formatMessage(_("{0} added {1}"), {actor, names});
++}
++
++std::string removedNotice(const std::string &actor, const std::string &member)
++{
++    if (actor != member)
++        // TRANSLATOR: In-chat status update, arguments are people's names.
++        return formatMessage(_("{0} removed {1}"), {actor, member});
++    // TRANSLATOR: In-chat status update, argument is a person's name.
++    return formatMessage(_("{} left the group"), member);
++}
++
++std::string createdNotice(const std::string &actor, const std::string &title)
++{
++    // TRANSLATOR: In-chat status update, arguments are a person's name and a group's name.
++    return formatMessage(_("{0} created the group {1}"), {actor, title});
++}
++
++std::string pictureNotice(const std::string &actor, bool removed)
++{
++    if (removed)
++        // TRANSLATOR: In-chat status update, argument is a person's name.
++        return formatMessage(_("{} removed the group picture"), actor);
++    // TRANSLATOR: In-chat status update, argument is a person's name.
++    return formatMessage(_("{} changed the group picture"), actor);
++}
++
++std::string registeredNotice(const std::string &contact)
++{
++    // TRANSLATOR: In-chat status update, argument is a person's name.
++    return formatMessage(_("{} joined Telegram"), contact);
++}
+diff --git a/service-notice.h b/service-notice.h
+new file mode 100644
+index 0000000..2c7743a
+--- /dev/null
++++ b/service-notice.h
+@@ -0,0 +1,22 @@
++#ifndef _SERVICE_NOTICE_H
++#define _SERVICE_NOTICE_H
++
++#include <string>
++#include <vector>
++
++// The notices group events give, as Telegram's apps write them.
++
++// A member joined the group themselves.
++std::string joinedNotice(const std::string &member);
++// A member added others to the group.
++std::string addedNotice(const std::string &actor, const std::vector<std::string> &members);
++// A member left the group, or was removed from it.
++std::string removedNotice(const std::string &actor, const std::string &member);
++// A member created the group with this title.
++std::string createdNotice(const std::string &actor, const std::string &title);
++// A member changed the group's picture, or removed it.
++std::string pictureNotice(const std::string &actor, bool removed);
++// A contact of ours joined Telegram.
++std::string registeredNotice(const std::string &contact);
++
++#endif
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 25be966..9781c88 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -103,6 +103,17 @@ set_property(TARGET group-membership-tests PROPERTY CXX_STANDARD 17)
+ target_include_directories(group-membership-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(group-membership-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests group-membership-tests)
++# The notices group events give.
++add_executable(service-notice-tests EXCLUDE_FROM_ALL
++    service-notice-test.cpp
++    ../service-notice.cpp
++    ../format.cpp
++    ${CMAKE_BINARY_DIR}/config.cpp
++)
++set_property(TARGET service-notice-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(service-notice-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(service-notice-tests PRIVATE gtest gtest_main pthread fmt::fmt ${Purple_LIBRARIES})
++add_dependencies(unit-tests service-notice-tests)
+ # Pure helpers for edited messages, over TDLib API objects.
+ add_executable(message-edit-tests EXCLUDE_FROM_ALL
+     message-edit-test.cpp
+diff --git a/test/service-notice-test.cpp b/test/service-notice-test.cpp
+new file mode 100644
+index 0000000..6e4446d
+--- /dev/null
++++ b/test/service-notice-test.cpp
+@@ -0,0 +1,53 @@
++#include "service-notice.h"
++#include <gtest/gtest.h>
++
++TEST(ServiceNotice, AMemberWhoJoinsJoinedTheGroup)
++{
++    EXPECT_EQ("Ada joined the group", joinedNotice("Ada"));
++}
++
++TEST(ServiceNotice, AMemberAddsAnother)
++{
++    EXPECT_EQ("Ada added Bob", addedNotice("Ada", {"Bob"}));
++}
++
++TEST(ServiceNotice, AddingSeveralNamesThemAll)
++{
++    EXPECT_EQ("Ada added Bob, Cy", addedNotice("Ada", {"Bob", "Cy"}));
++}
++
++// TDLib tells a member joining a public group as adding themselves.
++TEST(ServiceNotice, AddingOneselfIsJoining)
++{
++    EXPECT_EQ("Ada joined the group", addedNotice("Ada", {"Ada"}));
++}
++
++TEST(ServiceNotice, AMemberWhoRemovesThemselvesLeft)
++{
++    EXPECT_EQ("Ada left the group", removedNotice("Ada", "Ada"));
++}
++
++TEST(ServiceNotice, AMemberRemovesAnother)
++{
++    EXPECT_EQ("Ada removed Bob", removedNotice("Ada", "Bob"));
++}
++
++TEST(ServiceNotice, AMemberCreatesTheGroup)
++{
++    EXPECT_EQ("Ada created the group Book club", createdNotice("Ada", "Book club"));
++}
++
++TEST(ServiceNotice, AMemberChangesThePicture)
++{
++    EXPECT_EQ("Ada changed the group picture", pictureNotice("Ada", false));
++}
++
++TEST(ServiceNotice, AMemberRemovesThePicture)
++{
++    EXPECT_EQ("Ada removed the group picture", pictureNotice("Ada", true));
++}
++
++TEST(ServiceNotice, AContactJoinsTelegram)
++{
++    EXPECT_EQ("Ada joined Telegram", registeredNotice("Ada"));
++}
+-- 
+2.98.0
+
