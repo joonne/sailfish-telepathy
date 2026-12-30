@@ -1,0 +1,307 @@
+From e10cbd91dddd7bec44d7399b06dcc614ed209dc8 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 18:42:18 +0200
+Subject: [PATCH] Give a room's picture on its conversation channel
+
+A room's channel may give the room's picture through Telepathy's draft
+Channel.Interface.Picture1. A conversation channel now reads it once
+the channel is ready and again when it changes, for QML as `picture`:
+a data URL, which Image loads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp               | 60 +++++++++++++++++++++++
+ src/conversationchannel.h                 | 10 ++++
+ src/plugins.qmltypes                      |  1 +
+ src/roompicture.cpp                       | 13 +++++
+ src/roompicture.h                         | 15 ++++++
+ src/src.pro                               |  6 ++-
+ tests/tests.pro                           |  2 +-
+ tests/tests.xml.in                        |  3 ++
+ tests/tst_roompicture/tst_roompicture.cpp | 23 +++++++++
+ tests/tst_roompicture/tst_roompicture.pro |  7 +++
+ 10 files changed, 137 insertions(+), 3 deletions(-)
+ create mode 100644 src/roompicture.cpp
+ create mode 100644 src/roompicture.h
+ create mode 100644 tests/tst_roompicture/tst_roompicture.cpp
+ create mode 100644 tests/tst_roompicture/tst_roompicture.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index a1180d0..e56085c 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -31,6 +31,11 @@
+ 
+ #include "conversationchannel.h"
+ #include "roomdescription.h"
++#include "roompicture.h"
++
++#include <QDBusConnection>
++#include <QDBusPendingCallWatcher>
++#include <QDBusPendingReply>
+ #include "channelmanager.h"
+ #include "editparts.h"
+ #include "deleteparts.h"
+@@ -195,6 +200,9 @@ void ConversationChannel::addChannel(const Tp::ChannelPtr &c)
+     // And its description, as it changes.
+     connect(textChannel->becomeReady(Tp::Channel::FeatureCore), &Tp::PendingOperation::finished,
+             this, &ConversationChannel::watchDescription);
++    // And its picture.
++    connect(textChannel->becomeReady(Tp::Channel::FeatureCore), &Tp::PendingOperation::finished,
++            this, &ConversationChannel::watchPicture);
+ 
+     setState(PendingReady);
+ 
+@@ -616,3 +624,55 @@ void ConversationChannel::setDescription(const QString &description)
+         emit descriptionChanged();
+     }
+ }
++
++// Telepathy's draft room picture, which TelepathyQt has no binding for.
++static const QString PictureInterface = QStringLiteral("org.freedesktop.Telepathy.Channel.Interface.Picture1");
++
++/* Reads the room's picture and reads it again when it changes. */
++void ConversationChannel::watchPicture()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    if (!channel->isReady(Tp::Channel::FeatureCore) || !channel->interfaces().contains(PictureInterface))
++        return;
++
++    channel->dbusConnection().connect(channel->busName(), channel->objectPath(),
++                                      QStringLiteral("org.freedesktop.DBus.Properties"),
++                                      QStringLiteral("PropertiesChanged"), this,
++                                      SLOT(pictureInterfaceChanged(QString, QVariantMap, QStringList)));
++    readPicture();
++}
++
++void ConversationChannel::readPicture()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    QDBusMessage get = QDBusMessage::createMethodCall(channel->busName(), channel->objectPath(),
++                                                      QStringLiteral("org.freedesktop.DBus.Properties"),
++                                                      QStringLiteral("Get"));
++    get << PictureInterface << QStringLiteral("Picture");
++    QDBusPendingCallWatcher *watcher =
++            new QDBusPendingCallWatcher(channel->dbusConnection().asyncCall(get), this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
++        call->deleteLater();
++        const QDBusPendingReply<QDBusVariant> reply = *call;
++        if (reply.isError())
++            return;
++        const Tp::Avatar picture = qdbus_cast<Tp::Avatar>(reply.value().variant());
++        const QString url = roomPictureUrl(picture.avatarData, picture.MIMEType);
++        if (url != mPicture) {
++            mPicture = url;
++            emit pictureChanged();
++        }
++    });
++}
++
++void ConversationChannel::pictureInterfaceChanged(const QString &interface, const QVariantMap &changed,
++                                                  const QStringList &invalidated)
++{
++    if (interface == PictureInterface
++            && (changed.contains(QStringLiteral("Picture")) || invalidated.contains(QStringLiteral("Picture"))))
++        readPicture();
++}
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 709f9ce..131facc 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -67,6 +67,9 @@ class ConversationChannel : public QObject
+      * when it has no description, for a conversation that is no room, and
+      * until its channel is ready. */
+     Q_PROPERTY(QString description READ description NOTIFY descriptionChanged)
++    /* A room's picture, as a URL QML's Image loads; empty when it has none,
++     * for a conversation that is no room, and until its channel is ready. */
++    Q_PROPERTY(QString picture READ picture NOTIFY pictureChanged)
+ 
+ public:
+     enum State {
+@@ -97,6 +100,7 @@ public:
+     QStringList typing() const { return mTyping.ids(); }
+     QVariantList members() const { return mMembers; }
+     QString description() const { return mDescription; }
++    QString picture() const { return mPicture; }
+     QString ownId();
+ 
+     Q_INVOKABLE void ensureChannel();
+@@ -143,6 +147,7 @@ signals:
+     void ownIdChanged();
+     void membersChanged();
+     void descriptionChanged();
++    void pictureChanged();
+ 
+ private slots:
+     void accountReadyForChannel(Tp::PendingOperation *op);
+@@ -161,6 +166,10 @@ private slots:
+     void groupMembersChanged();
+     void listMembers();
+     void watchDescription();
++    void watchPicture();
++    void readPicture();
++    void pictureInterfaceChanged(const QString &interface, const QVariantMap &changed,
++                                 const QStringList &invalidated);
+ 
+ private:
+     Tp::PendingChannelRequest *mPendingRequest;
+@@ -182,6 +191,7 @@ private:
+     OwnChatState mOwnChatState;
+     QVariantList mMembers;
+     QString mDescription;
++    QString mPicture;
+ 
+     void setDescription(const QString &description);
+ 
+diff --git a/src/plugins.qmltypes b/src/plugins.qmltypes
+index f20e495..e135195 100644
+--- a/src/plugins.qmltypes
++++ b/src/plugins.qmltypes
+@@ -108,6 +108,7 @@ Module {
+         Property { name: "typing"; type: "QStringList"; isReadonly: true }
+         Property { name: "members"; type: "QVariantList"; isReadonly: true }
+         Property { name: "description"; type: "string"; isReadonly: true }
++        Property { name: "picture"; type: "string"; isReadonly: true }
+         Property { name: "localUid"; type: "string"; isReadonly: true }
+         Property { name: "remoteUid"; type: "string"; isReadonly: true }
+         Property { name: "sequence"; type: "int"; isReadonly: true }
+diff --git a/src/roompicture.cpp b/src/roompicture.cpp
+new file mode 100644
+index 0000000..0b32d84
+--- /dev/null
++++ b/src/roompicture.cpp
+@@ -0,0 +1,13 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "roompicture.h"
++
++QString roomPictureUrl(const QByteArray &picture, const QString &mimeType)
++{
++    if (picture.isEmpty())
++        return QString();
++    return QStringLiteral("data:") + mimeType + QStringLiteral(";base64,")
++            + QString::fromLatin1(picture.toBase64());
++}
+diff --git a/src/roompicture.h b/src/roompicture.h
+new file mode 100644
+index 0000000..d39d859
+--- /dev/null
++++ b/src/roompicture.h
+@@ -0,0 +1,15 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef ROOMPICTURE_H
++#define ROOMPICTURE_H
++
++#include <QByteArray>
++#include <QString>
++
++/* A room's picture as QML's Image loads it: a data URL; empty when the
++ * room has none. */
++QString roomPictureUrl(const QByteArray &picture, const QString &mimeType);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 1e134aa..7d8708e 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -29,7 +29,8 @@ SOURCES += plugin.cpp \
+     replyparts.cpp \
+     typingcontacts.cpp \
+     roommembers.cpp \
+-    roomdescription.cpp
++    roomdescription.cpp \
++    roompicture.cpp
+ 
+ HEADERS += accountsmodel.h \
+     conversationchannel.h \
+@@ -45,7 +46,8 @@ HEADERS += accountsmodel.h \
+     replyparts.h \
+     typingcontacts.h \
+     roommembers.h \
+-    roomdescription.h
++    roomdescription.h \
++    roompicture.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+   mmstransferlist.xml
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 36b657f..9a29d83 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts tst_roommembers tst_roomdescription
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts tst_roommembers tst_roomdescription tst_roompicture
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index fb0c40d..db8ddad 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -16,6 +16,9 @@
+            <case manual="false" name="roomdescription">
+                <step>/opt/tests/@PACKAGENAME@/tst_roomdescription</step>
+            </case>
++           <case manual="false" name="roompicture">
++               <step>/opt/tests/@PACKAGENAME@/tst_roompicture</step>
++           </case>
+            <case manual="false" name="deleteparts">
+                <step>/opt/tests/@PACKAGENAME@/tst_deleteparts</step>
+            </case>
+diff --git a/tests/tst_roompicture/tst_roompicture.cpp b/tests/tst_roompicture/tst_roompicture.cpp
+new file mode 100644
+index 0000000..32d6ef1
+--- /dev/null
++++ b/tests/tst_roompicture/tst_roompicture.cpp
+@@ -0,0 +1,23 @@
++#include <QtTest>
++
++#include "roompicture.h"
++
++class tst_RoomPicture : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void aPictureIsADataUrl()
++    {
++        QCOMPARE(roomPictureUrl(QByteArray("png"), QStringLiteral("image/png")),
++                 QStringLiteral("data:image/png;base64,cG5n"));
++    }
++
++    void noPictureIsNoUrl()
++    {
++        QCOMPARE(roomPictureUrl(QByteArray(), QString()), QString());
++    }
++};
++
++QTEST_MAIN(tst_RoomPicture)
++#include "tst_roompicture.moc"
+diff --git a/tests/tst_roompicture/tst_roompicture.pro b/tests/tst_roompicture/tst_roompicture.pro
+new file mode 100644
+index 0000000..acd99ce
+--- /dev/null
++++ b/tests/tst_roompicture/tst_roompicture.pro
+@@ -0,0 +1,7 @@
++include(../common.pri)
++TARGET = tst_roompicture
++
++SOURCES += tst_roompicture.cpp
++
++SOURCES += ../../src/roompicture.cpp
++HEADERS += ../../src/roompicture.h
+-- 
+2.98.0
+

@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 18:43:02 +0200
+Subject: [PATCH] P18: a group page shows the group's picture
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml             | 28 +++++++++++++++++++++++++++-
+ pages/common/MessageChannel.qml |  2 ++
+ 2 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index c7a0949..d6cd667 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -4,7 +4,8 @@ import Sailfish.Messages 1.0
+ import Sailfish.Contacts 1.0
+ 
+ // A group conversation's page, attached in place of a contact card: the
+-// group's title, the network it is on, what it is about, and its members.
++// group's title, the network it is on, its picture, what it is about, and
++// its members.
+ Page {
+     id: page
+ 
+@@ -60,6 +61,30 @@ Page {
+                 description: groupConversation ? networkName(groupConversation.message.localUid) : ""
+             }
+ 
++            // The picture, centred at half the screen's width, as Sailfish
++            // chat apps show a group's (cropped square, as a contact's).
++            Item {
++                width: parent.width
++                height: picture.available ? picture.height : 0
++                visible: picture.available
++
++                Image {
++                    id: picture
++
++                    readonly property bool available: status === Image.Ready
++
++                    anchors.horizontalCenter: parent.horizontalCenter
++                    width: Math.round(Screen.width / 2)
++                    height: width
++                    sourceSize.width: width
++                    sourceSize.height: height
++                    fillMode: Image.PreserveAspectCrop
++                    cache: false
++                    clip: true
++                    source: channel ? channel.picture : ""
++                }
++            }
++
+             // The group's description, as its members wrote it: plain text.
+             Label {
+                 x: Theme.horizontalPageMargin
+@@ -70,6 +95,7 @@ Page {
+                 wrapMode: Text.Wrap
+                 color: Theme.highlightColor
+                 font.pixelSize: Theme.fontSizeSmall
++                topPadding: picture.available ? Theme.paddingLarge : 0
+                 bottomPadding: Theme.paddingLarge
+             }
+         }
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index adfa195..8e4786f 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -22,6 +22,8 @@ QtObject {
+     readonly property var members: channels.length === 1 && channels[0].members ? channels[0].members : [ ]
+     // What a room is about, from the channel; empty when it has no description.
+     readonly property string description: channels.length === 1 && channels[0].description ? channels[0].description : ""
++    // A room's picture, as a URL Image loads; empty when it has none.
++    readonly property string picture: channels.length === 1 && channels[0].picture ? channels[0].picture : ""
+ 
+     // The message our next one replies to: { token, sender (empty for ours),
+     // name, text }, or null.

@@ -3,7 +3,7 @@
 Name:       telepathy-haze
 Summary:    A multi-protocol libpurple connection manager for Telepathy
 Version:    0.8.1
-Release:    28
+Release:    29
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/telepathy-haze
 # Maemo Leste fork (branch maemo/excalibur): 0.8.1 plus multi-user chats.
@@ -43,6 +43,7 @@ Patch30:    0031-Tell-the-prpl-that-replies-show-what-they-reply-to.patch
 Patch31:    0032-Ask-the-protocol-to-delete-our-message-for-everyone.patch
 Patch32:    0033-Name-a-room-s-members-by-the-prpl-s-real-name-for-them.patch
 Patch33:    0034-Give-a-room-s-topic-as-its-description.patch
+Patch34:    0035-Give-a-room-the-prpl-s-picture-for-its-chat.patch
 BuildRequires:  pkgconfig(purple) >= 2.10.12
 BuildRequires:  pkgconfig(telepathy-glib)
 BuildRequires:  pkgconfig(dbus-glib-1)
