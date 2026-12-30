@@ -149,17 +149,17 @@ index f8ec827..9774017 100644
              }
 diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
 new file mode 100644
-index 0000000..c451ff9
+index 0000000..c7a0949
 --- /dev/null
 +++ b/usr/share/jolla-messages/pages/GroupPage.qml
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,95 @@
 +import QtQuick 2.0
 +import Sailfish.Silica 1.0
 +import Sailfish.Messages 1.0
 +import Sailfish.Contacts 1.0
 +
 +// A group conversation's page, attached in place of a contact card: the
-+// group's title, the network it is on, and its members.
++// group's title, the network it is on, what it is about, and its members.
 +Page {
 +    id: page
 +
@@ -207,9 +207,26 @@ index 0000000..c451ff9
 +        anchors.fill: parent
 +        model: channel ? channel.members : [ ]
 +
-+        header: PageHeader {
-+            title: groupConversation ? (groupConversation.chatName || groupConversation.title) : ""
-+            description: groupConversation ? networkName(groupConversation.message.localUid) : ""
++        header: Column {
++            width: list.width
++
++            PageHeader {
++                title: groupConversation ? (groupConversation.chatName || groupConversation.title) : ""
++                description: groupConversation ? networkName(groupConversation.message.localUid) : ""
++            }
++
++            // The group's description, as its members wrote it: plain text.
++            Label {
++                x: Theme.horizontalPageMargin
++                width: parent.width - 2 * Theme.horizontalPageMargin
++                visible: text !== ""
++                text: channel ? channel.description : ""
++                textFormat: Text.PlainText
++                wrapMode: Text.Wrap
++                color: Theme.highlightColor
++                font.pixelSize: Theme.fontSizeSmall
++                bottomPadding: Theme.paddingLarge
++            }
 +        }
 +
 +        delegate: ContactItem {
@@ -293,10 +310,10 @@ index 87bc960..094e6d1 100644
      property bool modelPopulated
      property string recipients: {
 diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-index e1ecacd..5d30327 100644
+index e1ecacd..adfa195 100644
 --- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
 +++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
-@@ -13,7 +13,19 @@ QtObject {
+@@ -13,7 +13,21 @@ QtObject {
  
      property bool broadcast: channels.length > 1
      property bool hasChannel: channels.length > 0
@@ -307,6 +324,8 @@ index e1ecacd..5d30327 100644
 +    readonly property string ownId: channels.length === 1 && channels[0].ownId ? channels[0].ownId : ""
 +    // A room's members, us first: { id, alias, self }, from the channel.
 +    readonly property var members: channels.length === 1 && channels[0].members ? channels[0].members : [ ]
++    // What a room is about, from the channel; empty when it has no description.
++    readonly property string description: channels.length === 1 && channels[0].description ? channels[0].description : ""
 +
 +    // The message our next one replies to: { token, sender (empty for ours),
 +    // name, text }, or null.
@@ -316,7 +335,7 @@ index e1ecacd..5d30327 100644
  
      property MmsHelper _mmsHelper: MmsHelper { }
      property bool _sendInProgress
-@@ -22,6 +34,8 @@ QtObject {
+@@ -22,6 +36,8 @@ QtObject {
      signal messageBroadcast(int eventId)
  
      function clear() {
@@ -325,7 +344,7 @@ index e1ecacd..5d30327 100644
          localUid = ""
          remoteUids = [ ]
          channels = [ ]
-@@ -46,6 +60,8 @@ QtObject {
+@@ -46,6 +62,8 @@ QtObject {
              return 
          }
  
@@ -334,7 +353,7 @@ index e1ecacd..5d30327 100644
          remoteUids = [ remote ]
          groupId = (group === undefined) ? -1 : group
          updateChannel(local)
-@@ -129,6 +145,133 @@ QtObject {
+@@ -129,6 +147,133 @@ QtObject {
          }
      }
  

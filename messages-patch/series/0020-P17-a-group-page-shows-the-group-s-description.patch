@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 17:18:39 +0200
+Subject: [PATCH] P17: a group page shows the group's description
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml             | 25 +++++++++++++++++++++----
+ pages/common/MessageChannel.qml |  2 ++
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index c451ff9..c7a0949 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -4,7 +4,7 @@ import Sailfish.Messages 1.0
+ import Sailfish.Contacts 1.0
+ 
+ // A group conversation's page, attached in place of a contact card: the
+-// group's title, the network it is on, and its members.
++// group's title, the network it is on, what it is about, and its members.
+ Page {
+     id: page
+ 
+@@ -52,9 +52,26 @@ Page {
+         anchors.fill: parent
+         model: channel ? channel.members : [ ]
+ 
+-        header: PageHeader {
+-            title: groupConversation ? (groupConversation.chatName || groupConversation.title) : ""
+-            description: groupConversation ? networkName(groupConversation.message.localUid) : ""
++        header: Column {
++            width: list.width
++
++            PageHeader {
++                title: groupConversation ? (groupConversation.chatName || groupConversation.title) : ""
++                description: groupConversation ? networkName(groupConversation.message.localUid) : ""
++            }
++
++            // The group's description, as its members wrote it: plain text.
++            Label {
++                x: Theme.horizontalPageMargin
++                width: parent.width - 2 * Theme.horizontalPageMargin
++                visible: text !== ""
++                text: channel ? channel.description : ""
++                textFormat: Text.PlainText
++                wrapMode: Text.Wrap
++                color: Theme.highlightColor
++                font.pixelSize: Theme.fontSizeSmall
++                bottomPadding: Theme.paddingLarge
++            }
+         }
+ 
+         delegate: ContactItem {
+diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+index 5d30327..adfa195 100644
+--- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
++++ b/usr/share/jolla-messages/pages/common/MessageChannel.qml
+@@ -20,6 +20,8 @@ QtObject {
+     readonly property string ownId: channels.length === 1 && channels[0].ownId ? channels[0].ownId : ""
+     // A room's members, us first: { id, alias, self }, from the channel.
+     readonly property var members: channels.length === 1 && channels[0].members ? channels[0].members : [ ]
++    // What a room is about, from the channel; empty when it has no description.
++    readonly property string description: channels.length === 1 && channels[0].description ? channels[0].description : ""
+ 
+     // The message our next one replies to: { token, sender (empty for ours),
+     // name, text }, or null.

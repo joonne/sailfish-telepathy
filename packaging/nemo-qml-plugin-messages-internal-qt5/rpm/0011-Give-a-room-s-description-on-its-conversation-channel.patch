@@ -1,0 +1,307 @@
+From 9992c3f7e9b03fff79799e1cec9f3f61d8d8078b Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 17:12:54 +0200
+Subject: [PATCH] Give a room's description on its conversation channel
+
+A room's channel may describe what the room is about, as RoomConfig1's
+Description. A conversation channel now reads it once the channel is
+ready and follows its changes, for QML as `description`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp                   | 38 +++++++++++++++++++
+ src/conversationchannel.h                     | 10 +++++
+ src/plugins.qmltypes                          |  1 +
+ src/roomdescription.cpp                       | 13 +++++++
+ src/roomdescription.h                         | 16 ++++++++
+ src/src.pro                                   |  6 ++-
+ tests/tests.pro                               |  2 +-
+ tests/tests.xml.in                            |  3 ++
+ .../tst_roomdescription.cpp                   | 38 +++++++++++++++++++
+ .../tst_roomdescription.pro                   |  7 ++++
+ 10 files changed, 131 insertions(+), 3 deletions(-)
+ create mode 100644 src/roomdescription.cpp
+ create mode 100644 src/roomdescription.h
+ create mode 100644 tests/tst_roomdescription/tst_roomdescription.cpp
+ create mode 100644 tests/tst_roomdescription/tst_roomdescription.pro
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index e38403f..a1180d0 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -30,6 +30,7 @@
+  */
+ 
+ #include "conversationchannel.h"
++#include "roomdescription.h"
+ #include "channelmanager.h"
+ #include "editparts.h"
+ #include "deleteparts.h"
+@@ -45,6 +46,7 @@
+ #include <TelepathyQt/Contact>
+ #include <TelepathyQt/ContactManager>
+ #include <TelepathyQt/PendingContacts>
++#include <TelepathyQt/PendingVariant>
+ #include <TelepathyQt/ReferencedHandles>
+ #include <TelepathyQt/Account>
+ 
+@@ -190,6 +192,9 @@ void ConversationChannel::addChannel(const Tp::ChannelPtr &c)
+             this, &ConversationChannel::groupMembersChanged);
+     connect(textChannel.data(), &Tp::Channel::groupMembersChanged,
+             this, &ConversationChannel::groupMembersChanged);
++    // And its description, as it changes.
++    connect(textChannel->becomeReady(Tp::Channel::FeatureCore), &Tp::PendingOperation::finished,
++            this, &ConversationChannel::watchDescription);
+ 
+     setState(PendingReady);
+ 
+@@ -578,3 +583,36 @@ void ConversationChannel::timerEvent(QTimerEvent *timerEvent)
+         mSentEvents.clear();
+     }
+ }
++
++/* Reads the room's description and follows its changes. */
++void ConversationChannel::watchDescription()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    if (!channel->isReady(Tp::Channel::FeatureCore)
++            || !channel->interfaces().contains(TP_QT_IFACE_CHANNEL_INTERFACE_ROOM_CONFIG))
++        return;
++
++    Tp::Client::ChannelInterfaceRoomConfigInterface *roomConfig =
++            channel->interface<Tp::Client::ChannelInterfaceRoomConfigInterface>();
++    roomConfig->setMonitorProperties(true);
++    connect(roomConfig, &Tp::AbstractInterface::propertiesChanged,
++            this, [this, roomConfig](const QVariantMap &changed, const QStringList &) {
++        setDescription(changedRoomDescription(roomConfig->interface(), changed, mDescription));
++    });
++
++    Tp::PendingVariant *read = roomConfig->requestPropertyDescription();
++    connect(read, &Tp::PendingOperation::finished, this, [this, read]() {
++        if (!read->isError())
++            setDescription(read->result().toString());
++    });
++}
++
++void ConversationChannel::setDescription(const QString &description)
++{
++    if (description != mDescription) {
++        mDescription = description;
++        emit descriptionChanged();
++    }
++}
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 6b5135b..709f9ce 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -63,6 +63,10 @@ class ConversationChannel : public QObject
+      * connection manager has no name for them) and self. Empty for a
+      * conversation that is no room, and until its channel is ready. */
+     Q_PROPERTY(QVariantList members READ members NOTIFY membersChanged)
++    /* What a room is about, as its connection manager describes it; empty
++     * when it has no description, for a conversation that is no room, and
++     * until its channel is ready. */
++    Q_PROPERTY(QString description READ description NOTIFY descriptionChanged)
+ 
+ public:
+     enum State {
+@@ -92,6 +96,7 @@ public:
+     int sequence() const { return mSequence; }
+     QStringList typing() const { return mTyping.ids(); }
+     QVariantList members() const { return mMembers; }
++    QString description() const { return mDescription; }
+     QString ownId();
+ 
+     Q_INVOKABLE void ensureChannel();
+@@ -137,6 +142,7 @@ signals:
+     void typingChanged();
+     void ownIdChanged();
+     void membersChanged();
++    void descriptionChanged();
+ 
+ private slots:
+     void accountReadyForChannel(Tp::PendingOperation *op);
+@@ -154,6 +160,7 @@ private slots:
+ 
+     void groupMembersChanged();
+     void listMembers();
++    void watchDescription();
+ 
+ private:
+     Tp::PendingChannelRequest *mPendingRequest;
+@@ -174,6 +181,9 @@ private:
+     TypingContacts mTyping;
+     OwnChatState mOwnChatState;
+     QVariantList mMembers;
++    QString mDescription;
++
++    void setDescription(const QString &description);
+ 
+     virtual void timerEvent(QTimerEvent *timerEvent);
+ 
+diff --git a/src/plugins.qmltypes b/src/plugins.qmltypes
+index cdd5415..f20e495 100644
+--- a/src/plugins.qmltypes
++++ b/src/plugins.qmltypes
+@@ -107,6 +107,7 @@ Module {
+         Property { name: "state"; type: "State"; isReadonly: true }
+         Property { name: "typing"; type: "QStringList"; isReadonly: true }
+         Property { name: "members"; type: "QVariantList"; isReadonly: true }
++        Property { name: "description"; type: "string"; isReadonly: true }
+         Property { name: "localUid"; type: "string"; isReadonly: true }
+         Property { name: "remoteUid"; type: "string"; isReadonly: true }
+         Property { name: "sequence"; type: "int"; isReadonly: true }
+diff --git a/src/roomdescription.cpp b/src/roomdescription.cpp
+new file mode 100644
+index 0000000..b9ccf05
+--- /dev/null
++++ b/src/roomdescription.cpp
+@@ -0,0 +1,13 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#include "roomdescription.h"
++
++QString changedRoomDescription(const QString &interface, const QVariantMap &changed,
++                               const QString &current)
++{
++    if (interface != QLatin1String("org.freedesktop.Telepathy.Channel.Interface.RoomConfig1"))
++        return current;
++    return changed.value(QStringLiteral("Description"), current).toString();
++}
+diff --git a/src/roomdescription.h b/src/roomdescription.h
+new file mode 100644
+index 0000000..2c87566
+--- /dev/null
++++ b/src/roomdescription.h
+@@ -0,0 +1,16 @@
++/* You may use this file under the terms of the BSD license as in
++ * LICENSE.BSD at the top of this source tree.
++ */
++
++#ifndef ROOMDESCRIPTION_H
++#define ROOMDESCRIPTION_H
++
++#include <QString>
++#include <QVariantMap>
++
++/* A room's description once its channel's properties of `interface`
++ * changed, the description having been `current`. */
++QString changedRoomDescription(const QString &interface, const QVariantMap &changed,
++                               const QString &current);
++
++#endif
+diff --git a/src/src.pro b/src/src.pro
+index 2df1d69..1e134aa 100644
+--- a/src/src.pro
++++ b/src/src.pro
+@@ -28,7 +28,8 @@ SOURCES += plugin.cpp \
+     reactionparts.cpp \
+     replyparts.cpp \
+     typingcontacts.cpp \
+-    roommembers.cpp
++    roommembers.cpp \
++    roomdescription.cpp
+ 
+ HEADERS += accountsmodel.h \
+     conversationchannel.h \
+@@ -43,7 +44,8 @@ HEADERS += accountsmodel.h \
+     reactionparts.h \
+     replyparts.h \
+     typingcontacts.h \
+-    roommembers.h
++    roommembers.h \
++    roomdescription.h
+ 
+ OTHER_FILES += mmstransfer.xml \
+   mmstransferlist.xml
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 7eff08d..36b657f 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -1,7 +1,7 @@
+ include(../package.pri)
+ 
+ TEMPLATE = subdirs
+-SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts tst_roommembers
++SUBDIRS = tst_smscharactercounter tst_roomtarget tst_typingcontacts tst_reactionparts tst_replyparts tst_editparts tst_deleteparts tst_roommembers tst_roomdescription
+ OTHER_FILES += tests.xml.in
+ 
+ tests_xml.target = tests.xml
+diff --git a/tests/tests.xml.in b/tests/tests.xml.in
+index 8ffa74b..fb0c40d 100644
+--- a/tests/tests.xml.in
++++ b/tests/tests.xml.in
+@@ -13,6 +13,9 @@
+            <case manual="false" name="roommembers">
+                <step>/opt/tests/@PACKAGENAME@/tst_roommembers</step>
+            </case>
++           <case manual="false" name="roomdescription">
++               <step>/opt/tests/@PACKAGENAME@/tst_roomdescription</step>
++           </case>
+            <case manual="false" name="deleteparts">
+                <step>/opt/tests/@PACKAGENAME@/tst_deleteparts</step>
+            </case>
+diff --git a/tests/tst_roomdescription/tst_roomdescription.cpp b/tests/tst_roomdescription/tst_roomdescription.cpp
+new file mode 100644
+index 0000000..a163d3b
+--- /dev/null
++++ b/tests/tst_roomdescription/tst_roomdescription.cpp
+@@ -0,0 +1,38 @@
++#include <QtTest>
++
++#include "roomdescription.h"
++
++static const QString RoomConfig = QStringLiteral("org.freedesktop.Telepathy.Channel.Interface.RoomConfig1");
++
++class tst_RoomDescription : public QObject
++{
++    Q_OBJECT
++
++private slots:
++    void aChangedDescriptionIsTheDescription()
++    {
++        const QVariantMap changed{{QStringLiteral("Description"), QStringLiteral("Weekly reads")}};
++
++        QCOMPARE(changedRoomDescription(RoomConfig, changed, QString()), QStringLiteral("Weekly reads"));
++    }
++
++    void otherChangesKeepTheDescription()
++    {
++        const QVariantMap changed{{QStringLiteral("Title"), QStringLiteral("Book club")}};
++
++        QCOMPARE(changedRoomDescription(RoomConfig, changed, QStringLiteral("Weekly reads")),
++                 QStringLiteral("Weekly reads"));
++    }
++
++    void anotherInterfacesDescriptionIsNotTheRooms()
++    {
++        const QVariantMap changed{{QStringLiteral("Description"), QStringLiteral("A file")}};
++
++        QCOMPARE(changedRoomDescription(QStringLiteral("org.freedesktop.Telepathy.Channel.Type.FileTransfer"),
++                                        changed, QStringLiteral("Weekly reads")),
++                 QStringLiteral("Weekly reads"));
++    }
++};
++
++QTEST_MAIN(tst_RoomDescription)
++#include "tst_roomdescription.moc"
+diff --git a/tests/tst_roomdescription/tst_roomdescription.pro b/tests/tst_roomdescription/tst_roomdescription.pro
+new file mode 100644
+index 0000000..0363290
+--- /dev/null
++++ b/tests/tst_roomdescription/tst_roomdescription.pro
+@@ -0,0 +1,7 @@
++include(../common.pri)
++TARGET = tst_roomdescription
++
++SOURCES += tst_roomdescription.cpp
++
++SOURCES += ../../src/roomdescription.cpp
++HEADERS += ../../src/roomdescription.h
+-- 
+2.98.0
+

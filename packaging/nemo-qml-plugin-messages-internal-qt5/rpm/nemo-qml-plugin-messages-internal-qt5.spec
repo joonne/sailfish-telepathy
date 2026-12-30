@@ -4,7 +4,7 @@ Name:       nemo-qml-plugin-messages-internal-qt5
 Summary:    QML plugin for internal messages functionality
 Version:    0.1.32
 # Above Jolla's 0.1.32-1.8.1.jolla so it replaces the installed build.
-Release:    1.8.1.9
+Release:    1.8.1.10
 License:    BSD
 URL:        https://github.com/sailfishos/nemo-qml-plugin-messages
 # Sailfish OS upstream, tag 0.1.32.
@@ -20,6 +20,7 @@ Patch6:     0007-Let-a-conversation-send-our-edit-of-a-message.patch
 Patch7:     0008-Let-an-edit-of-our-reply-reply-again.patch
 Patch8:     0009-Let-a-conversation-delete-our-message-for-everyone.patch
 Patch9:     0010-List-a-room-s-members-on-its-conversation-channel.patch
+Patch10:    0011-Give-a-room-s-description-on-its-conversation-channel.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Contacts)
@@ -53,6 +54,7 @@ Requires:   %{name} = %{version}-%{release}
 ./tests/tst_editparts/tst_editparts
 ./tests/tst_deleteparts/tst_deleteparts
 ./tests/tst_roommembers/tst_roommembers
+./tests/tst_roomdescription/tst_roomdescription
 
 %install
 %qmake_install
