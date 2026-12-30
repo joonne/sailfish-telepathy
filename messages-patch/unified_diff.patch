@@ -149,10 +149,10 @@ index f8ec827..9774017 100644
              }
 diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
 new file mode 100644
-index 0000000..d6cd667
+index 0000000..a86b0f9
 --- /dev/null
 +++ b/usr/share/jolla-messages/pages/GroupPage.qml
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,169 @@
 +import QtQuick 2.0
 +import Sailfish.Silica 1.0
 +import Sailfish.Messages 1.0
@@ -188,6 +188,30 @@ index 0000000..d6cd667
 +    // A member's People contact, if they have one on this account.
 +    function personOf(member) {
 +        return member.self ? null : MessageUtils.peopleModel.personByOnlineAccount(localUid, member.id)
++    }
++
++    // "Members · 12": the members' section of the page.
++    function membersText(count) {
++        //% "Members"
++        var members = qsTrId("messages-he-group_members")
++        return (members === "messages-he-group_members" ? "Members" : members) + " · " + count
++    }
++
++    // What marks a member: the title the group gave them, or else their role.
++    function roleText(member) {
++        if (member.title)
++            return member.title
++        if (member.role === 2) {
++            //% "Owner"
++            var owner = qsTrId("messages-la-group_owner")
++            return owner === "messages-la-group_owner" ? "Owner" : owner
++        }
++        if (member.role === 1) {
++            //% "Admin"
++            var admin = qsTrId("messages-la-group_admin")
++            return admin === "messages-la-group_admin" ? "Admin" : admin
++        }
++        return ""
 +    }
 +
 +    function youText() {
@@ -253,6 +277,11 @@ index 0000000..d6cd667
 +                topPadding: picture.available ? Theme.paddingLarge : 0
 +                bottomPadding: Theme.paddingLarge
 +            }
++
++            SectionHeader {
++                visible: list.count > 0
++                text: membersText(list.count)
++            }
 +        }
 +
 +        delegate: ContactItem {
@@ -263,6 +292,25 @@ index 0000000..d6cd667
 +            firstText: member.self ? youText()
 +                                   : (person ? person.displayLabel : (member.alias || member.id))
 +            presenceState: person ? person.globalPresenceState : 0
++
++            // As Telegram's and Signal's apps mark a group's admins.
++            Label {
++                anchors {
++                    right: parent.right
++                    rightMargin: Theme.horizontalPageMargin
++                    verticalCenter: parent.verticalCenter
++                }
++                width: Math.min(implicitWidth, parent.width * 0.4)
++                // A title too long for its room starts at its start and fades
++                // out at its end.
++                horizontalAlignment: implicitWidth > width ? Text.AlignLeft : Text.AlignRight
++                visible: text !== ""
++                text: roleText(member)
++                textFormat: Text.PlainText
++                truncationMode: TruncationMode.Fade
++                color: highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
++                font.pixelSize: Theme.fontSizeSmall
++            }
 +
 +            // Only a contact has a card to open.
 +            onClicked: {

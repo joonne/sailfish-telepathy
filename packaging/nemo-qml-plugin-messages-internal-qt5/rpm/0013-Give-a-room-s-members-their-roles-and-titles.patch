@@ -1,0 +1,227 @@
+From 009606a606284ba7691529012756c893c76e02da Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 22:14:55 +0200
+Subject: [PATCH] Give a room's members their roles and titles
+
+Read the room's draft Channel.Interface.MemberRoles1 and follow its
+changes: each member's map gets their role and the title the room gives
+them, and the owner and admins are listed right after us.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/conversationchannel.cpp               | 57 ++++++++++++++++++++++-
+ src/conversationchannel.h                 | 11 ++++-
+ src/roommembers.cpp                       |  6 ++-
+ src/roommembers.h                         |  9 +++-
+ tests/tst_roommembers/tst_roommembers.cpp | 24 ++++++++++
+ 5 files changed, 100 insertions(+), 7 deletions(-)
+
+diff --git a/src/conversationchannel.cpp b/src/conversationchannel.cpp
+index e56085c..3a2748f 100644
+--- a/src/conversationchannel.cpp
++++ b/src/conversationchannel.cpp
+@@ -203,6 +203,9 @@ void ConversationChannel::addChannel(const Tp::ChannelPtr &c)
+     // And its picture.
+     connect(textChannel->becomeReady(Tp::Channel::FeatureCore), &Tp::PendingOperation::finished,
+             this, &ConversationChannel::watchPicture);
++    // And its members' roles and titles.
++    connect(textChannel->becomeReady(Tp::Channel::FeatureCore), &Tp::PendingOperation::finished,
++            this, &ConversationChannel::watchMemberRoles);
+ 
+     setState(PendingReady);
+ 
+@@ -298,6 +301,53 @@ void ConversationChannel::channelReady(Tp::PendingOperation *op)
+         textChannel->acknowledge(textChannel->messageQueue());
+ }
+ 
++static const QString MemberRolesInterface =
++        QStringLiteral("org.freedesktop.Telepathy.Channel.Interface.MemberRoles1");
++
++void ConversationChannel::watchMemberRoles()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    if (!channel->isReady(Tp::Channel::FeatureCore) || !channel->interfaces().contains(MemberRolesInterface))
++        return;
++
++    channel->dbusConnection().connect(channel->busName(), channel->objectPath(),
++                                      QStringLiteral("org.freedesktop.DBus.Properties"),
++                                      QStringLiteral("PropertiesChanged"), this,
++                                      SLOT(memberRolesInterfaceChanged(QString, QVariantMap, QStringList)));
++    readMemberRoles();
++}
++
++void ConversationChannel::readMemberRoles()
++{
++    if (mChannels.isEmpty())
++        return;
++    const Tp::TextChannelPtr channel = mChannels.last();
++    QDBusMessage getAll = QDBusMessage::createMethodCall(channel->busName(), channel->objectPath(),
++                                                         QStringLiteral("org.freedesktop.DBus.Properties"),
++                                                         QStringLiteral("GetAll"));
++    getAll << MemberRolesInterface;
++    QDBusPendingCallWatcher *watcher =
++            new QDBusPendingCallWatcher(channel->dbusConnection().asyncCall(getAll), this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
++        call->deleteLater();
++        const QDBusPendingReply<QVariantMap> reply = *call;
++        if (reply.isError())
++            return;
++        mMemberRoles = qdbus_cast<Tp::HandleOwnerMap>(reply.value().value(QStringLiteral("Roles")));
++        mMemberTitles = qdbus_cast<Tp::HandleIdentifierMap>(reply.value().value(QStringLiteral("Titles")));
++        listMembers();
++    });
++}
++
++void ConversationChannel::memberRolesInterfaceChanged(const QString &interface, const QVariantMap &,
++                                                      const QStringList &)
++{
++    if (interface == MemberRolesInterface)
++        readMemberRoles();
++}
++
+ /* Names the room's members by their aliases, which the contacts are
+  * upgraded to know, then lists them. */
+ void ConversationChannel::groupMembersChanged()
+@@ -328,8 +378,11 @@ void ConversationChannel::listMembers()
+     const Tp::ContactPtr self = channel->groupSelfContact();
+ 
+     QList<RoomMember> members;
+-    for (const Tp::ContactPtr &contact : channel->groupContacts())
+-        members << RoomMember{contact->id(), contact->alias(), contact == self};
++    for (const Tp::ContactPtr &contact : channel->groupContacts()) {
++        const uint handle = contact->handle().isEmpty() ? 0 : contact->handle().first();
++        members << RoomMember{contact->id(), contact->alias(), contact == self,
++                              mMemberRoles.value(handle), mMemberTitles.value(handle)};
++    }
+ 
+     const QVariantList listed = listRoomMembers(members);
+     if (listed != mMembers) {
+diff --git a/src/conversationchannel.h b/src/conversationchannel.h
+index 131facc..3b4397f 100644
+--- a/src/conversationchannel.h
++++ b/src/conversationchannel.h
+@@ -59,8 +59,9 @@ class ConversationChannel : public QObject
+     /* The ID the account goes by in its chats, which our reactions are kept
+      * under; empty until the account is ready. */
+     Q_PROPERTY(QString ownId READ ownId NOTIFY ownIdChanged)
+-    /* A room's members, us first: maps of their id, alias (empty when the
+-     * connection manager has no name for them) and self. Empty for a
++    /* A room's members, us first, then its owner and admins: maps of their
++     * id, alias (empty when the connection manager has no name for them),
++     * self, role (MemberRoles1's Member_Role) and title. Empty for a
+      * conversation that is no room, and until its channel is ready. */
+     Q_PROPERTY(QVariantList members READ members NOTIFY membersChanged)
+     /* What a room is about, as its connection manager describes it; empty
+@@ -170,6 +171,10 @@ private slots:
+     void readPicture();
+     void pictureInterfaceChanged(const QString &interface, const QVariantMap &changed,
+                                  const QStringList &invalidated);
++    void watchMemberRoles();
++    void readMemberRoles();
++    void memberRolesInterfaceChanged(const QString &interface, const QVariantMap &changed,
++                                     const QStringList &invalidated);
+ 
+ private:
+     Tp::PendingChannelRequest *mPendingRequest;
+@@ -192,6 +197,8 @@ private:
+     QVariantList mMembers;
+     QString mDescription;
+     QString mPicture;
++    Tp::HandleOwnerMap mMemberRoles;
++    Tp::HandleIdentifierMap mMemberTitles;
+ 
+     void setDescription(const QString &description);
+ 
+diff --git a/src/roommembers.cpp b/src/roommembers.cpp
+index 5556a15..4364600 100644
+--- a/src/roommembers.cpp
++++ b/src/roommembers.cpp
+@@ -12,6 +12,8 @@ QVariantList listRoomMembers(const QList<RoomMember> &members)
+     std::stable_sort(ordered.begin(), ordered.end(), [](const RoomMember &a, const RoomMember &b) {
+         if (a.self != b.self)
+             return a.self;
++        if (a.role != b.role)
++            return a.role > b.role;
+         return QString::compare(a.alias, b.alias, Qt::CaseInsensitive) < 0;
+     });
+ 
+@@ -19,7 +21,9 @@ QVariantList listRoomMembers(const QList<RoomMember> &members)
+     for (const RoomMember &member : ordered) {
+         listed << QVariantMap{{QStringLiteral("id"), member.id},
+                               {QStringLiteral("alias"), member.alias != member.id ? member.alias : QString()},
+-                              {QStringLiteral("self"), member.self}};
++                              {QStringLiteral("self"), member.self},
++                              {QStringLiteral("role"), member.role},
++                              {QStringLiteral("title"), member.title}};
+     }
+     return listed;
+ }
+diff --git a/src/roommembers.h b/src/roommembers.h
+index 390c572..0d56440 100644
+--- a/src/roommembers.h
++++ b/src/roommembers.h
+@@ -15,10 +15,15 @@ struct RoomMember
+     QString id;
+     QString alias;
+     bool self;
++    /* Their Member_Role in the room's MemberRoles1: 0 member,
++     * 1 administrator, 2 owner. */
++    uint role = 0;
++    /* The title the room gives them; empty when they have none. */
++    QString title;
+ };
+ 
+-/* The members as QML lists them: maps of their id, alias and whether
+- * they are us. */
++/* The members as QML lists them: maps of their id, alias, whether they
++ * are us, their role and their title. */
+ QVariantList listRoomMembers(const QList<RoomMember> &members);
+ 
+ #endif
+diff --git a/tests/tst_roommembers/tst_roommembers.cpp b/tests/tst_roommembers/tst_roommembers.cpp
+index f7b6110..27c663d 100644
+--- a/tests/tst_roommembers/tst_roommembers.cpp
++++ b/tests/tst_roommembers/tst_roommembers.cpp
+@@ -17,6 +17,17 @@ private slots:
+         QCOMPARE(member.value(QStringLiteral("alias")).toString(), QStringLiteral("Ada"));
+     }
+ 
++    // A group's page marks its admins and shows the members' titles.
++    void aMemberIsListedWithTheirRoleAndTitle()
++    {
++        const QVariantList listed =
++            listRoomMembers({{QStringLiteral("id42"), QStringLiteral("Ada"), false, 1, QStringLiteral("Librarian")}});
++
++        const QVariantMap member = listed.first().toMap();
++        QCOMPARE(member.value(QStringLiteral("role")).toUInt(), 1u);
++        QCOMPARE(member.value(QStringLiteral("title")).toString(), QStringLiteral("Librarian"));
++    }
++
+     void weAreMarkedAsSelf()
+     {
+         const QVariantList listed = listRoomMembers({{QStringLiteral("+100"), QStringLiteral("Me"), true}});
+@@ -43,6 +54,19 @@ private slots:
+             ids << member.toMap().value(QStringLiteral("id")).toString();
+         QCOMPARE(ids, (QStringList{QStringLiteral("+100"), QStringLiteral("id1"), QStringLiteral("id2")}));
+     }
++
++    // As Telegram's and Signal's apps list a group's admins first.
++    void adminsComeAfterUsBeforeTheOthers()
++    {
++        const QVariantList listed = listRoomMembers({{QStringLiteral("id1"), QStringLiteral("Ada"), false},
++                                                     {QStringLiteral("id2"), QStringLiteral("bob"), false, 1},
++                                                     {QStringLiteral("+100"), QStringLiteral("Zed"), true}});
++
++        QStringList ids;
++        for (const QVariant &member : listed)
++            ids << member.toMap().value(QStringLiteral("id")).toString();
++        QCOMPARE(ids, (QStringList{QStringLiteral("+100"), QStringLiteral("id2"), QStringLiteral("id1")}));
++    }
+ };
+ 
+ QTEST_MAIN(tst_RoomMembers)
+-- 
+2.98.0
+

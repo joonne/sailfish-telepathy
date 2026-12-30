@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 22:15:38 +0200
+Subject: [PATCH] P20: a group page marks its members' roles and titles
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml | 36 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index 58a81d3..a86b0f9 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -42,6 +42,23 @@ Page {
+         return (members === "messages-he-group_members" ? "Members" : members) + " · " + count
+     }
+ 
++    // What marks a member: the title the group gave them, or else their role.
++    function roleText(member) {
++        if (member.title)
++            return member.title
++        if (member.role === 2) {
++            //% "Owner"
++            var owner = qsTrId("messages-la-group_owner")
++            return owner === "messages-la-group_owner" ? "Owner" : owner
++        }
++        if (member.role === 1) {
++            //% "Admin"
++            var admin = qsTrId("messages-la-group_admin")
++            return admin === "messages-la-group_admin" ? "Admin" : admin
++        }
++        return ""
++    }
++
+     function youText() {
+         //% "You"
+         var you = qsTrId("messages-la-group_member_you")
+@@ -121,6 +138,25 @@ Page {
+                                    : (person ? person.displayLabel : (member.alias || member.id))
+             presenceState: person ? person.globalPresenceState : 0
+ 
++            // As Telegram's and Signal's apps mark a group's admins.
++            Label {
++                anchors {
++                    right: parent.right
++                    rightMargin: Theme.horizontalPageMargin
++                    verticalCenter: parent.verticalCenter
++                }
++                width: Math.min(implicitWidth, parent.width * 0.4)
++                // A title too long for its room starts at its start and fades
++                // out at its end.
++                horizontalAlignment: implicitWidth > width ? Text.AlignLeft : Text.AlignRight
++                visible: text !== ""
++                text: roleText(member)
++                textFormat: Text.PlainText
++                truncationMode: TruncationMode.Fade
++                color: highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
++                font.pixelSize: Theme.fontSizeSmall
++            }
++
+             // Only a contact has a card to open.
+             onClicked: {
+                 if (person)

@@ -1,0 +1,109 @@
+From b7b8b5e816e7fb0eb9b06496020fdfc854992cb1 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 21:15:26 +0200
+Subject: [PATCH] Give each chat member their title in the group
+
+A supergroup's owner and admins can have a custom title. Set it as the
+chat buddy's "title" attribute, next to the FOUNDER and OP flags that
+already give their role, so UIs can show it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ client-utils.cpp               | 12 ++++++++++++
+ group-membership.cpp           |  9 +++++++++
+ group-membership.h             |  3 +++
+ test/group-membership-test.cpp | 14 ++++++++++++++
+ 4 files changed, 38 insertions(+)
+
+diff --git a/client-utils.cpp b/client-utils.cpp
+index f5cf895..abb201f 100644
+--- a/client-utils.cpp
++++ b/client-utils.cpp
+@@ -609,6 +609,7 @@ static void setChatMembers(PurpleConvChat *purpleChat,
+ {
+     GList *flags = NULL;
+     std::vector<std::string> nameData;
++    std::vector<std::string> titles;
+ 
+     for (const auto &member: members) {
+         if (!member || !isGroupMember(member->status_))
+@@ -641,6 +642,7 @@ static void setChatMembers(PurpleConvChat *purpleChat,
+         else
+             flag = PURPLE_CBFLAGS_NONE;
+         flags = g_list_append(flags, GINT_TO_POINTER(flag));
++        titles.push_back(memberTitle(member->status_));
+     }
+ 
+     GList *names = NULL;
+@@ -650,6 +652,16 @@ static void setChatMembers(PurpleConvChat *purpleChat,
+     purple_conv_chat_clear_users(purpleChat);
+     purple_conv_chat_add_users(purpleChat, names, NULL, flags, false);
+     g_list_free(names);
++
++    // The title the group's owner or admins gave the member, for the UI to
++    // show next to their name.
++    for (size_t i = 0; i < nameData.size(); i++) {
++        if (titles[i].empty())
++            continue;
++        PurpleConvChatBuddy *buddy = purple_conv_chat_cb_find(purpleChat, nameData[i].c_str());
++        if (buddy)
++            purple_conv_chat_cb_set_attribute(purpleChat, buddy, "title", titles[i].c_str());
++    }
+     g_list_free(flags);
+ }
+ 
+diff --git a/group-membership.cpp b/group-membership.cpp
+index f4638a9..30af27f 100644
+--- a/group-membership.cpp
++++ b/group-membership.cpp
+@@ -17,3 +17,12 @@ bool isGroupMember(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &s
+ 
+     return false;
+ }
++
++std::string memberTitle(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &status)
++{
++    if (status->get_id() == td::td_api::chatMemberStatusAdministrator::ID)
++        return static_cast<const td::td_api::chatMemberStatusAdministrator &>(*status).custom_title_;
++    if (status->get_id() == td::td_api::chatMemberStatusCreator::ID)
++        return static_cast<const td::td_api::chatMemberStatusCreator &>(*status).custom_title_;
++    return "";
++}
+diff --git a/group-membership.h b/group-membership.h
+index 85c66fd..2c21f99 100644
+--- a/group-membership.h
++++ b/group-membership.h
+@@ -4,5 +4,8 @@
+ #include <td/telegram/td_api.h>
+ 
+ bool isGroupMember(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &status);
++// The member's title in the group, as the group's owner or admins set it;
++// empty when they have none.
++std::string memberTitle(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &status);
+ 
+ #endif
+diff --git a/test/group-membership-test.cpp b/test/group-membership-test.cpp
+index 9bd16b2..6be33a5 100644
+--- a/test/group-membership-test.cpp
++++ b/test/group-membership-test.cpp
+@@ -8,3 +8,17 @@ TEST(GroupMembership, AdministratorIsMember)
+     // Messages of groups we administer were dropped as "unknown chat id"
+     EXPECT_TRUE(isGroupMember(make_object<chatMemberStatusAdministrator>()));
+ }
++
++TEST(MemberTitle, AnAdminsCustomTitleIsTheirTitle)
++{
++    td::td_api::object_ptr<td::td_api::ChatMemberStatus> status =
++        td::td_api::make_object<td::td_api::chatMemberStatusAdministrator>("Librarian", false, nullptr);
++    EXPECT_EQ("Librarian", memberTitle(status));
++}
++
++TEST(MemberTitle, TheOwnersCustomTitleIsTheirTitle)
++{
++    td::td_api::object_ptr<td::td_api::ChatMemberStatus> status =
++        td::td_api::make_object<td::td_api::chatMemberStatusCreator>("Founder", false, true);
++    EXPECT_EQ("Founder", memberTitle(status));
++}
+-- 
+2.98.0
+

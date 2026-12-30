@@ -1,0 +1,459 @@
+From 7dea2f7789aba9d7c6db397bb4593c4e659216bb Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 21:29:22 +0200
+Subject: [PATCH] Give a room its members' roles and titles
+
+Add a draft Channel.Interface.MemberRoles1 for room channels: Roles maps
+members to their role (owner, administrator), from libpurple's FOUNDER
+and OP chat buddy flags, and Titles to the title a prpl gives them as
+the chat buddy's "title" attribute. Both are announced when libpurple
+adds, removes or updates a chat user.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ extensions/Channel_Interface_Member_Roles.xml | 92 +++++++++++++++++++
+ extensions/Makefile.am                        |  3 +-
+ extensions/all.xml                            |  1 +
+ src/Makefile.am                               |  2 +
+ src/member-role.c                             | 20 ++++
+ src/member-role.h                             | 22 +++++
+ src/mu-channel-manager.c                      |  9 ++
+ src/mu-channel.c                              | 63 +++++++++++++
+ src/mu-channel.h                              |  1 +
+ tests/Makefile.am                             |  5 +-
+ tests/test-member-role.c                      | 24 +++++
+ 11 files changed, 239 insertions(+), 3 deletions(-)
+ create mode 100644 extensions/Channel_Interface_Member_Roles.xml
+ create mode 100644 src/member-role.c
+ create mode 100644 src/member-role.h
+ create mode 100644 tests/test-member-role.c
+
+diff --git a/extensions/Channel_Interface_Member_Roles.xml b/extensions/Channel_Interface_Member_Roles.xml
+new file mode 100644
+index 0000000..2864420
+--- /dev/null
++++ b/extensions/Channel_Interface_Member_Roles.xml
+@@ -0,0 +1,92 @@
++<?xml version="1.0" ?>
++<node name="/Channel_Interface_Member_Roles"
++  xmlns:tp="http://telepathy.freedesktop.org/wiki/DbusSpec#extensions-v0">
++
++  <tp:copyright>Copyright © 2026 Jonne Pihlanen</tp:copyright>
++  <tp:license xmlns="http://www.w3.org/1999/xhtml">
++    <p>This library is free software; you can redistribute it and/or
++      modify it under the terms of the GNU Lesser General Public
++      License as published by the Free Software Foundation; either
++      version 2.1 of the License, or (at your option) any later version.</p>
++
++    <p>This library is distributed in the hope that it will be useful,
++      but WITHOUT ANY WARRANTY; without even the implied warranty of
++      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++      Lesser General Public License for more details.</p>
++
++    <p>You should have received a copy of the GNU Lesser General Public
++      License along with this library; if not, write to the Free Software
++      Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
++      02110-1301, USA.</p>
++  </tp:license>
++
++  <interface name="org.freedesktop.Telepathy.Channel.Interface.MemberRoles1"
++             tp:causes-havoc="draft">
++    <tp:requires interface="org.freedesktop.Telepathy.Channel"/>
++    <tp:requires interface="org.freedesktop.Telepathy.Channel.Interface.Group"/>
++    <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal"
++                value="true"/>
++
++    <tp:docstring xmlns="http://www.w3.org/1999/xhtml">
++      <p>An interface for channels whose members can have a role in the
++        channel, such as the owner or the administrators of a chat room,
++        and a title the room gives them, such as a custom title in a
++        Telegram group or a member label in a Signal group.</p>
++
++      <p>Both are the network's to set; this interface only reports
++        them. A member who is not in <tp:member-ref>Roles</tp:member-ref>
++        is an ordinary member, and one who is not in
++        <tp:member-ref>Titles</tp:member-ref> has no title.</p>
++    </tp:docstring>
++
++    <tp:enum name="Member_Role" type="u">
++      <tp:docstring>A member's role in the channel.</tp:docstring>
++
++      <tp:enumvalue suffix="Member" value="0">
++        <tp:docstring>An ordinary member.</tp:docstring>
++      </tp:enumvalue>
++      <tp:enumvalue suffix="Administrator" value="1">
++        <tp:docstring>A member who administers the channel, such as an
++          IRC channel operator or a group's admin.</tp:docstring>
++      </tp:enumvalue>
++      <tp:enumvalue suffix="Owner" value="2">
++        <tp:docstring>The member who owns the channel, such as an IRC
++          channel's founder or a group's creator.</tp:docstring>
++      </tp:enumvalue>
++    </tp:enum>
++
++    <tp:mapping name="Member_Role_Map">
++      <tp:docstring>Members' roles.</tp:docstring>
++      <tp:member type="u" tp:type="Contact_Handle" name="Member">
++        <tp:docstring>A member of the channel.</tp:docstring>
++      </tp:member>
++      <tp:member type="u" tp:type="Member_Role" name="Role">
++        <tp:docstring>Their role.</tp:docstring>
++      </tp:member>
++    </tp:mapping>
++
++    <tp:mapping name="Member_Title_Map">
++      <tp:docstring>Members' titles.</tp:docstring>
++      <tp:member type="u" tp:type="Contact_Handle" name="Member">
++        <tp:docstring>A member of the channel.</tp:docstring>
++      </tp:member>
++      <tp:member type="s" name="Title">
++        <tp:docstring>Their title, as the network shows it, for example
++          with its emoji first.</tp:docstring>
++      </tp:member>
++    </tp:mapping>
++
++    <property name="Roles" tp:name-for-bindings="Roles"
++              type="a{uu}" tp:type="Member_Role_Map" access="read">
++      <tp:docstring>The members' roles, leaving out ordinary members.
++        Changes are announced through PropertiesChanged.</tp:docstring>
++    </property>
++
++    <property name="Titles" tp:name-for-bindings="Titles"
++              type="a{us}" tp:type="Member_Title_Map" access="read">
++      <tp:docstring>The members' titles, leaving out those who have none.
++        Changes are announced through PropertiesChanged.</tp:docstring>
++    </property>
++  </interface>
++</node>
++<!-- vim:set sw=2 sts=2 et ft=xml: -->
+diff --git a/extensions/Makefile.am b/extensions/Makefile.am
+index 1b23860..e35f553 100644
+--- a/extensions/Makefile.am
++++ b/extensions/Makefile.am
+@@ -3,7 +3,8 @@ tools_dir = $(top_srcdir)/tools
+ EXTRA_DIST = \
+ 	all.xml \
+ 	Connection_Interface_Mail_Notification.xml \
+-	Channel_Interface_Picture.xml
++	Channel_Interface_Picture.xml \
++	Channel_Interface_Member_Roles.xml
+ 
+ noinst_LTLIBRARIES = libhaze-extensions.la
+ 
+diff --git a/extensions/all.xml b/extensions/all.xml
+index 46d3fa0..c6ffaee 100644
+--- a/extensions/all.xml
++++ b/extensions/all.xml
+@@ -33,5 +33,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA</p>
+ 
+ <xi:include href="Connection_Interface_Mail_Notification.xml"/>
+ <xi:include href="Channel_Interface_Picture.xml"/>
++<xi:include href="Channel_Interface_Member_Roles.xml"/>
+ 
+ </tp:spec>
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 70930fe..6939bb2 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -96,6 +96,8 @@ libhaze_pure_la_SOURCES = media-note.c \
+                           room-description.h \
+                           room-picture.c \
+                           room-picture.h \
++                          member-role.c \
++                          member-role.h \
+                           room-member.c \
+                           room-member.h \
+                           room-join.c \
+diff --git a/src/member-role.c b/src/member-role.c
+new file mode 100644
+index 0000000..236c852
+--- /dev/null
++++ b/src/member-role.c
+@@ -0,0 +1,20 @@
++/*
++ * member-role.c — a multi-user chat member's role
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "member-role.h"
++
++guint
++haze_member_role (PurpleConvChatBuddyFlags flags)
++{
++  if (flags & PURPLE_CBFLAGS_FOUNDER)
++    return 2;
++  if (flags & PURPLE_CBFLAGS_OP)
++    return 1;
++  return 0;
++}
+diff --git a/src/member-role.h b/src/member-role.h
+new file mode 100644
+index 0000000..bad94f7
+--- /dev/null
++++ b/src/member-role.h
+@@ -0,0 +1,22 @@
++#ifndef HAZE_MEMBER_ROLE_H
++#define HAZE_MEMBER_ROLE_H
++/*
++ * member-role.h — a multi-user chat member's role
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++#include <conversation.h>
++
++G_BEGIN_DECLS
++
++/* A room member's Member_Role in MemberRoles1, from their chat buddy flags. */
++guint haze_member_role (PurpleConvChatBuddyFlags flags);
++
++G_END_DECLS
++
++#endif
+diff --git a/src/mu-channel-manager.c b/src/mu-channel-manager.c
+index 99aa3a2..7232177 100644
+--- a/src/mu-channel-manager.c
++++ b/src/mu-channel-manager.c
+@@ -446,6 +446,14 @@ haze_mu_chat_add_users(PurpleConversation *conv, GList *cbuddies,
+     haze_mu_channel_add_users (haze_mu_get_chanel(conv), cbuddies, new_arrivals);
+ }
+ 
++/* libpurple updates a member when the prpl changes their flags or
++ * attributes: their role or title. */
++static void
++haze_mu_chat_update_user (PurpleConversation *conv, const char *user)
++{
++    haze_mu_channel_member_roles_changed (haze_mu_get_chanel (conv));
++}
++
+ static void
+ haze_mu_chat_remove_users(PurpleConversation *conv, GList *users)
+ {
+@@ -489,6 +497,7 @@ haze_mu_create_conversation (PurpleConversation *conv)
+     ui_ops->write_chat = haze_mu_write_chat;
+     ui_ops->chat_add_users = haze_mu_chat_add_users;
+     ui_ops->chat_remove_users = haze_mu_chat_remove_users;
++    ui_ops->chat_update_user = haze_mu_chat_update_user;
+ 
+     if (prpl_info->send_typing != NULL)
+         ui_ops->has_focus = haze_mu_chat_has_focus;
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 7cbbf0e..0014ea4 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -43,6 +43,7 @@
+ #include "room-join.h"
+ #include "room-description.h"
+ #include "room-picture.h"
++#include "member-role.h"
+ #include "extensions/extensions.h"
+ #include "room-title.h"
+ #include "room-member.h"
+@@ -85,6 +86,7 @@ static void channel_iface_init (gpointer, gpointer);
+ static void destroyable_iface_init (gpointer g_iface, gpointer iface_data);
+ static void chat_state_iface_init (gpointer g_iface, gpointer iface_data);
+ static void picture_iface_init (gpointer g_iface, gpointer iface_data);
++static TpHandle _member_handle (HazeMUChannel *self, const char *who);
+ 
+ G_DEFINE_TYPE_WITH_CODE(HazeMUChannel, haze_mu_channel, G_TYPE_OBJECT,
+     G_IMPLEMENT_INTERFACE (TP_TYPE_SVC_CHANNEL, channel_iface_init);
+@@ -103,6 +105,7 @@ G_DEFINE_TYPE_WITH_CODE(HazeMUChannel, haze_mu_channel, G_TYPE_OBJECT,
+         chat_state_iface_init);
+     G_IMPLEMENT_INTERFACE (HAZE_TYPE_SVC_CHANNEL_INTERFACE_PICTURE,
+         picture_iface_init);
++    G_IMPLEMENT_INTERFACE (HAZE_TYPE_SVC_CHANNEL_INTERFACE_MEMBER_ROLES, NULL);
+     G_IMPLEMENT_INTERFACE (TP_TYPE_SVC_DBUS_PROPERTIES,
+         tp_dbus_properties_mixin_iface_init);
+     G_IMPLEMENT_INTERFACE (TP_TYPE_EXPORTABLE_CHANNEL, NULL))
+@@ -184,6 +187,7 @@ _haze_mu_channel_interfaces (HazeMUChannel *chan)
+       TP_IFACE_CHANNEL_INTERFACE_ROOM,
+       TP_IFACE_CHANNEL_INTERFACE_ROOM_CONFIG,
+       HAZE_IFACE_CHANNEL_INTERFACE_PICTURE,
++      HAZE_IFACE_CHANNEL_INTERFACE_MEMBER_ROLES,
+       NULL
+   };
+ 
+@@ -735,6 +739,44 @@ _room_picture (HazeMUChannel *self)
+     return picture;
+ }
+ 
++/* MemberRoles1: the roles the chat buddies' flags give them, and the titles
++ * prpls give them as their "title" attribute. */
++static void
++member_roles_props_getter (GObject *object,
++                           GQuark iface,
++                           GQuark name,
++                           GValue *value,
++                           gpointer getter_data)
++{
++    HazeMUChannel *self = HAZE_MU_CHANNEL (object);
++    gboolean roles = !tp_strdiff (g_quark_to_string (name), "Roles");
++    GHashTable *map = roles
++        ? g_hash_table_new (NULL, NULL)
++        : g_hash_table_new_full (NULL, NULL, NULL, g_free);
++    GList *users = self->priv->conv == NULL ? NULL
++        : purple_conv_chat_get_users (PURPLE_CONV_CHAT (self->priv->conv));
++
++    for (; users != NULL; users = users->next)
++    {
++        PurpleConvChatBuddy *buddy = users->data;
++        TpHandle handle = _member_handle (self, buddy->name);
++        guint role = haze_member_role (buddy->flags);
++        const gchar *title = purple_conv_chat_cb_get_attribute (buddy,
++            "title");
++
++        if (handle == 0)
++            continue;
++        if (roles && role != 0)
++            g_hash_table_insert (map, GUINT_TO_POINTER (handle),
++                GUINT_TO_POINTER (role));
++        else if (!roles && !tp_str_empty (title))
++            g_hash_table_insert (map, GUINT_TO_POINTER (handle),
++                g_strdup (title));
++    }
++
++    g_value_take_boxed (value, map);
++}
++
+ /* Picture1 is read-only: who changed a chat's picture, and when, is the
+  * prpl's to know, and setting one is the protocol's. */
+ static void
+@@ -883,6 +925,11 @@ haze_mu_channel_class_init (HazeMUChannelClass *klass)
+         { "MaximumBytes", NULL, NULL },
+         { NULL }
+     };
++    static TpDBusPropertiesMixinPropImpl member_roles_props[] = {
++        { "Roles", NULL, NULL },
++        { "Titles", NULL, NULL },
++        { NULL }
++    };
+     static TpDBusPropertiesMixinIfaceImpl prop_interfaces[] = {
+         { TP_IFACE_CHANNEL,
+           tp_dbus_properties_mixin_getter_gobject_properties,
+@@ -904,6 +951,11 @@ haze_mu_channel_class_init (HazeMUChannelClass *klass)
+           NULL,
+           picture_props,
+         },
++        { HAZE_IFACE_CHANNEL_INTERFACE_MEMBER_ROLES,
++          member_roles_props_getter,
++          NULL,
++          member_roles_props,
++        },
+         { NULL }
+     };
+ 
+@@ -1239,6 +1291,7 @@ haze_mu_channel_add_users (HazeMUChannel *self, GList *cbuddies,
+ 
+     tp_group_mixin_change_members(G_OBJECT(self), NULL, add_set, NULL, NULL,
+         NULL, priv->handle, TP_CHANNEL_GROUP_CHANGE_REASON_NONE);
++    haze_mu_channel_member_roles_changed (self);
+ 
+     tp_intset_destroy(add_set);
+ }
+@@ -1260,6 +1313,7 @@ haze_mu_channel_remove_users(HazeMUChannel *self, GList *users)
+ 
+     tp_group_mixin_change_members(G_OBJECT(self), NULL, NULL, remove_set, NULL,
+         NULL, priv->handle, TP_CHANNEL_GROUP_CHANGE_REASON_NONE);
++    haze_mu_channel_member_roles_changed (self);
+ 
+     tp_intset_destroy(remove_set);
+ }
+@@ -1284,6 +1338,15 @@ haze_mu_channel_title_changed (HazeMUChannel *self)
+         TP_IFACE_CHANNEL_INTERFACE_ROOM_CONFIG, changed);
+ }
+ 
++void
++haze_mu_channel_member_roles_changed (HazeMUChannel *self)
++{
++    static const gchar * const changed[] = { "Roles", "Titles", NULL };
++
++    tp_dbus_properties_mixin_emit_properties_changed (G_OBJECT (self),
++        HAZE_IFACE_CHANNEL_INTERFACE_MEMBER_ROLES, changed);
++}
++
+ void
+ haze_mu_channel_picture_changed (HazeMUChannel *self)
+ {
+diff --git a/src/mu-channel.h b/src/mu-channel.h
+index f8dd797..ac6b849 100644
+--- a/src/mu-channel.h
++++ b/src/mu-channel.h
+@@ -79,6 +79,7 @@ PurpleConversation *haze_mu_channel_get_conversation (HazeMUChannel *self);
+ void haze_mu_channel_title_changed (HazeMUChannel *self);
+ void haze_mu_channel_description_changed (HazeMUChannel *self);
+ void haze_mu_channel_picture_changed (HazeMUChannel *self);
++void haze_mu_channel_member_roles_changed (HazeMUChannel *self);
+ 
+ void haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+     const HazeReplyLink *reply, const char *who, const char *xhtml_message, PurpleMessageFlags flags,
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 8d5f61d..e6bc6a3 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -9,7 +9,7 @@ endif
+ CLEANFILES = haze-testing.log
+ 
+ TESTS = test-media-note test-message-attachments test-message-reaction test-message-reply test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
+-	test-persistence test-privacy test-room-title test-room-description test-room-picture test-room-member test-room-join test-share-request
++	test-persistence test-privacy test-room-title test-room-description test-room-picture test-member-role test-room-member test-room-join test-share-request
+ check_PROGRAMS = $(TESTS)
+ 
+ test_media_note_SOURCES = test-media-note.c
+@@ -36,6 +36,7 @@ test_privacy_SOURCES = test-privacy.c
+ test_room_title_SOURCES = test-room-title.c
+ test_room_description_SOURCES = test-room-description.c
+ test_room_picture_SOURCES = test-room-picture.c
++test_member_role_SOURCES = test-member-role.c
+ test_room_member_SOURCES = test-room-member.c
+ test_room_join_SOURCES = test-room-join.c
+ test_share_request_SOURCES = test-share-request.c
+@@ -52,7 +53,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+ LINT_HELPERS = media-note message-attachments message-reaction message-body message-route message-token persistence privacy \
+-	received-media room-title room-description room-picture room-member room-join share-request
++	received-media room-title room-description room-picture member-role room-member room-join share-request
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-member-role.c b/tests/test-member-role.c
+new file mode 100644
+index 0000000..26eced2
+--- /dev/null
++++ b/tests/test-member-role.c
+@@ -0,0 +1,24 @@
++#include <glib.h>
++
++#include "src/member-role.h"
++
++static void
++test_a_founder_is_the_owner (void)
++{
++  g_assert_cmpuint (haze_member_role (PURPLE_CBFLAGS_FOUNDER), ==, 2);
++}
++
++static void
++test_an_op_is_an_admin (void)
++{
++  g_assert_cmpuint (haze_member_role (PURPLE_CBFLAGS_OP), ==, 1);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/member-role/founder", test_a_founder_is_the_owner);
++  g_test_add_func ("/member-role/op", test_an_op_is_an_admin);
++  return g_test_run ();
++}
+-- 
+2.98.0
+

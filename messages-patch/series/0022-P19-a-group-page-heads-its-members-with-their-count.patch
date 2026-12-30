@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 20:44:58 +0200
+Subject: [PATCH] P19: a group page heads its members with their count
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index d6cd667..58a81d3 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -35,6 +35,13 @@ Page {
+         return member.self ? null : MessageUtils.peopleModel.personByOnlineAccount(localUid, member.id)
+     }
+ 
++    // "Members · 12": the members' section of the page.
++    function membersText(count) {
++        //% "Members"
++        var members = qsTrId("messages-he-group_members")
++        return (members === "messages-he-group_members" ? "Members" : members) + " · " + count
++    }
++
+     function youText() {
+         //% "You"
+         var you = qsTrId("messages-la-group_member_you")
+@@ -98,6 +105,11 @@ Page {
+                 topPadding: picture.available ? Theme.paddingLarge : 0
+                 bottomPadding: Theme.paddingLarge
+             }
++
++            SectionHeader {
++                visible: list.count > 0
++                text: membersText(list.count)
++            }
+         }
+ 
+         delegate: ContactItem {
