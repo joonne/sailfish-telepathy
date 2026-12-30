@@ -312,7 +312,7 @@ A card for members not in People:
 
 The group's picture and description:
 7. **P0, spike**: Telepathy's RoomConfig (Description, and whether there is an avatar), how TelepathyQt reads it, and what tdlib-purple, libpurple and presage give.
-8. **P1** (the connection managers): telepathy-signal from the group's stored state; tdlib-purple and Haze for Telegram.
+8. **P1** (the connection managers): telepathy-signal from the group's stored state; tdlib-purple and Haze for Telegram. **Telegram's picture and Signal's split off 2026-12-29** (P0: Telepathy has no room picture; a vendor interface is a separate decision). **Signal done 2026-12-30**, telepathy-signal release 98, meta 101: a stored group's description reaches its room as RoomConfig1's Description and follows the group; checked on the Jolla, the opened group's room has its description.
 9. **P2** (nemo-qml-plugin-messages): ConversationChannel exposes them, as `members`.
 10. **P3** (the patch): the group page's header shows them.
 
