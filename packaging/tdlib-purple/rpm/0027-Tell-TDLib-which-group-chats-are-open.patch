@@ -1,0 +1,287 @@
+From dc872fb731cd29ebe98f34d36d05e6c182310bfb Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 09:11:28 +0200
+Subject: [PATCH] Tell TDLib which group chats are open
+
+TDLib gives a supergroup's updates, and reloads a group's changed full
+info such as its description, only for chats that are open, but the
+plugin never opened any. A group's conversation now opens its chat and
+asks for the group's full info again when it is joined, and closes the
+chat when it is left; the Telegram group itself stays joined.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt             |  1 +
+ chat-opening.cpp           | 21 ++++++++++++++++++++
+ chat-opening.h             | 18 ++++++++++++++++++
+ td-client.cpp              | 31 ++++++++++++++++++++++++++++++
+ td-client.h                |  2 ++
+ tdlib-purple.cpp           | 25 +++++++++++++++++++++++-
+ test/CMakeLists.txt        | 11 +++++++++++
+ test/chat-opening-test.cpp | 39 ++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 147 insertions(+), 1 deletion(-)
+ create mode 100644 chat-opening.cpp
+ create mode 100644 chat-opening.h
+ create mode 100644 test/chat-opening-test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4ee9347..222883a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -76,6 +76,7 @@ add_library(telegram-tdlib SHARED
+     history-gap.cpp
+     member-name.cpp
+     buddy-alias.cpp
++    chat-opening.cpp
+     client-info.cpp
+     message-reaction.cpp
+     message-reply.cpp
+diff --git a/chat-opening.cpp b/chat-opening.cpp
+new file mode 100644
+index 0000000..209aadc
+--- /dev/null
++++ b/chat-opening.cpp
+@@ -0,0 +1,21 @@
++#include "chat-opening.h"
++
++ChatOpening chatOpening(const td::td_api::chat &chat)
++{
++    ChatOpening opening;
++    opening.open = td::td_api::make_object<td::td_api::openChat>(chat.id_);
++    if (chat.type_ && (chat.type_->get_id() == td::td_api::chatTypeSupergroup::ID)) {
++        const auto &type = static_cast<const td::td_api::chatTypeSupergroup &>(*chat.type_);
++        opening.supergroupInfo = td::td_api::make_object<td::td_api::getSupergroupFullInfo>(type.supergroup_id_);
++    }
++    if (chat.type_ && (chat.type_->get_id() == td::td_api::chatTypeBasicGroup::ID)) {
++        const auto &type = static_cast<const td::td_api::chatTypeBasicGroup &>(*chat.type_);
++        opening.basicGroupInfo = td::td_api::make_object<td::td_api::getBasicGroupFullInfo>(type.basic_group_id_);
++    }
++    return opening;
++}
++
++td::td_api::object_ptr<td::td_api::closeChat> chatClosing(const td::td_api::chat &chat)
++{
++    return td::td_api::make_object<td::td_api::closeChat>(chat.id_);
++}
+diff --git a/chat-opening.h b/chat-opening.h
+new file mode 100644
+index 0000000..991311c
+--- /dev/null
++++ b/chat-opening.h
+@@ -0,0 +1,18 @@
++#ifndef _CHAT_OPENING_H
++#define _CHAT_OPENING_H
++
++#include <td/telegram/td_api.h>
++
++// What to ask TDLib while a chat's conversation is open. TDLib gives a
++// supergroup's updates, and reloads a group's changed full info, only for
++// chats that are open.
++struct ChatOpening {
++    td::td_api::object_ptr<td::td_api::openChat> open;
++    td::td_api::object_ptr<td::td_api::getSupergroupFullInfo> supergroupInfo;
++    td::td_api::object_ptr<td::td_api::getBasicGroupFullInfo> basicGroupInfo;
++};
++
++ChatOpening chatOpening(const td::td_api::chat &chat);
++td::td_api::object_ptr<td::td_api::closeChat> chatClosing(const td::td_api::chat &chat);
++
++#endif
+diff --git a/td-client.cpp b/td-client.cpp
+index 8dc7caf..8f51e0d 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -13,6 +13,7 @@
+ #include "message-token-signal.h"
+ #include "login-step.h"
+ #include "client-info.h"
++#include "chat-opening.h"
+ #include "receiving.h"
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -2097,6 +2098,36 @@ bool PurpleTdClient::joinChat(const char *chatName)
+     return conv ? true : false;
+ }
+ 
++// While a group's conversation is open, TDLib gives the group's updates and
++// reloads its changed full info; ask for that info now, as it may have changed
++// since it was last asked for.
++void PurpleTdClient::openChatConversation(const char *chatName)
++{
++    const td::td_api::chat *chat = m_data.getChat(getTdlibChatId(chatName));
++    if (!chat || !m_data.isGroupChatWithMembership(*chat))
++        return;
++
++    ChatOpening opening = chatOpening(*chat);
++    m_transceiver.sendQuery(std::move(opening.open), nullptr);
++    if (opening.basicGroupInfo) {
++        uint64_t requestId = m_transceiver.sendQuery(std::move(opening.basicGroupInfo),
++                                                     &PurpleTdClient::groupInfoResponse);
++        m_data.addPendingRequest<GroupInfoRequest>(requestId, getBasicGroupId(*chat));
++    }
++    if (opening.supergroupInfo) {
++        uint64_t requestId = m_transceiver.sendQuery(std::move(opening.supergroupInfo),
++                                                     &PurpleTdClient::supergroupInfoResponse);
++        m_data.addPendingRequest<SupergroupInfoRequest>(requestId, getSupergroupId(*chat));
++    }
++}
++
++void PurpleTdClient::closeChatConversation(int purpleChatId)
++{
++    const td::td_api::chat *chat = m_data.getChatByPurpleId(purpleChatId);
++    if (chat)
++        m_transceiver.sendQuery(chatClosing(*chat), nullptr);
++}
++
+ int PurpleTdClient::sendGroupMessage(int purpleChatId, const char *message)
+ {
+     const td::td_api::chat *chat = m_data.getChatByPurpleId(purpleChatId);
+diff --git a/td-client.h b/td-client.h
+index a1cabae..590f86a 100644
+--- a/td-client.h
++++ b/td-client.h
+@@ -57,6 +57,8 @@ public:
+     void getUsers(const char *username, std::vector<const td::td_api::user *> &users);
+ 
+     bool joinChat(const char *chatName);
++    void openChatConversation(const char *chatName);
++    void closeChatConversation(int purpleChatId);
+     void joinChatByInviteLink(const char *inviteLink);
+     void joinChatByGroupName(const char *joinString, const char *groupName);
+     void createGroup(const char *name, int type, const std::vector<std::string> &basicGroupMembers);
+diff --git a/tdlib-purple.cpp b/tdlib-purple.cpp
+index 8a1f61a..1321715 100644
+--- a/tdlib-purple.cpp
++++ b/tdlib-purple.cpp
+@@ -323,6 +323,15 @@ conversation_updated_cb(PurpleConversation *conv, PurpleConvUpdateType type)
+     }
+ }
+ 
++static void chatJoinedCb(PurpleConversation *conv, PurpleAccount *account)
++{
++    if (purple_conversation_get_account(conv) != account)
++        return;
++    PurpleTdClient *tdClient = getTdClient(account);
++    if (tdClient)
++        tdClient->openChatConversation(purple_conversation_get_name(conv));
++}
++
+ static void tgprpl_login (PurpleAccount *acct)
+ {
+     purple_debug_misc(config::pluginId, "version %s\n", config::versionString);
+@@ -335,10 +344,15 @@ static void tgprpl_login (PurpleAccount *acct)
+ 
+     purple_signal_connect(purple_conversations_get_handle(), "conversation-updated",
+                           acct, PURPLE_CALLBACK(conversation_updated_cb), NULL);
++    // The conversation signals are only registered after protocol plugins load
++    purple_signal_connect(purple_conversations_get_handle(), "chat-joined",
++                          gc, PURPLE_CALLBACK(chatJoinedCb), acct);
+ }
+ 
+ static void tgprpl_close (PurpleConnection *gc)
+ {
++    purple_signal_disconnect(purple_conversations_get_handle(), "chat-joined",
++                             gc, PURPLE_CALLBACK(chatJoinedCb));
+     delete static_cast<PurpleTdClient *>(purple_connection_get_protocol_data(gc));
+     purple_connection_set_protocol_data(gc, NULL);
+ }
+@@ -603,6 +617,15 @@ static void tgprpl_chat_invite (PurpleConnection *gc, int id, const char *messag
+         tdClient->addUserToChat(id, who);
+ }
+ 
++// libpurple leaves a chat when its conversation closes; the Telegram group
++// stays joined, only TDLib is told that the chat is no longer open.
++static void tgprpl_chat_leave (PurpleConnection *gc, int id)
++{
++    PurpleTdClient *tdClient = static_cast<PurpleTdClient *>(purple_connection_get_protocol_data(gc));
++    if (tdClient)
++        tdClient->closeChatConversation(id);
++}
++
+ static int tgprpl_send_chat (PurpleConnection *gc, int id, const char *message, PurpleMessageFlags flags)
+ {
+     purple_debug_misc(config::pluginId, "Sending group chat message: purple chat id %d, flags=0x%x\n",
+@@ -868,7 +891,7 @@ static PurplePluginProtocolInfo prpl_info = {
+     .reject_chat              = NULL,
+     .get_chat_name            = tgprpl_get_chat_name,
+     .chat_invite              = tgprpl_chat_invite,
+-    .chat_leave               = NULL,
++    .chat_leave               = tgprpl_chat_leave,
+     .chat_whisper             = NULL,
+     .chat_send                = tgprpl_send_chat,
+     .keepalive                = NULL,
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 46698e4..25be966 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -167,6 +167,16 @@ target_include_directories(buddy-alias-tests PRIVATE ${CMAKE_SOURCE_DIR})
+ target_link_libraries(buddy-alias-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
+ add_dependencies(unit-tests buddy-alias-tests)
+ 
++# What to ask TDLib when a chat's conversation opens.
++add_executable(chat-opening-tests EXCLUDE_FROM_ALL
++    chat-opening-test.cpp
++    ../chat-opening.cpp
++)
++set_property(TARGET chat-opening-tests PROPERTY CXX_STANDARD 17)
++target_include_directories(chat-opening-tests PRIVATE ${CMAKE_SOURCE_DIR})
++target_link_libraries(chat-opening-tests PRIVATE gtest gtest_main pthread Td::TdStatic)
++add_dependencies(unit-tests chat-opening-tests)
++
+ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/group-membership-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/message-edit-tests
+@@ -175,4 +185,5 @@ add_custom_target(run-unit-tests ${CMAKE_CURRENT_BINARY_DIR}/unit-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/history-gap-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/member-name-tests
+     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/buddy-alias-tests
++    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/chat-opening-tests
+     DEPENDS unit-tests)
+diff --git a/test/chat-opening-test.cpp b/test/chat-opening-test.cpp
+new file mode 100644
+index 0000000..556c807
+--- /dev/null
++++ b/test/chat-opening-test.cpp
+@@ -0,0 +1,39 @@
++#include "chat-opening.h"
++#include <gtest/gtest.h>
++
++using namespace td::td_api;
++
++TEST(ChatOpening, TellsTdlibTheChatIsOpen)
++{
++    chat group;
++    group.id_   = -1001;
++    group.type_ = make_object<chatTypeSupergroup>(1001, false);
++    EXPECT_EQ(-1001, chatOpening(group).open->chat_id_);
++}
++
++TEST(ChatOpening, AsksForASupergroupsFullInfo)
++{
++    chat group;
++    group.id_   = -1001;
++    group.type_ = make_object<chatTypeSupergroup>(1001, false);
++    ChatOpening opening = chatOpening(group);
++    ASSERT_NE(nullptr, opening.supergroupInfo);
++    EXPECT_EQ(1001, opening.supergroupInfo->supergroup_id_);
++}
++
++TEST(ChatOpening, AsksForABasicGroupsFullInfo)
++{
++    chat group;
++    group.id_   = -42;
++    group.type_ = make_object<chatTypeBasicGroup>(42);
++    ChatOpening opening = chatOpening(group);
++    ASSERT_NE(nullptr, opening.basicGroupInfo);
++    EXPECT_EQ(42, opening.basicGroupInfo->basic_group_id_);
++}
++
++TEST(ChatOpening, ClosingTellsTdlibTheChatIsClosed)
++{
++    chat group;
++    group.id_ = -1001;
++    EXPECT_EQ(-1001, chatClosing(group)->chat_id_);
++}
+-- 
+2.98.0
+

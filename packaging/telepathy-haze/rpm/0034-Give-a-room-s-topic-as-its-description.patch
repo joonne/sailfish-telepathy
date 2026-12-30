@@ -1,0 +1,257 @@
+From c9b0f7685582f681400cda30864f9fd210ef3e9e Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Wed, 30 Dec 2026 08:25:59 +0200
+Subject: [PATCH] Give a room's topic as its description
+
+A prpl keeps a chat's topic, such as what a Telegram group is about, but
+a room's RoomConfig1 had no Description. It is now the topic, and a new
+topic is told to the room's clients.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/Makefile.am               |  2 ++
+ src/mu-channel-manager.c      |  8 ++++++--
+ src/mu-channel.c              | 22 ++++++++++++++++++++--
+ src/mu-channel.h              |  1 +
+ src/room-description.c        | 16 ++++++++++++++++
+ src/room-description.h        | 22 ++++++++++++++++++++++
+ tests/Makefile.am             |  5 +++--
+ tests/test-room-description.c | 31 +++++++++++++++++++++++++++++++
+ 8 files changed, 101 insertions(+), 6 deletions(-)
+ create mode 100644 src/room-description.c
+ create mode 100644 src/room-description.h
+ create mode 100644 tests/test-room-description.c
+
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 6ab349e..c29a82d 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -92,6 +92,8 @@ libhaze_pure_la_SOURCES = media-note.c \
+                           privacy.h \
+                           room-title.c \
+                           room-title.h \
++                          room-description.c \
++                          room-description.h \
+                           room-member.c \
+                           room-member.h \
+                           room-join.c \
+diff --git a/src/mu-channel-manager.c b/src/mu-channel-manager.c
+index 9480a09..11aa562 100644
+--- a/src/mu-channel-manager.c
++++ b/src/mu-channel-manager.c
+@@ -265,7 +265,7 @@ conversation_updated_cb (PurpleConversation *conv, PurpleConvUpdateType type,
+ 
+     ui_data = PURPLE_CONV_GET_HAZE_UI_DATA (conv);
+ 
+-    if (type == PURPLE_CONV_UPDATE_TITLE)
++    if (type == PURPLE_CONV_UPDATE_TITLE || type == PURPLE_CONV_UPDATE_TOPIC)
+     {
+         /* purple_conversation_new sets the title before Haze sees the
+          * conversation; only tell open channels, a title alone opens none */
+@@ -273,8 +273,12 @@ conversation_updated_cb (PurpleConversation *conv, PurpleConvUpdateType type,
+             return;
+         chan = g_hash_table_lookup (muc_manager->priv->channels,
+             GINT_TO_POINTER (ui_data->contact_handle));
+-        if (chan != NULL)
++        if (chan == NULL)
++            return;
++        if (type == PURPLE_CONV_UPDATE_TITLE)
+             haze_mu_channel_title_changed (chan);
++        else
++            haze_mu_channel_description_changed (chan);
+         return;
+     }
+ 
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index ff35186..48def65 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -39,6 +39,7 @@
+ #include "privacy.h"
+ #include "protocol-actions.h"
+ #include "room-join.h"
++#include "room-description.h"
+ #include "room-title.h"
+ #include "room-member.h"
+ #include "connection-aliasing.h"
+@@ -695,8 +696,9 @@ const gchar *message, GError **error)
+     return TRUE;
+ }
+ 
+-/* Room2 and RoomConfig1 are read-only: a prpl chat only has a name and a
+- * title, which clients such as commhistoryd show as the conversation name. */
++/* Room2 and RoomConfig1 are read-only: a prpl chat only has a name, a title,
++ * which clients such as commhistoryd show as the conversation name, and a
++ * topic, given as the room's description. */
+ static void
+ room_props_getter (GObject *object,
+                    GQuark iface,
+@@ -726,6 +728,12 @@ room_props_getter (GObject *object,
+ 
+         g_value_take_string (value, haze_room_title (title, room_name));
+     }
++    else if (!tp_strdiff (prop, "Description"))
++    {
++        const gchar *topic = priv->conv != NULL ?
++            purple_conv_chat_get_topic (PURPLE_CONV_CHAT (priv->conv)) : NULL;
++        g_value_take_string (value, haze_room_description (topic));
++    }
+     else if (!tp_strdiff (prop, "ConfigurationRetrieved"))
+     {
+         g_value_set_boolean (value, TRUE);
+@@ -769,6 +777,7 @@ haze_mu_channel_class_init (HazeMUChannelClass *klass)
+     };
+     static TpDBusPropertiesMixinPropImpl room_config_props[] = {
+         { "Title", NULL, NULL },
++        { "Description", NULL, NULL },
+         { "ConfigurationRetrieved", NULL, NULL },
+         { "CanUpdateConfiguration", NULL, NULL },
+         { "MutableProperties", NULL, NULL },
+@@ -1170,6 +1179,15 @@ haze_mu_channel_title_changed (HazeMUChannel *self)
+         TP_IFACE_CHANNEL_INTERFACE_ROOM_CONFIG, changed);
+ }
+ 
++void
++haze_mu_channel_description_changed (HazeMUChannel *self)
++{
++    static const gchar * const changed[] = { "Description", NULL };
++
++    tp_dbus_properties_mixin_emit_properties_changed (G_OBJECT (self),
++        TP_IFACE_CHANNEL_INTERFACE_ROOM_CONFIG, changed);
++}
++
+ /* An edited message: commhistoryd replaces the one with this token in place,
+  * as the message is silent. */
+ void
+diff --git a/src/mu-channel.h b/src/mu-channel.h
+index 84bed58..0b6dd69 100644
+--- a/src/mu-channel.h
++++ b/src/mu-channel.h
+@@ -77,6 +77,7 @@ void haze_mu_channel_start (HazeMUChannel *self);
+ PurpleConversation *haze_mu_channel_get_conversation (HazeMUChannel *self);
+ 
+ void haze_mu_channel_title_changed (HazeMUChannel *self);
++void haze_mu_channel_description_changed (HazeMUChannel *self);
+ 
+ void haze_mu_channel_receive (HazeMUChannel *self, const char *token,
+     const HazeReplyLink *reply, const char *who, const char *xhtml_message, PurpleMessageFlags flags,
+diff --git a/src/room-description.c b/src/room-description.c
+new file mode 100644
+index 0000000..22a3b55
+--- /dev/null
++++ b/src/room-description.c
+@@ -0,0 +1,16 @@
++/*
++ * room-description.c — what a multi-user chat is about
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include "room-description.h"
++
++gchar *
++haze_room_description (const gchar *topic)
++{
++  return g_strdup (topic != NULL ? topic : "");
++}
+diff --git a/src/room-description.h b/src/room-description.h
+new file mode 100644
+index 0000000..e973127
+--- /dev/null
++++ b/src/room-description.h
+@@ -0,0 +1,22 @@
++#ifndef HAZE_ROOM_DESCRIPTION_H
++#define HAZE_ROOM_DESCRIPTION_H
++/*
++ * room-description.h — what a multi-user chat is about
++ * Copyright © 2026 Jonne Pihlanen
++ *
++ * Copying and distribution of this file, with or without modification,
++ * are permitted in any medium without royalty provided the copyright
++ * notice and this notice are preserved.
++ */
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++/* The room's description, for RoomConfig1's Description, from the topic
++ * libpurple keeps for the chat (NULL when it has none); never NULL. */
++gchar *haze_room_description (const gchar *topic);
++
++G_END_DECLS
++
++#endif
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index 14e385b..1133592 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -9,7 +9,7 @@ endif
+ CLEANFILES = haze-testing.log
+ 
+ TESTS = test-media-note test-message-attachments test-message-reaction test-message-reply test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
+-	test-persistence test-privacy test-room-title test-room-member test-room-join test-share-request
++	test-persistence test-privacy test-room-title test-room-description test-room-member test-room-join test-share-request
+ check_PROGRAMS = $(TESTS)
+ 
+ test_media_note_SOURCES = test-media-note.c
+@@ -34,6 +34,7 @@ test_message_token_SOURCES = test-message-token.c
+ test_persistence_SOURCES = test-persistence.c
+ test_privacy_SOURCES = test-privacy.c
+ test_room_title_SOURCES = test-room-title.c
++test_room_description_SOURCES = test-room-description.c
+ test_room_member_SOURCES = test-room-member.c
+ test_room_join_SOURCES = test-room-join.c
+ test_share_request_SOURCES = test-share-request.c
+@@ -50,7 +51,7 @@ LDADD = $(top_builddir)/src/libhaze-pure.la @PURPLE_LIBS@ @GLIB_LIBS@
+ # sources are not linted. Configuration: $(top_srcdir)/.clang-tidy.
+ CLANG_TIDY = clang-tidy
+ LINT_HELPERS = media-note message-attachments message-reaction message-body message-route message-token persistence privacy \
+-	received-media room-title room-member room-join share-request
++	received-media room-title room-description room-member room-join share-request
+ LINT_FILES = \
+ 	$(LINT_HELPERS:%=$(top_srcdir)/src/%.c) \
+ 	$(LINT_HELPERS:%=$(srcdir)/test-%.c)
+diff --git a/tests/test-room-description.c b/tests/test-room-description.c
+new file mode 100644
+index 0000000..64c7f09
+--- /dev/null
++++ b/tests/test-room-description.c
+@@ -0,0 +1,31 @@
++#include <glib.h>
++
++#include "src/room-description.h"
++
++static void
++test_no_topic_is_no_description (void)
++{
++  gchar *description = haze_room_description (NULL);
++
++  g_assert_cmpstr (description, ==, "");
++  g_free (description);
++}
++
++static void
++test_topic_is_description (void)
++{
++  /* tdlib-purple gives a Telegram group's description as its topic */
++  gchar *description = haze_room_description ("Weekly reads");
++
++  g_assert_cmpstr (description, ==, "Weekly reads");
++  g_free (description);
++}
++
++int
++main (int argc, char **argv)
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/room-description/no-topic", test_no_topic_is_no_description);
++  g_test_add_func ("/room-description/topic", test_topic_is_description);
++  return g_test_run ();
++}
+-- 
+2.98.0
+
