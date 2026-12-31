@@ -1,0 +1,149 @@
+From 47ab54fc5ff713462089172b0e6acf331aaf0bff Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 08:50:55 +0200
+Subject: [PATCH] Send a prpl's notices as Notice messages
+
+A prpl's notice, such as "Ada joined the group", went out as a silent
+Normal message because commhistoryd dropped the Notice type. It now
+keeps notices, so send them as Notices, in 1:1 chats and rooms, for
+clients to tell them from what people write.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/im-channel.c           | 10 ++++------
+ src/message-route.c        |  2 +-
+ src/message-route.h        |  2 +-
+ src/mu-channel.c           |  9 ++++-----
+ tests/test-message-route.c | 12 ++++++------
+ 5 files changed, 16 insertions(+), 19 deletions(-)
+
+diff --git a/src/im-channel.c b/src/im-channel.c
+index 49fe324..392c563 100644
+--- a/src/im-channel.c
++++ b/src/im-channel.c
+@@ -800,7 +800,10 @@ _make_message (HazeIMChannel *self,
+   TpChannelTextMessageType type = TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL;
+   time_t now = time (NULL);
+ 
+-  if (flags & PURPLE_MESSAGE_AUTO_RESP)
++  /* A prpl's notice, such as "Ada joined Telegram", is a Notice */
++  if (haze_message_route_is_notice (route))
++    type = TP_CHANNEL_TEXT_MESSAGE_TYPE_NOTICE;
++  else if (flags & PURPLE_MESSAGE_AUTO_RESP)
+     type = TP_CHANNEL_TEXT_MESSAGE_TYPE_AUTO_REPLY;
+   else if (purple_message_meify (text_plain, -1))
+     type = TP_CHANNEL_TEXT_MESSAGE_TYPE_ACTION;
+@@ -811,11 +814,6 @@ _make_message (HazeIMChannel *self,
+   if (flags & PURPLE_MESSAGE_DELAYED)
+     tp_message_set_boolean (message, 0, "scrollback", TRUE);
+ 
+-  /* Notices are Normal messages: commhistoryd drops the Notice type. Being
+-   * silent, they are stored without a notification. */
+-  if (haze_message_route_is_silent (route))
+-    tp_message_set_boolean (message, 0, "silent", TRUE);
+-
+   /* Stable per Telegram message, e.g. "<chat_id>:<message_id>". */
+   if (token != NULL)
+     tp_message_set_string (message, 0, "message-token", token);
+diff --git a/src/message-route.c b/src/message-route.c
+index 42b3907..ddd506a 100644
+--- a/src/message-route.c
++++ b/src/message-route.c
+@@ -71,7 +71,7 @@ haze_message_route_sender (HazeMessageRoute route,
+ }
+ 
+ gboolean
+-haze_message_route_is_silent (HazeMessageRoute route)
++haze_message_route_is_notice (HazeMessageRoute route)
+ {
+   return route == HAZE_MESSAGE_ROUTE_NOTICE;
+ }
+diff --git a/src/message-route.h b/src/message-route.h
+index 8dc36bd..ce262fc 100644
+--- a/src/message-route.h
++++ b/src/message-route.h
+@@ -37,7 +37,7 @@ const gchar *haze_sender_nickname (const gchar *who, const gchar *chat_alias,
+  * "message-read"). now is in microseconds; free with g_free (). */
+ gchar *haze_outgoing_token (gint64 now, guint serial);
+ 
+-gboolean haze_message_route_is_silent (HazeMessageRoute route);
++gboolean haze_message_route_is_notice (HazeMessageRoute route);
+ 
+ guint haze_message_route_sender (HazeMessageRoute route, guint self_handle,
+     guint contact_handle);
+diff --git a/src/mu-channel.c b/src/mu-channel.c
+index 0014ea4..a61ca83 100644
+--- a/src/mu-channel.c
++++ b/src/mu-channel.c
+@@ -1153,7 +1153,10 @@ _make_message (HazeMUChannel *self, HazeMessageRoute route, const char *token,
+     TpChannelTextMessageType type = TP_CHANNEL_TEXT_MESSAGE_TYPE_NORMAL;
+     time_t now = time (NULL);
+ 
+-    if (flags & PURPLE_MESSAGE_AUTO_RESP)
++    /* A prpl's notice, such as "Ada joined the group", is a Notice */
++    if (haze_message_route_is_notice (route))
++        type = TP_CHANNEL_TEXT_MESSAGE_TYPE_NOTICE;
++    else if (flags & PURPLE_MESSAGE_AUTO_RESP)
+         type = TP_CHANNEL_TEXT_MESSAGE_TYPE_AUTO_REPLY;
+     else if (purple_message_meify (text_plain, -1))
+         type = TP_CHANNEL_TEXT_MESSAGE_TYPE_ACTION;
+@@ -1163,10 +1166,6 @@ _make_message (HazeMUChannel *self, HazeMessageRoute route, const char *token,
+     if (flags & PURPLE_MESSAGE_DELAYED)
+         tp_message_set_boolean (message, 0, "scrollback", TRUE);
+ 
+-    /* As in HazeIMChannel: notices are stored without a notification */
+-    if (haze_message_route_is_silent (route))
+-        tp_message_set_boolean (message, 0, "silent", TRUE);
+-
+     if (mtime)
+         tp_message_set_int64 (message, 0, "message-sent", mtime);
+ 
+diff --git a/tests/test-message-route.c b/tests/test-message-route.c
+index 0809460..bbda119 100644
+--- a/tests/test-message-route.c
++++ b/tests/test-message-route.c
+@@ -83,9 +83,9 @@ test_error_notice_stays_delivery_error (void)
+ }
+ 
+ static void
+-test_notice_is_silent (void)
++test_a_notice_route_is_a_notice (void)
+ {
+-  g_assert_true (haze_message_route_is_silent (HAZE_MESSAGE_ROUTE_NOTICE));
++  g_assert_true (haze_message_route_is_notice (HAZE_MESSAGE_ROUTE_NOTICE));
+ }
+ 
+ static void
+@@ -119,9 +119,9 @@ test_notice_sender_is_contact (void)
+ }
+ 
+ static void
+-test_received_is_not_silent (void)
++test_received_is_no_notice (void)
+ {
+-  g_assert_false (haze_message_route_is_silent (HAZE_MESSAGE_ROUTE_RECEIVED));
++  g_assert_false (haze_message_route_is_notice (HAZE_MESSAGE_ROUTE_RECEIVED));
+ }
+ 
+ static void
+@@ -236,7 +236,7 @@ main (int argc, char **argv)
+       test_error_notice_stays_delivery_error);
+ 
+   g_test_add_func ("/message-route/silent/notice",
+-      test_notice_is_silent);
++      test_a_notice_route_is_a_notice);
+ 
+   g_test_add_func ("/message-route/sent-time/zero",
+       test_zero_timestamp_has_no_sent_time);
+@@ -251,7 +251,7 @@ main (int argc, char **argv)
+       test_notice_sender_is_contact);
+ 
+   g_test_add_func ("/message-route/silent/received",
+-      test_received_is_not_silent);
++      test_received_is_no_notice);
+ 
+   g_test_add_func ("/message-route/outgoing-token",
+       test_outgoing_token_is_unique_per_send);
+-- 
+2.98.0
+

@@ -1,10 +1,11 @@
 Name:       libpurple
 Summary:    libpurple library for IM clients like Pidgin and Finch
 Version:    2.14.14
-Release:    2
+Release:    3
 License:    GPLv2+ and GPLv2 and MIT
 URL:        https://pidgin.im/
 Source0:    https://downloads.sourceforge.net/project/pidgin/Pidgin/%{version}/pidgin-%{version}.tar.bz2
+Patch0:     0001-Tell-an-aliased-chat-s-conversation-about-its-new-custom-icon.patch
 Requires(post): /sbin/ldconfig
 Requires(postun): /sbin/ldconfig
 BuildRequires:  pkgconfig(glib-2.0)
@@ -13,6 +14,8 @@ BuildRequires:  pkgconfig(nss)
 BuildRequires:  intltool
 BuildRequires:  gettext-devel
 BuildRequires:  libtool
+BuildRequires:  automake
+BuildRequires:  autoconf
 
 %description
 libpurple contains the core IM support for IM clients such as Pidgin and
@@ -28,9 +31,11 @@ Header files and libraries required to build libpurple protocol plugins and
 libpurple-based clients such as telepathy-haze.
 
 %prep
-%autosetup -n %{name}-%{version}/upstream
+%autosetup -p1 -n %{name}-%{version}/upstream
 
 %build
+# The patches change Makefile.am files
+autoreconf -fi
 %configure --disable-static \
     --disable-gtkui \
     --disable-consoleui \

@@ -6,7 +6,7 @@
 Name:       tdlib-purple
 Summary:    Telegram protocol plugin for libpurple
 Version:    0.8.1+git20250517
-Release:    37
+Release:    40
 License:    GPLv2+
 URL:        https://github.com/maemo-leste-upstream-forks/tdlib-purple
 # Maemo Leste fork (branch maemo/excalibur), version 20250517.
@@ -41,6 +41,9 @@ Patch25:    0026-Name-a-deleted-account-s-buddy-as-Telegram-s-apps-do.patch
 Patch26:    0027-Tell-TDLib-which-group-chats-are-open.patch
 Patch27:    0028-Give-each-chat-member-their-title-in-the-group.patch
 Patch28:    0029-Write-group-events-as-notices.patch
+Patch29:    0030-Update-a-chat-s-members-in-place.patch
+Patch30:    0031-Give-a-group-chat-its-photo-once-downloaded.patch
+Patch31:    0032-Give-a-chat-its-new-photo-when-it-changes.patch
 BuildRequires:  cmake
 BuildRequires:  gettext
 BuildRequires:  tdlib-devel = 1.8.35

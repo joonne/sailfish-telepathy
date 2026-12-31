@@ -1,0 +1,164 @@
+From e135da501ecc33baf49f22881247ce2e9163dea6 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 22:12:37 +0200
+Subject: [PATCH] Mark properties that emit PropertiesChanged as their spec
+ says
+
+The code generator gave every property only its read and write flags,
+leaving out the org.freedesktop.DBus.Property.EmitsChangedSignal
+annotation, so the properties mixin announced a changed property in
+neither the changed nor the invalidated list: a room's new picture or
+its members' new roles reached no client. Read the annotation from the
+property, falling back to its interface, as telepathy-glib's generator
+does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/Makefile.am                   |  8 ++++--
+ tests/emits-changed.xml             | 20 +++++++++++++++
+ tests/test-codegen-emits-changed.sh | 39 +++++++++++++++++++++++++++++
+ tools/glib-ginterface-gen.py        | 21 ++++++++++++++++
+ 4 files changed, 86 insertions(+), 2 deletions(-)
+ create mode 100644 tests/emits-changed.xml
+ create mode 100755 tests/test-codegen-emits-changed.sh
+
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+index e6bc6a3..f58aa59 100644
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -8,9 +8,13 @@ endif
+ 
+ CLEANFILES = haze-testing.log
+ 
+-TESTS = test-media-note test-message-attachments test-message-reaction test-message-reply test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
++check_PROGRAMS = test-media-note test-message-attachments test-message-reaction test-message-reply test-outgoing-action test-received-media test-message-body test-message-route test-message-token \
+ 	test-persistence test-privacy test-room-title test-room-description test-room-picture test-member-role test-room-member test-room-join test-share-request
+-check_PROGRAMS = $(TESTS)
++TESTS = $(check_PROGRAMS) test-codegen-emits-changed.sh
++AM_TESTS_ENVIRONMENT = PYTHON='$(PYTHON)'; export PYTHON;
++TEST_EXTENSIONS = .sh
++SH_LOG_COMPILER = $(SHELL)
++EXTRA_DIST = test-codegen-emits-changed.sh emits-changed.xml
+ 
+ test_media_note_SOURCES = test-media-note.c
+ test_message_attachments_SOURCES = test-message-attachments.c
+diff --git a/tests/emits-changed.xml b/tests/emits-changed.xml
+new file mode 100644
+index 0000000..5cf728e
+--- /dev/null
++++ b/tests/emits-changed.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" ?>
++<node name="/Emits_Changed"
++  xmlns:tp="http://telepathy.freedesktop.org/wiki/DbusSpec#extensions-v0">
++  <interface name="org.freedesktop.Telepathy.Check.EmitsChanged">
++    <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal"
++                value="true"/>
++    <property name="Announced" tp:name-for-bindings="Announced"
++              type="u" access="read"/>
++    <property name="Quiet" tp:name-for-bindings="Quiet"
++              type="u" access="read">
++      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal"
++                  value="false"/>
++    </property>
++    <property name="Invalidated" tp:name-for-bindings="Invalidated"
++              type="u" access="read">
++      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal"
++                  value="invalidates"/>
++    </property>
++  </interface>
++</node>
+diff --git a/tests/test-codegen-emits-changed.sh b/tests/test-codegen-emits-changed.sh
+new file mode 100755
+index 0000000..87799ec
+--- /dev/null
++++ b/tests/test-codegen-emits-changed.sh
+@@ -0,0 +1,39 @@
++#!/bin/sh
++# The generated property info marks a property as emitting
++# PropertiesChanged as its EmitsChangedSignal annotation says.
++set -e
++srcdir=${srcdir:-.}
++out=$(mktemp -d)
++trap 'rm -rf "$out"' EXIT
++mkdir -p "$out/_gen"
++${PYTHON:-python3} "$srcdir/../tools/glib-ginterface-gen.py" \
++    --filename="$out/_gen/svc" --signal-marshal-prefix=_check \
++    --allow-unstable "$srcdir/emits-changed.xml" Check_Svc_
++
++fails=0
++check () {
++    if grep -F "/* $1 */" "$out/_gen/svc.c" | grep -qF "$2"; then
++        echo "ok - $3"
++    else
++        echo "not ok - $3"
++        fails=1
++    fi
++}
++
++check Announced TP_DBUS_PROPERTIES_MIXIN_FLAG_EMITS_CHANGED \
++    "an interface's annotation marks its properties as emitting changes"
++check_not () {
++    if grep -F "/* $1 */" "$out/_gen/svc.c" | grep -qF "$2"; then
++        echo "not ok - $3"
++        fails=1
++    else
++        echo "ok - $3"
++    fi
++}
++
++check_not Quiet EMITS_ \
++    "a property's own annotation comes before its interface's"
++check Invalidated TP_DBUS_PROPERTIES_MIXIN_FLAG_EMITS_INVALIDATED \
++    "a property can be announced as invalidated"
++
++exit $fails
+diff --git a/tools/glib-ginterface-gen.py b/tools/glib-ginterface-gen.py
+index 7e117f2..b813a25 100644
+--- a/tools/glib-ginterface-gen.py
++++ b/tools/glib-ginterface-gen.py
+@@ -33,6 +33,16 @@ from libglibcodegen import Signature, type_to_gtype, key_by_name, \
+ 
+ NS_TP = "http://telepathy.freedesktop.org/wiki/DbusSpec#extensions-v0"
+ 
++def get_emits_changed(node):
++    try:
++        return [
++            annotation.getAttribute('value')
++            for annotation in node.getElementsByTagName('annotation')
++            if annotation.getAttribute('name') == 'org.freedesktop.DBus.Property.EmitsChangedSignal'
++            ][0]
++    except IndexError:
++        return None
++
+ class Generator(object):
+ 
+     def __init__(self, dom, prefix, basename, signal_marshal_prefix,
+@@ -89,6 +99,7 @@ class Generator(object):
+         assert len(interfaces) == 1, interfaces
+         interface = interfaces[0]
+         self.iface_name = interface.getAttribute('name')
++        iface_emits_changed = get_emits_changed(interface)
+ 
+         tmp = interface.getAttribute('tp:implement-service')
+         if tmp == "no":
+@@ -260,6 +271,16 @@ class Generator(object):
+                     flags = ('TP_DBUS_PROPERTIES_MIXIN_FLAG_READ | '
+                              'TP_DBUS_PROPERTIES_MIXIN_FLAG_WRITE')
+ 
++                prop_emits_changed = get_emits_changed(m)
++
++                if prop_emits_changed is None:
++                    prop_emits_changed = iface_emits_changed
++
++                if prop_emits_changed == 'true':
++                    flags += ' | TP_DBUS_PROPERTIES_MIXIN_FLAG_EMITS_CHANGED'
++                elif prop_emits_changed == 'invalidates':
++                    flags += ' | TP_DBUS_PROPERTIES_MIXIN_FLAG_EMITS_INVALIDATED'
++
+                 self.b('      { 0, %s, "%s", 0, NULL, NULL }, /* %s */'
+                        % (flags, m.getAttribute('type'), m.getAttribute('name')))
+ 
+-- 
+2.98.0
+

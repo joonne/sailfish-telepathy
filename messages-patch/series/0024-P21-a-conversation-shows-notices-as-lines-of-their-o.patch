@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 08:50:55 +0200
+Subject: [PATCH] P21: a conversation shows notices as lines of their own
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/MessagesView.qml | 30 ++++++++++++++++++++++++++++-
+ 1 file changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+index fd4ba4f..ab9acd1 100644
+--- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
++++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
+@@ -98,6 +98,9 @@ SilicaListView {
+         id: wrapper
+ 
+         property bool isSMS: MessageUtils.isSMS(model.localUid)
++        // A connection manager's notice, such as "Ada joined the group".
++        property bool isNotice: model.extraProperties !== undefined && model.extraProperties !== null
++                                && String(model.extraProperties.notice) === "true"
+         // This would normally be previousSection, but our model's order is inverted.
+         property bool sectionBoundary: (ListView.nextSection != "" && ListView.nextSection !== ListView.section)
+                                         || model.index === messagesView.count - 1
+@@ -128,7 +131,7 @@ SilicaListView {
+ 
+             y: section ? section.y + section.height : 0
+             width: parent.width
+-            sourceComponent: isSMS ? smsDelegate : imDelegate
++            sourceComponent: isNotice ? noticeDelegate : (isSMS ? smsDelegate : imDelegate)
+         }
+ 
+         onSectionBoundaryChanged: {
+@@ -161,6 +164,31 @@ SilicaListView {
+             }
+         }
+ 
++        Component {
++            id: noticeDelegate
++
++            // A line of its own, as Silica's view placeholders are written,
++            // not a message of anyone's.
++            ListItem {
++                contentHeight: noticeLabel.height + 2 * Theme.paddingSmall
++                enabled: false
++
++                Label {
++                    id: noticeLabel
++
++                    x: Theme.horizontalPageMargin
++                    width: parent.width - 2 * Theme.horizontalPageMargin
++                    anchors.verticalCenter: parent.verticalCenter
++                    horizontalAlignment: Text.AlignHCenter
++                    wrapMode: Text.Wrap
++                    textFormat: Text.PlainText
++                    text: model.freeText
++                    color: Theme.secondaryColor
++                    font.pixelSize: Theme.fontSizeExtraSmall
++                }
++            }
++        }
++
+         Component {
+             id: imDelegate
+ 

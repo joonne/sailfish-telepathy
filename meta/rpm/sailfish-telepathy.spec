@@ -5,7 +5,7 @@
 
 Name:       sailfish-telepathy
 Version:    0.1.0
-Release:    112
+Release:    118
 Summary:    Telegram and Signal in the Sailfish OS Messages app
 License:    GPL-2.0-or-later
 URL:        https://github.com/joonne/sailfish-telepathy
@@ -21,7 +21,7 @@ Summary:    Messages app support for Telegram and Signal accounts
 Requires:   libcommhistory-qt5 = 1.13.1-1.22.2.7
 Requires:   libcommhistory-qt5-declarative = 1.13.1-1.22.2.7
 Requires:   libcommhistory-qt5-tools = 1.13.1-1.22.2.7
-Requires:   commhistory-daemon = 0.9.6-1.17.4.22
+Requires:   commhistory-daemon = 0.9.6-1.17.4.23
 Requires:   nemo-qml-plugin-messages-internal-qt5 = 0.1.32-1.8.1.12
 Requires:   telepathy-accounts-signon = 0.1.30-1.8.4.5
 Requires:   sailfish-components-accounts-qt5 = 0.4.9-1.4.3
@@ -31,7 +31,7 @@ Requires:   contactsd = 1.5.0-1.19.1.6
 # The Messages patch draws what Messages has no view for (reactions,
 # quotes, edits); plain messaging works without it.
 # pins patch
-Requires:   sailfish-telepathy-messages-patch = 0.2.0-22
+Requires:   sailfish-telepathy-messages-patch = 0.2.0-23
 # end pins
 
 %description messages
@@ -44,9 +44,9 @@ Sailfish Telepathy, keeping accounts and messages.
 Summary:    Telegram in the Messages app
 Requires:   %{name}-messages = %{version}-%{release}
 # pins telegram
-Requires:   libpurple = 2.14.14-2
-Requires:   tdlib-purple = 0.8.1+git20250517-37
-Requires:   telepathy-haze = 0.8.1-30
+Requires:   libpurple = 2.14.14-3
+Requires:   tdlib-purple = 0.8.1+git20250517-40
+Requires:   telepathy-haze = 0.8.1-32
 Requires:   telegram-tdlib-login = 0.1.0-1
 Requires:   sailfish-account-telegram = 0.1.0-8
 # end pins

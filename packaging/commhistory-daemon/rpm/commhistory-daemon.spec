@@ -4,7 +4,7 @@ Name:       commhistory-daemon
 Summary:    Communications event history database daemon
 Version:    0.9.6
 # Above Jolla's 0.9.6-1.17.4.jolla so it replaces the installed build.
-Release:    1.17.4.22
+Release:    1.17.4.23
 License:    LGPLv2
 URL:        https://github.com/sailfishos/commhistory-daemon
 # Sailfish OS upstream, tag 0.9.6.
@@ -34,6 +34,7 @@ Patch20:    0021-Keep-an-edit-of-our-reply-as-its-own-text.patch
 Patch21:    0022-Delete-an-account-s-message-by-its-token-over-D-Bus.patch
 Patch22:    0023-Remove-our-message-when-we-delete-it-for-everyone.patch
 Patch23:    0024-Leave-our-message-until-its-network-deletes-it.patch
+Patch24:    0025-Keep-a-connection-manager-s-notices-in-the-conversation.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5DBus)
 BuildRequires:  pkgconfig(Qt5Contacts)

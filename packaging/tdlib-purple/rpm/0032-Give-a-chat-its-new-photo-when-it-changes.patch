@@ -1,0 +1,110 @@
+From 71246391b8050d907a475f4feccaf461e453af71 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 13:53:13 +0200
+Subject: [PATCH] Give a chat its new photo when it changes
+
+A chat's photo stayed what it was when the chat was listed, as its
+updates went unhandled. Keep the new photo, which updating the chat
+then downloads and shows, as a new title is.
+
+No test: the whole-plugin suite, which fakes TDLib's updates, doesn't
+build (joonne/sailfish-telepathy#29).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ account-data.cpp | 7 +++++++
+ account-data.h   | 1 +
+ identifiers.cpp  | 5 +++++
+ identifiers.h    | 2 ++
+ td-client.cpp    | 9 +++++++++
+ 5 files changed, 24 insertions(+)
+
+diff --git a/account-data.cpp b/account-data.cpp
+index c98dfeb..70fc227 100644
+--- a/account-data.cpp
++++ b/account-data.cpp
+@@ -460,6 +460,13 @@ void TdAccountData::updateChatTitle(ChatId chatId, const std::string &title)
+         it->second.chat->title_ = title;
+ }
+ 
++void TdAccountData::updateChatPhoto(ChatId chatId, td::td_api::object_ptr<td::td_api::chatPhotoInfo> photo)
++{
++    auto it = m_chatInfo.find(chatId);
++    if (it != m_chatInfo.end())
++        it->second.chat->photo_ = std::move(photo);
++}
++
+ void TdAccountData::updateSmallChatPhoto(ChatId chatId, td::td_api::object_ptr<td::td_api::file> photo)
+ {
+     auto it = m_chatInfo.find(chatId);
+diff --git a/account-data.h b/account-data.h
+index 873115a..63b0a12 100644
+--- a/account-data.h
++++ b/account-data.h
+@@ -340,6 +340,7 @@ public:
+     void addChat(TdChatPtr chat); // Updates existing chat if any
+     void updateChatPosition(ChatId chatId, td::td_api::object_ptr<td::td_api::chatPosition> &&position);
+     void updateChatTitle(ChatId chatId, const std::string &title);
++    void updateChatPhoto(ChatId chatId, td::td_api::object_ptr<td::td_api::chatPhotoInfo> photo);
+     void updateSmallChatPhoto(ChatId chatId, td::td_api::object_ptr<td::td_api::file> photo);
+     void setContacts(const td::td_api::users &users);
+     void getContactsWithNoChat(std::vector<UserId> &userIds);
+diff --git a/identifiers.cpp b/identifiers.cpp
+index 4458918..837c02d 100644
+--- a/identifiers.cpp
++++ b/identifiers.cpp
+@@ -117,6 +117,11 @@ ChatId getChatId(const td::td_api::updateChatTitle &update)
+     return ChatId(update.chat_id_);
+ }
+ 
++ChatId getChatId(const td::td_api::updateChatPhoto &update)
++{
++    return ChatId(update.chat_id_);
++}
++
+ ChatId getChatId(const td::td_api::updateDeleteMessages &update)
+ {
+     return ChatId(update.chat_id_);
+diff --git a/identifiers.h b/identifiers.h
+index 462915c..bdd8af4 100644
+--- a/identifiers.h
++++ b/identifiers.h
+@@ -75,6 +75,7 @@ DEFINE_ID_CLASS(ChatId, int64_t)
+     friend ChatId getId(const td::td_api::chat &chat);
+     friend ChatId getChatId(const td::td_api::updateChatPosition &update);
+     friend ChatId getChatId(const td::td_api::updateChatTitle &update);
++    friend ChatId getChatId(const td::td_api::updateChatPhoto &update);
+     friend ChatId getChatId(const td::td_api::messageOriginChannel &forwardOrigin);
+     friend ChatId getChatId(const td::td_api::message &message);
+     friend ChatId getChatId(const td::td_api::updateChatAction &update);
+@@ -131,6 +132,7 @@ UserId 	     getUserId(const td::td_api::object_ptr<td::td_api::MessageSender>&
+ 
+ ChatId       getChatId(const td::td_api::updateChatPosition &update);
+ ChatId       getChatId(const td::td_api::updateChatTitle &update);
++ChatId       getChatId(const td::td_api::updateChatPhoto &update);
+ ChatId       getChatId(const td::td_api::messageOriginChannel &forwardOrigin);
+ ChatId       getChatId(const td::td_api::message &message);
+ ChatId       getChatId(const td::td_api::updateChatAction &update);
+diff --git a/td-client.cpp b/td-client.cpp
+index e398238..90cf4e7 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -243,6 +243,15 @@ void PurpleTdClient::processUpdate(td::td_api::Object &update)
+         break;
+     }
+ 
++    case td::td_api::updateChatPhoto::ID: {
++        auto &chatPhotoUpdate = static_cast<td::td_api::updateChatPhoto &>(update);
++        purple_debug_misc(config::pluginId, "Incoming update: update chat photo for chat %" G_GINT64_FORMAT "\n",
++                          chatPhotoUpdate.chat_id_);
++        m_data.updateChatPhoto(getChatId(chatPhotoUpdate), std::move(chatPhotoUpdate.photo_));
++        updateChat(m_data.getChat(getChatId(chatPhotoUpdate)));
++        break;
++    }
++
+     case td::td_api::updateChatLastMessage::ID: {
+         auto &lastMessage = static_cast<td::td_api::updateChatLastMessage &>(update);
+         updateChatLastMessage(lastMessage);
+-- 
+2.98.0
+

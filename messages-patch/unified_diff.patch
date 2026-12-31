@@ -907,10 +907,10 @@ index aa56138..67f5f5c 100644
          }
          wrapMode: Text.Wrap
 diff --git a/usr/share/jolla-messages/pages/conversation/MessagesView.qml b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-index 631f222..fd4ba4f 100644
+index 631f222..ab9acd1 100644
 --- a/usr/share/jolla-messages/pages/conversation/MessagesView.qml
 +++ b/usr/share/jolla-messages/pages/conversation/MessagesView.qml
-@@ -42,6 +42,58 @@ SilicaListView {
+@@ -42,10 +42,65 @@ SilicaListView {
          }
      }
  
@@ -969,7 +969,54 @@ index 631f222..fd4ba4f 100644
      delegate: Item {
          id: wrapper
  
-@@ -115,6 +167,23 @@ SilicaListView {
+         property bool isSMS: MessageUtils.isSMS(model.localUid)
++        // A connection manager's notice, such as "Ada joined the group".
++        property bool isNotice: model.extraProperties !== undefined && model.extraProperties !== null
++                                && String(model.extraProperties.notice) === "true"
+         // This would normally be previousSection, but our model's order is inverted.
+         property bool sectionBoundary: (ListView.nextSection != "" && ListView.nextSection !== ListView.section)
+                                         || model.index === messagesView.count - 1
+@@ -76,7 +131,7 @@ SilicaListView {
+ 
+             y: section ? section.y + section.height : 0
+             width: parent.width
+-            sourceComponent: isSMS ? smsDelegate : imDelegate
++            sourceComponent: isNotice ? noticeDelegate : (isSMS ? smsDelegate : imDelegate)
+         }
+ 
+         onSectionBoundaryChanged: {
+@@ -109,12 +164,54 @@ SilicaListView {
+             }
+         }
+ 
++        Component {
++            id: noticeDelegate
++
++            // A line of its own, as Silica's view placeholders are written,
++            // not a message of anyone's.
++            ListItem {
++                contentHeight: noticeLabel.height + 2 * Theme.paddingSmall
++                enabled: false
++
++                Label {
++                    id: noticeLabel
++
++                    x: Theme.horizontalPageMargin
++                    width: parent.width - 2 * Theme.horizontalPageMargin
++                    anchors.verticalCenter: parent.verticalCenter
++                    horizontalAlignment: Text.AlignHCenter
++                    wrapMode: Text.Wrap
++                    textFormat: Text.PlainText
++                    text: model.freeText
++                    color: Theme.secondaryColor
++                    font.pixelSize: Theme.fontSizeExtraSmall
++                }
++            }
++        }
++
+         Component {
+             id: imDelegate
+ 
              IMMessageDelegate {
                  modelData: model
                  eventStatus: wrapper.eventStatus
@@ -993,7 +1040,7 @@ index 631f222..fd4ba4f 100644
              }
          }
      }
-@@ -184,9 +253,17 @@ SilicaListView {
+@@ -184,9 +281,17 @@ SilicaListView {
      }
  
      function remove(contentItem) {
@@ -1012,7 +1059,7 @@ index 631f222..fd4ba4f 100644
              })
      }
  
-@@ -213,6 +290,60 @@ SilicaListView {
+@@ -213,6 +318,60 @@ SilicaListView {
  
              width: parent ? parent.width : Screen.width
  
@@ -1073,7 +1120,7 @@ index 631f222..fd4ba4f 100644
              MenuItem {
                  id: retryItem
  
-@@ -238,6 +369,8 @@ SilicaListView {
+@@ -238,6 +397,8 @@ SilicaListView {
                  onClicked: copy(menu.parent)
              }
              MenuItem {

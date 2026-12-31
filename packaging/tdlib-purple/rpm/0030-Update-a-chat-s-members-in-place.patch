@@ -1,0 +1,161 @@
+From 67b585c0f3654ce654956bcba613532f0aa64176 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 12:58:18 +0200
+Subject: [PATCH] Update a chat's members in place
+
+Setting a chat's members cleared them all and added them back, which
+told UIs that everyone, us included, left the chat and joined again
+whenever its members were listed, such as after its picture changed.
+Remove those who left, add those who joined, and update the roles and
+titles of those who stayed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ client-utils.cpp               | 48 +++++++++++++++++++++++++---------
+ group-membership.cpp           | 13 +++++++++
+ group-membership.h             |  7 +++++
+ test/group-membership-test.cpp | 12 +++++++++
+ 4 files changed, 67 insertions(+), 13 deletions(-)
+
+diff --git a/client-utils.cpp b/client-utils.cpp
+index abb201f..111644f 100644
+--- a/client-utils.cpp
++++ b/client-utils.cpp
+@@ -607,8 +607,8 @@ static void setChatMembers(PurpleConvChat *purpleChat,
+                            const std::vector<td::td_api::object_ptr<td::td_api::chatMember>> &members,
+                            const TdAccountData &account)
+ {
+-    GList *flags = NULL;
+     std::vector<std::string> nameData;
++    std::vector<PurpleConvChatBuddyFlags> flagData;
+     std::vector<std::string> titles;
+ 
+     for (const auto &member: members) {
+@@ -641,28 +641,50 @@ static void setChatMembers(PurpleConvChat *purpleChat,
+             flag = PURPLE_CBFLAGS_OP;
+         else
+             flag = PURPLE_CBFLAGS_NONE;
+-        flags = g_list_append(flags, GINT_TO_POINTER(flag));
++        flagData.push_back(flag);
+         titles.push_back(memberTitle(member->status_));
+     }
+ 
+-    GList *names = NULL;
+-    for (const std::string &name: nameData)
+-        names = g_list_append(names, const_cast<char *>(name.c_str()));
++    // The members change in place: clearing them all would tell UIs that
++    // everyone, us included, left and joined again.
++    std::vector<std::string> current;
++    for (GList *user = purple_conv_chat_get_users(purpleChat); user; user = user->next)
++        current.emplace_back(static_cast<PurpleConvChatBuddy *>(user->data)->name);
++    const MemberChanges changes = memberChanges(current, nameData);
++
++    GList *left = NULL;
++    for (const std::string &name: changes.left)
++        left = g_list_append(left, const_cast<char *>(name.c_str()));
++    if (left)
++        purple_conv_chat_remove_users(purpleChat, left, NULL);
++    g_list_free(left);
+ 
+-    purple_conv_chat_clear_users(purpleChat);
+-    purple_conv_chat_add_users(purpleChat, names, NULL, flags, false);
++    GList *names = NULL;
++    GList *flags = NULL;
++    for (size_t i = 0; i < nameData.size(); i++) {
++        if (std::find(changes.joined.begin(), changes.joined.end(), nameData[i]) != changes.joined.end()) {
++            names = g_list_append(names, const_cast<char *>(nameData[i].c_str()));
++            flags = g_list_append(flags, GINT_TO_POINTER(flagData[i]));
++        }
++    }
++    if (names)
++        purple_conv_chat_add_users(purpleChat, names, NULL, flags, false);
+     g_list_free(names);
++    g_list_free(flags);
+ 
+-    // The title the group's owner or admins gave the member, for the UI to
+-    // show next to their name.
+     for (size_t i = 0; i < nameData.size(); i++) {
+-        if (titles[i].empty())
+-            continue;
+         PurpleConvChatBuddy *buddy = purple_conv_chat_cb_find(purpleChat, nameData[i].c_str());
+-        if (buddy)
++        if (!buddy)
++            continue;
++        // A member who stayed keeps up with their role
++        if (buddy->flags != flagData[i])
++            purple_conv_chat_user_set_flags(purpleChat, nameData[i].c_str(), flagData[i]);
++        // and the title the group's owner or admins gave them, for the UI to
++        // show next to their name.
++        const char *title = purple_conv_chat_cb_get_attribute(buddy, "title");
++        if (titles[i] != (title ? title : ""))
+             purple_conv_chat_cb_set_attribute(purpleChat, buddy, "title", titles[i].c_str());
+     }
+-    g_list_free(flags);
+ }
+ 
+ void updateChatConversation(PurpleConvChat *purpleChat, const td::td_api::basicGroupFullInfo &groupInfo,
+diff --git a/group-membership.cpp b/group-membership.cpp
+index 30af27f..610ae75 100644
+--- a/group-membership.cpp
++++ b/group-membership.cpp
+@@ -1,4 +1,5 @@
+ #include "group-membership.h"
++#include <algorithm>
+ 
+ bool isGroupMember(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &status)
+ {
+@@ -26,3 +27,15 @@ std::string memberTitle(const td::td_api::object_ptr<td::td_api::ChatMemberStatu
+         return static_cast<const td::td_api::chatMemberStatusCreator &>(*status).custom_title_;
+     return "";
+ }
++
++MemberChanges memberChanges(const std::vector<std::string> &current, const std::vector<std::string> &listed)
++{
++    MemberChanges changes;
++    for (const std::string &member : current)
++        if (std::find(listed.begin(), listed.end(), member) == listed.end())
++            changes.left.push_back(member);
++    for (const std::string &member : listed)
++        if (std::find(current.begin(), current.end(), member) == current.end())
++            changes.joined.push_back(member);
++    return changes;
++}
+diff --git a/group-membership.h b/group-membership.h
+index 2c21f99..24a8f11 100644
+--- a/group-membership.h
++++ b/group-membership.h
+@@ -8,4 +8,11 @@ bool isGroupMember(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &s
+ // empty when they have none.
+ std::string memberTitle(const td::td_api::object_ptr<td::td_api::ChatMemberStatus> &status);
+ 
++// How a chat's members change when it lists these members, by their names.
++struct MemberChanges {
++    std::vector<std::string> left;
++    std::vector<std::string> joined;
++};
++MemberChanges memberChanges(const std::vector<std::string> &current, const std::vector<std::string> &listed);
++
+ #endif
+diff --git a/test/group-membership-test.cpp b/test/group-membership-test.cpp
+index 6be33a5..e4f5a9a 100644
+--- a/test/group-membership-test.cpp
++++ b/test/group-membership-test.cpp
+@@ -22,3 +22,15 @@ TEST(MemberTitle, TheOwnersCustomTitleIsTheirTitle)
+         td::td_api::make_object<td::td_api::chatMemberStatusCreator>("Founder", false, true);
+     EXPECT_EQ("Founder", memberTitle(status));
+ }
++
++TEST(MemberChanges, AMemberNoLongerListedLeft)
++{
++    const MemberChanges changes = memberChanges({"Ada", "Bob"}, {"Ada"});
++    EXPECT_EQ(std::vector<std::string>{"Bob"}, changes.left);
++}
++
++TEST(MemberChanges, ANewlyListedMemberJoined)
++{
++    const MemberChanges changes = memberChanges({"Ada"}, {"Ada", "Cy"});
++    EXPECT_EQ(std::vector<std::string>{"Cy"}, changes.joined);
++}
+-- 
+2.98.0
+

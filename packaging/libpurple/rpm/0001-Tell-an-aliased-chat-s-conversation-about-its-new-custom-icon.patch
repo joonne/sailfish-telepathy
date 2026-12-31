@@ -1,0 +1,235 @@
+From 1207a5cba0a56a957ad6426a54bb495ea315218a Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 14:33:18 +0200
+Subject: [PATCH] Tell an aliased chat's conversation about its new custom icon
+
+purple_buddy_icons_node_set_custom_icon looked a chat's conversation up
+by purple_chat_get_name, which gives the chat's alias when it has one,
+while the conversation is named by the chat's identifying component. A
+chat with an alias, such as one a prpl names by its title, never had
+its conversation updated with PURPLE_CONV_UPDATE_ICON, so UIs showed a
+new icon only once they read it again. Look the conversation up by the
+identifying component.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libpurple/buddyicon.c             |  28 +++++++-
+ libpurple/tests/Makefile.am       |   1 +
+ libpurple/tests/check_libpurple.c |   1 +
+ libpurple/tests/test_buddyicon.c  | 114 ++++++++++++++++++++++++++++++
+ libpurple/tests/tests.h           |   1 +
+ 5 files changed, 144 insertions(+), 1 deletion(-)
+ create mode 100644 libpurple/tests/test_buddyicon.c
+
+diff --git a/libpurple/buddyicon.c b/libpurple/buddyicon.c
+index e243ab0..7ac2dec 100644
+--- a/libpurple/buddyicon.c
++++ b/libpurple/buddyicon.c
+@@ -31,6 +31,7 @@
+ #include "dbus-maybe.h"
+ #include "debug.h"
+ #include "imgstore.h"
++#include "prpl.h"
+ #include "util.h"
+ 
+ /* NOTE: Instances of this struct are allocated without zeroing the memory, so
+@@ -852,6 +853,31 @@ purple_buddy_icons_node_find_custom_icon(PurpleBlistNode *node)
+ 	return NULL;
+ }
+ 
++/* The name of a chat's conversation: its identifying component, which
++ * purple_chat_get_name gives only when the chat has no alias. */
++static const char *
++chat_conversation_name(PurpleChat *chat)
++{
++	PurpleConnection *gc = purple_account_get_connection(purple_chat_get_account(chat));
++	PurplePlugin *prpl = gc ? purple_connection_get_prpl(gc) : NULL;
++	PurplePluginProtocolInfo *prpl_info = prpl ? PURPLE_PLUGIN_PROTOCOL_INFO(prpl) : NULL;
++	struct proto_chat_entry *pce;
++	const char *name;
++	GList *parts;
++
++	if (prpl_info == NULL || prpl_info->chat_info == NULL)
++		return purple_chat_get_name(chat);
++
++	parts = prpl_info->chat_info(gc);
++	if (parts == NULL)
++		return purple_chat_get_name(chat);
++	pce = parts->data;
++	name = g_hash_table_lookup(purple_chat_get_components(chat), pce->identifier);
++	g_list_free_full(parts, g_free);
++
++	return name;
++}
++
+ PurpleStoredImage *
+ purple_buddy_icons_node_set_custom_icon(PurpleBlistNode *node,
+                                         guchar *icon_data, size_t icon_len)
+@@ -917,7 +943,7 @@ purple_buddy_icons_node_set_custom_icon(PurpleBlistNode *node,
+ 	} else if (PURPLE_BLIST_NODE_IS_CHAT(node)) {
+ 		PurpleConversation *conv = NULL;
+ 
+-		conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, purple_chat_get_name((PurpleChat*)node), purple_chat_get_account((PurpleChat*)node));
++		conv = purple_find_conversation_with_account(PURPLE_CONV_TYPE_CHAT, chat_conversation_name((PurpleChat*)node), purple_chat_get_account((PurpleChat*)node));
+ 		if (conv) {
+ 			purple_conversation_update(conv, PURPLE_CONV_UPDATE_ICON);
+ 		}
+diff --git a/libpurple/tests/Makefile.am b/libpurple/tests/Makefile.am
+index cf1b760..c8d403e 100644
+--- a/libpurple/tests/Makefile.am
++++ b/libpurple/tests/Makefile.am
+@@ -10,6 +10,7 @@ check_PROGRAMS=check_libpurple
+ check_libpurple_SOURCES=\
+         check_libpurple.c \
+ 	    tests.h \
++		test_buddyicon.c \
+ 		test_cipher.c \
+ 		test_jabber_caps.c \
+ 		test_jabber_digest_md5.c \
+diff --git a/libpurple/tests/check_libpurple.c b/libpurple/tests/check_libpurple.c
+index fa32d99..60c1144 100644
+--- a/libpurple/tests/check_libpurple.c
++++ b/libpurple/tests/check_libpurple.c
+@@ -86,6 +86,7 @@ int main(void)
+ 
+ 	sr = srunner_create (master_suite());
+ 
++	srunner_add_suite(sr, buddyicon_suite());
+ 	srunner_add_suite(sr, cipher_suite());
+ 	srunner_add_suite(sr, jabber_caps_suite());
+ 	srunner_add_suite(sr, jabber_digest_md5_suite());
+diff --git a/libpurple/tests/test_buddyicon.c b/libpurple/tests/test_buddyicon.c
+new file mode 100644
+index 0000000..2cc155c
+--- /dev/null
++++ b/libpurple/tests/test_buddyicon.c
+@@ -0,0 +1,114 @@
++#include <string.h>
++
++#include "tests.h"
++#include "../blist.h"
++#include "../buddyicon.h"
++#include "../connection.h"
++#include "../conversation.h"
++#include "../plugin.h"
++#include "../prpl.h"
++
++/******************************************************************************
++ * A protocol whose chats are named by their "room" component
++ *****************************************************************************/
++static GList *
++check_chat_info(PurpleConnection *gc)
++{
++	struct proto_chat_entry *pce = g_new0(struct proto_chat_entry, 1);
++
++	pce->label = "Room";
++	pce->identifier = "room";
++	pce->required = TRUE;
++
++	return g_list_append(NULL, pce);
++}
++
++static PurplePluginProtocolInfo check_prpl_info = {
++	.chat_info = check_chat_info,
++	.struct_size = sizeof(PurplePluginProtocolInfo)
++};
++
++static PurplePluginInfo check_prpl_plugin_info = {
++	.magic = PURPLE_PLUGIN_MAGIC,
++	.major_version = PURPLE_MAJOR_VERSION,
++	.minor_version = PURPLE_MINOR_VERSION,
++	.type = PURPLE_PLUGIN_PROTOCOL,
++	.priority = PURPLE_PRIORITY_DEFAULT,
++	.id = "prpl-check-buddyicon",
++	.name = "Check",
++	.extra_info = &check_prpl_info
++};
++
++static PurplePlugin *
++check_prpl(void)
++{
++	PurplePlugin *plugin = purple_find_prpl(check_prpl_plugin_info.id);
++
++	if (plugin == NULL) {
++		plugin = purple_plugin_new(TRUE, NULL);
++		plugin->info = &check_prpl_plugin_info;
++		purple_plugin_register(plugin);
++		purple_plugins_probe(NULL);
++		plugin = purple_find_prpl(check_prpl_plugin_info.id);
++	}
++
++	return plugin;
++}
++
++static void
++conversation_updated(PurpleConversation *conv, PurpleConvUpdateType type,
++                     gpointer data)
++{
++	if (type == PURPLE_CONV_UPDATE_ICON)
++		(*(int *)data)++;
++}
++
++/******************************************************************************
++ * Tests
++ *****************************************************************************/
++START_TEST(test_custom_icon_updates_aliased_chats_conversation)
++{
++	static int handle;
++	PurpleAccount *account;
++	PurpleConnection *gc;
++	PurpleChat *chat;
++	GHashTable *components;
++	int updates = 0;
++
++	if (purple_get_blist() == NULL)
++		purple_set_blist(purple_blist_new());
++	purple_buddy_icons_set_caching(FALSE);
++
++	account = purple_account_new("me", check_prpl_plugin_info.id);
++	gc = g_new0(PurpleConnection, 1);
++	gc->prpl = check_prpl();
++	gc->account = account;
++	purple_account_set_connection(account, gc);
++
++	components = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
++	g_hash_table_insert(components, g_strdup("room"), g_strdup("room-1"));
++	chat = purple_chat_new(account, "Our room", components);
++	purple_conversation_new(PURPLE_CONV_TYPE_CHAT, account, "room-1");
++
++	purple_signal_connect(purple_conversations_get_handle(),
++	                      "conversation-updated", &handle,
++	                      PURPLE_CALLBACK(conversation_updated), &updates);
++	purple_buddy_icons_node_set_custom_icon((PurpleBlistNode *)chat,
++	                                        (guchar *)g_strdup("icon"), 4);
++	purple_signals_disconnect_by_handle(&handle);
++
++	assert_int_equal(1, updates);
++}
++END_TEST
++
++Suite *
++buddyicon_suite(void)
++{
++	Suite *s = suite_create("Buddy Icon Suite");
++	TCase *tc = tcase_create("Custom icons");
++
++	tcase_add_test(tc, test_custom_icon_updates_aliased_chats_conversation);
++	suite_add_tcase(s, tc);
++
++	return s;
++}
+diff --git a/libpurple/tests/tests.h b/libpurple/tests/tests.h
+index 815b157..ef598ce 100644
+--- a/libpurple/tests/tests.h
++++ b/libpurple/tests/tests.h
+@@ -8,6 +8,7 @@
+ /* define the test suites here */
+ /* remember to add the suite to the runner in check_libpurple.c */
+ Suite * master_suite(void);
++Suite * buddyicon_suite(void);
+ Suite * cipher_suite(void);
+ Suite * jabber_caps_suite(void);
+ Suite * jabber_digest_md5_suite(void);
+-- 
+2.98.0
+

@@ -1,0 +1,34 @@
+From 30eb38f17a49cc4e3ea49e56c4a8def641e74786 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Thu, 31 Dec 2026 13:29:51 +0200
+Subject: [PATCH] Give a group chat its photo once downloaded
+
+A downloaded chat photo looked its chat up by the request's user ID,
+which a chat photo request doesn't have, so the photo never reached the
+chat: a group showed a new picture only once TDLib had it downloaded
+before the chat was listed. Look the chat up by its ID.
+
+No test: the whole-plugin suite, which fakes TDLib's responses, doesn't
+build (joonne/sailfish-telepathy#29).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ td-client.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/td-client.cpp b/td-client.cpp
+index 8f51e0d..e398238 100644
+--- a/td-client.cpp
++++ b/td-client.cpp
+@@ -1653,7 +1653,7 @@ void PurpleTdClient::avatarDownloadResponse(uint64_t requestId, td::td_api::obje
+                     updatePrivateChat(m_data, chat, *user);
+             } else if (request->chatId.valid()) {
+                 m_data.updateSmallChatPhoto(request->chatId, std::move(file));
+-                const td::td_api::chat *chat = m_data.getPrivateChatByUserId(request->userId);
++                const td::td_api::chat *chat = m_data.getChat(request->chatId);
+                 if (chat && isChatInContactList(*chat, nullptr)) {
+                     BasicGroupId basicGroupId = getBasicGroupId(*chat);
+                     SupergroupId supergroupId = getSupergroupId(*chat);
+-- 
+2.98.0
+

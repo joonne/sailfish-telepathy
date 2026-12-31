@@ -302,7 +302,11 @@ Names in People:
 4. **N3, names in People** (contactsd, new fork [joonne/contactsd](https://github.com/joonne/contactsd) branch `sailfish` on 1.5.0). **Done 2026-12-29**, contactsd 1.5.0-1.19.1.6 (patches 0001–0006), meta 100: contactsd named a contact from its alias only when it first stored it, so a contact first seen by its ID (Signal before profiles arrive, Telegram before N1) and any renamed contact kept the old name. A contact's name now follows its alias while it is the one taken from the previous alias or from the contact's ID, or the contact has none; a name set in People stays. A rename stores the whole contact, as the database writes the regenerated display label (index letter) only for the details saved ([#27](https://github.com/joonne/sailfish-telepathy/issues/27), qtcontacts-sqlite). The roster cache, which decides what a sync updates, was read even when of another version; it is now left unread, and its version 3 synchronises every contact whole once, to repair those stored before. 14 unit tests. Checked on both phones: the Telegram deleted accounts read "Deleted Account" under D. People entries of contacts that left the roster while disconnected stay (2 Telegram, 3 Signal on the Jolla, deleted by hand): removing them safely needs the connection managers to report complete rosters first, [#28](https://github.com/joonne/sailfish-telepathy/issues/28); dropped from 0.5.0 until users ask.
 
 Group events:
-4. **E1** (tdlib-purple): TDLib's service messages (group created, member joined or left, title or picture changed, contact joined Telegram) become notices such as "Ada joined the group", written as system messages; one pure helper per kind, one test per cycle. Checked on the phone that commhistoryd and Messages keep them as notices, or the gap goes to its owner.
+4. **E1** (tdlib-purple): TDLib's service messages (group created, member joined or left, title or picture changed, contact joined Telegram) become notices such as "Ada joined the group", written as system messages; one pure helper per kind, one test per cycle. Checked on the phone that commhistoryd and Messages keep them as notices, or the gap goes to its owner. **Done 2026-12-31** with E1b, meta 118, checked on the Jolla:
+   - tdlib-purple 37 writes the notices; commhistoryd 1.17.4.23 keeps a connection manager's non-mailbox Notice as a received event marked `notice`, without a notification; Haze 31 sends libpurple's notices as Notices (its silent-route workaround undone); the Messages patch 0.2.0-23 (POC P21) shows them as centred lines.
+   - Found on the way: re-listing a group's members cleared and re-added them all, so Messages showed "you left the group" and "joined" lines (tdlib-purple 38 updates them in place).
+   - A group's picture never changed after the first: tdlib-purple 39 gives a downloaded chat photo to its chat (looked up by user ID before), tdlib-purple 40 handles `updateChatPhoto`, libpurple 3 (our first patch to it) tells an aliased chat's conversation about its new icon, and Haze 32's code generator honours `EmitsChangedSignal` as telepathy-glib's does, so Picture1 and MemberRoles1 changes now reach clients. The picture now changes in place on the open group page. tdlib-purple 39 and 40 have no tests; they're listed in [#29](https://github.com/joonne/sailfish-telepathy/issues/29).
+   - The libpurple patch is in Pidgin's style, to offer upstream later (ask first).
 
 Edited mark:
 5. **D1** (the patch): "edited" goes after the message's text, by the time, as in the networks' apps.
@@ -320,7 +324,25 @@ The group's picture and description:
 
 11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes. Issues fixed so far, to close on publishing: [#20](https://github.com/joonne/sailfish-telepathy/issues/20) (N1, N3), [#21](https://github.com/joonne/sailfish-telepathy/issues/21) (N2, N3; contacts with no name anywhere are #22's).
 
-Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures, #26 small gaps; #11 muting open (network mutes only, or dropped).
+Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures (planned below as A0–A4), #26 small gaps; #11 muting open (network mutes only, or dropped).
+
+### Pictures and media from the conversation, A0–A4, B0–B2, C0–C2 (planned 2026-12-31, not started)
+
+Each step names the component that owns it; a read-only spike comes first wherever the data path isn't known yet.
+
+1. **A0, spike**: why People and Messages show no Telegram or Signal contact pictures though notifications do ([#14](https://github.com/joonne/sailfish-telepathy/issues/14)). Read how nemo-qml-plugin-contacts picks a contact's picture and how contactsd stores the Telepathy avatar (P7's note). Ends in a decision, not code.
+2. **A1, contact cards in People**: the fix in the owner A0 names (contactsd or nemo-qml-plugin-contacts), test first. Messages reads the same contacts, so this may give it the pictures too.
+3. **A2, conversation list**: whether stock Messages shows the pictures once A1 is in; if not, the Messages patch shows them in the stock list style.
+4. **A3, group conversation**: each member's message shows their picture next to their name; the sender's contact from the member list (nemo-qml-plugin-messages), the view in the patch.
+5. **A4, group page**: each member row shows their picture, from the same contacts, in the patch.
+6. **B0, spike**: how the stock attach button works for MMS (its content picker and what it hands on), and how our share plugins send files (Telegram via Haze, Signal via telepathy-signal).
+7. **B1, attaching in the conversation**: the patch offers the stock content picker in Telegram and Signal chats; the file goes as a message part, as a share does. Gaps in a connection manager are fixed there, test first.
+8. **B2, caption**: the text in the field goes with the media.
+9. **C0, spike**: why our own shared media doesn't show inline: the sent message stored without its parts (telepathy-signal's `storeSent`, Haze's sent path), or commhistoryd keeping parts only for received messages.
+10. **C1, sent media as parts**: in commhistoryd (sent messages' parts) and the connection managers (announcing them), test first. Also fixes the race noted above: telepathy-signal stores shares itself because commhistoryd may miss a share channel's MessageSent.
+11. **C2, the view**: the patch shows sent media like received media; no change expected if C1 stores the same parts.
+
+Order: A0–A2, then C0–C1, then B0–B2, then A3–A4. Each increment checked on the Jolla, and the Xperia for Signal, counts only; workarounds (e.g. Messages reading pictures from somewhere other than contacts) asked first. Open: one release or two (pictures, media), and whether A0 runs alongside 0.5.0's remaining items.
 
 ### Feature matrix tests, M0–M3 (planned 2026-12-27)
 
