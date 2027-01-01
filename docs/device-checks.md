@@ -51,3 +51,21 @@ Several need a friend to send something; marked *(friend)*.
 
 **Reactions**
 - [ ] *(friend)* A reaction shows in the conversation as a silent line naming who reacted, the emoji and the start of the message, without a notification (Signal 9c, Telegram 9d-3, [rich-messages.md](rich-messages.md)).
+
+## The Messages patch, after every patch or Sailfish OS change
+
+Not ticked off: repeat these whenever the patch or Messages changes (a new patch release, a Sailfish OS upgrade). Its pages import Messages' own Sailfish.Messages module, which the SDK lacks, so only their logic is unit-tested (`poc-tools/qmltest.sh` in the POC); this list covers the rest. Check on Telegram and Signal.
+
+- [ ] Patchmanager applies "Messages: Telegram and Signal" without errors, and Messages starts after the restart.
+- [ ] Without the patch applied, plain messaging still works: received messages show, a reply goes out.
+- [ ] A group's header names the group, and messages in it name their senders.
+- [ ] Sent messages show sent, delivered and read marks.
+- [ ] A reaction shows under its message; React, Reply, Edit and Delete are in a message's menu and work.
+- [ ] A reply shows its quote; tapping the quote scrolls to the message.
+- [ ] An edited message says "edited" on a line under its time, and its text keeps its full width.
+- [ ] A group event (someone joined or left, a new title or picture) shows as a centred line, without a notification.
+- [ ] Received photos and files show under their message.
+- [ ] Typing shows who is typing.
+- [ ] The group page (swipe left in a group): picture, description, members with their count, owner and admins first with their titles or roles.
+- [ ] Tapping a member on the group page opens their card; one not in People has Save and Link, and the card names the network.
+- [ ] Group chats in the conversation list are named by their network ("Telegram", "Signal").
