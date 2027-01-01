@@ -337,7 +337,7 @@ Contact pictures (A, [#14](https://github.com/joonne/sailfish-telepathy/issues/1
 
 1. **A0, spike**, **done 2027-01-01**: the pictures were stored, but contactsd linked them to TelepathyQt's avatar cache under `~/.cache/telepathy`, which none of the sandbox permissions of Messages and People opens; notifications (lipstick, not sandboxed) could read them. Owner: contactsd.
 2. **A1, pictures in People** (contactsd), **done 2027-01-01**, contactsd 1.5.0-1.19.1.7 (patch 0007), meta 124: a contact's avatar is copied, named by its contents, to the contacts' avatar folder (`data/avatars` under the generic data location, opened by the Contacts permission) and the copy linked; a new roster cache version synchronises the contacts in full once to copy those already stored. Checked: Telegram and Signal contact cards show their pictures. A linked contact shows a picture set in People, else its most recently changed one.
-3. **A2, the conversation list and the chat header** (the patch): stock Messages shows no contact pictures there at all (only for a shared vCard), so the patch shows them with stock Sailfish.Contacts' `ContactAvatar`.
+3. **A2, the conversation list and the chat header** (the patch), **tried and dropped 2027-01-01**: stock Messages shows no contact pictures there at all (only for a shared vCard), so this would have been new UI rather than stock's. POC P25 added them (a square, cropped picture as People shows it, else a tile in the contact's colour with the initial, from stock `ContactsUtil`), built as patch 0.2.0-27, meta 125, but it was a bit too much for now: the pictures on the contact cards are enough. Taken out of the POC; not shipped.
 
 ### History, H0–H3 (planned 2026-12-31, not started)
 
