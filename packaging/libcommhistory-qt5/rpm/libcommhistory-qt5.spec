@@ -4,7 +4,7 @@ Name:       libcommhistory-qt5
 Summary:    Communications event history database API
 Version:    1.13.1
 # Above Jolla's 1.13.1-1.22.2.jolla so it replaces the installed build.
-Release:    1.22.2.7
+Release:    1.22.2.9
 License:    LGPLv2
 URL:        https://github.com/sailfishos/libcommhistory
 # Sailfish OS upstream, tag 1.13.1.
@@ -16,6 +16,7 @@ Patch2:     0003-Name-chat-rooms-in-the-conversation-list.patch
 Patch3:     0004-Name-chat-rooms-by-their-title-in-the-names-of-a-gro.patch
 Patch4:     0005-Find-a-loaded-event-by-its-message-token-for-views.patch
 Patch5:     0006-Find-the-row-of-a-loaded-event-by-its-message-token.patch
+Patch6:     0007-Date-a-conversation-without-events-by-when-it-was-made.patch
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Contacts)
 BuildRequires:  pkgconfig(Qt5Qml)

@@ -1,0 +1,165 @@
+From fa6187a4887f76932df0cc787ba4606bb6488f43 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 1 Jan 2027 07:19:06 +0200
+Subject: [PATCH] Date a conversation without events by when it was made
+
+A group had no time of its own: it took its start and end from its
+last event, so a conversation opened before anyone wrote there, such
+as a room an account brings back, was dated 1970 and sorted last.
+Record when a group is made as its last modification, date a group
+without events by it, both as it is added and as it reads back, and
+let a group's first event date it, however old the event is.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/databaseio.cpp                     | 16 ++++++--
+ src/groupmanager.cpp                   |  3 +-
+ tests/ut_groupmodel/groupmodeltest.cpp | 53 +++++++++++++++++++++++++-
+ tests/ut_groupmodel/groupmodeltest.h   |  5 +++
+ 4 files changed, 71 insertions(+), 6 deletions(-)
+
+diff --git a/src/databaseio.cpp b/src/databaseio.cpp
+index 9cd956c..3191dc6 100644
+--- a/src/databaseio.cpp
++++ b/src/databaseio.cpp
+@@ -929,6 +929,15 @@ bool DatabaseIO::addGroup(Group &group)
+         return false;
+     }
+ 
++    // A new group is modified as it is made
++    if (group.lastModifiedT() == 0)
++        group.setLastModified(QDateTime::currentDateTime());
++    // and dated by it until its first event, as it reads back
++    if (group.endTimeT() == 0)
++        group.setEndTimeT(group.lastModifiedT());
++    if (group.startTimeT() == 0)
++        group.setStartTimeT(group.lastModifiedT());
++
+     QueryHelper::FieldList fields = QueryHelper::groupFields(group, Group::allProperties());
+     QSqlQuery query = QueryHelper::insertQuery("INSERT INTO Groups (:fields) VALUES (:values)", fields);
+ 
+@@ -955,16 +964,17 @@ void DatabaseIOPrivate::readGroupResult(QSqlQuery &query, Group &group)
+     group.setChatType(static_cast<Group::ChatType>(query.value(3).toInt()));
+     group.setChatName(query.value(4).toString());
+     group.setLastModifiedT(query.value(5).toUInt());
+-    // startTime and endTime are below
++    // startTime and endTime are below: a group without events yet is
++    // dated when it was last modified, as made
+     group.setUnreadMessages(query.value(8).toInt());
+ 
+     if (query.value(6).isNull())
+-        group.setStartTimeT(0);
++        group.setStartTimeT(group.lastModifiedT());
+     else
+         group.setStartTimeT(query.value(6).toUInt());
+ 
+     if (query.value(7).isNull())
+-        group.setEndTimeT(0);
++        group.setEndTimeT(group.lastModifiedT());
+     else
+         group.setEndTimeT(query.value(7).toUInt());
+ 
+diff --git a/src/groupmanager.cpp b/src/groupmanager.cpp
+index 473d934..609b5f0 100644
+--- a/src/groupmanager.cpp
++++ b/src/groupmanager.cpp
+@@ -286,7 +286,8 @@ void GroupManagerPrivate::eventsAddedSlot(const QList<Event> &events)
+         if (!go)
+             continue;
+ 
+-        if (event.endTimeT() >= go->endTimeT()) {
++        // A group's first event dates it, whenever it was made
++        if (go->lastEventId() < 0 || event.endTimeT() >= go->endTimeT()) {
+             qCDebug(lcCommHistory) << Q_FUNC_INFO << ": updating group" << go->id();
+             go->setLastEventId(event.id());
+             if (event.type() == Event::MMSEvent) {
+diff --git a/tests/ut_groupmodel/groupmodeltest.cpp b/tests/ut_groupmodel/groupmodeltest.cpp
+index 10be32f..18985c9 100644
+--- a/tests/ut_groupmodel/groupmodeltest.cpp
++++ b/tests/ut_groupmodel/groupmodeltest.cpp
+@@ -179,8 +179,9 @@ void GroupModelTest::addGroups()
+     QCOMPARE(group.localUid(), group1.localUid());
+     QCOMPARE(group.recipients(), group1.recipients());
+     QCOMPARE(group.chatName(), group1.chatName());
+-    QVERIFY(group.startTime().isValid() == false);
+-    QVERIFY(group.endTime().isValid() == false);
++    // No events yet: dated when it was made
++    QCOMPARE(group.startTime(), group.lastModified());
++    QCOMPARE(group.endTime(), group.lastModified());
+     QCOMPARE(group.unreadMessages(), 0);
+     QCOMPARE(group.lastEventId(), -1);
+     QCOMPARE(group.subscriberIdentity(), QString());
+@@ -825,6 +826,54 @@ void GroupModelTest::contactGroupChatName()
+     QCOMPARE(chatName, QString("Book club"));
+ }
+ 
++void GroupModelTest::anAddedGroupKnowsWhenItWasMade()
++{
++    const QDateTime before = QDateTime::currentDateTime().addSecs(-1);
++    Group group;
++    addTestGroup(group, ACCOUNT1, "made@localhost");
++
++    Group stored;
++    QVERIFY(DatabaseIO::instance()->getGroup(group.id(), stored));
++    QVERIFY(stored.lastModified() >= before);
++}
++
++void GroupModelTest::aGroupWithoutEventsIsDatedWhenItWasMade()
++{
++    Group group;
++    addTestGroup(group, ACCOUNT1, "empty@localhost");
++
++    Group stored;
++    QVERIFY(DatabaseIO::instance()->getGroup(group.id(), stored));
++    QCOMPARE(stored.endTime(), stored.lastModified());
++}
++
++void GroupModelTest::anAddedGroupIsDatedWhenItWasMade()
++{
++    Group group;
++    addTestGroup(group, ACCOUNT1, "announced@localhost");
++
++    // As it is announced to other processes, before anyone reads it again
++    QCOMPARE(group.endTime(), group.lastModified());
++}
++
++void GroupModelTest::anAddedGroupStartsWhenItWasMade()
++{
++    Group group;
++    addTestGroup(group, ACCOUNT1, "announcedstart@localhost");
++
++    QCOMPARE(group.startTime(), group.lastModified());
++}
++
++void GroupModelTest::aGroupWithoutEventsStartsWhenItWasMade()
++{
++    Group group;
++    addTestGroup(group, ACCOUNT1, "unstarted@localhost");
++
++    Group stored;
++    QVERIFY(DatabaseIO::instance()->getGroup(group.id(), stored));
++    QCOMPARE(stored.startTime(), stored.lastModified());
++}
++
+ void GroupModelTest::cleanupTestCase()
+ {
+     deleteAll();
+diff --git a/tests/ut_groupmodel/groupmodeltest.h b/tests/ut_groupmodel/groupmodeltest.h
+index 73d8d7d..5fc5c66 100644
+--- a/tests/ut_groupmodel/groupmodeltest.h
++++ b/tests/ut_groupmodel/groupmodeltest.h
+@@ -64,6 +64,11 @@ private slots:
+     void noRemoteId();
+     void endTimeUpdate();
+     void contactGroupChatName();
++    void anAddedGroupKnowsWhenItWasMade();
++    void aGroupWithoutEventsIsDatedWhenItWasMade();
++    void aGroupWithoutEventsStartsWhenItWasMade();
++    void anAddedGroupIsDatedWhenItWasMade();
++    void anAddedGroupStartsWhenItWasMade();
+     void cleanupTestCase();
+     void cleanup();
+ 
+-- 
+2.98.0
+
