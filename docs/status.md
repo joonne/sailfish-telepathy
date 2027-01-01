@@ -331,6 +331,14 @@ Conversations without messages:
 
 Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures (planned below as A0–A4), #26 small gaps; #11 muting open (network mutes only, or dropped).
 
+### 0.6.0, pictures and media (planned 2027-01-01)
+
+Contact pictures (A, [#14](https://github.com/joonne/sailfish-telepathy/issues/14)), a message's picture (M: in notifications, no "[image]" text), our own shares in the chat (C), sending from the chat (B); the steps are those of "Pictures and media from the conversation" below, with M added. Also planned: tidying our patches to Sailfish packages (T0–T2) and a round of presage and libsignal-service-rs contributions (U0–U2).
+
+1. **A0, spike**, **done 2027-01-01**: the pictures were stored, but contactsd linked them to TelepathyQt's avatar cache under `~/.cache/telepathy`, which none of the sandbox permissions of Messages and People opens; notifications (lipstick, not sandboxed) could read them. Owner: contactsd.
+2. **A1, pictures in People** (contactsd), **done 2027-01-01**, contactsd 1.5.0-1.19.1.7 (patch 0007), meta 124: a contact's avatar is copied, named by its contents, to the contacts' avatar folder (`data/avatars` under the generic data location, opened by the Contacts permission) and the copy linked; a new roster cache version synchronises the contacts in full once to copy those already stored. Checked: Telegram and Signal contact cards show their pictures. A linked contact shows a picture set in People, else its most recently changed one.
+3. **A2, the conversation list and the chat header** (the patch): stock Messages shows no contact pictures there at all (only for a shared vCard), so the patch shows them with stock Sailfish.Contacts' `ContactAvatar`.
+
 ### History, H0–H3 (planned 2026-12-31, not started)
 
 Telegram: tdlib-purple remembers each chat's last shown message and fills only gaps after it (at most 80), so a chat with no remembered message, every chat after a new sign-in, shows no history before the first message that reaches the phone. Signal: the Storage Service holds no messages; removing the account deletes its history in Messages, while re-registering in place keeps it.

@@ -3,7 +3,7 @@
 Name: contactsd
 Version: 1.5.0
 # Above Jolla's 1.5.0-1.19.1.jolla so it replaces the installed build.
-Release: 1.19.1.6
+Release: 1.19.1.7
 Summary: Telepathy <> QtContacts bridge for contacts
 URL: https://github.com/sailfishos/contactsd/
 License: LGPLv2+ and (LGPLv2 or LGPLv2 with Nokia Qt LGPL Exception v1.1)
@@ -17,6 +17,7 @@ Patch2: 0003-Name-a-contact-named-by-their-ID-from-their-alias.patch
 Patch3: 0004-Store-the-name-an-alias-change-gives-a-contact.patch
 Patch4: 0005-Synchronise-contacts-in-full-once-to-name-them-by-th.patch
 Patch5: 0006-Store-a-renamed-contact-whole-to-file-it-under-its-n.patch
+Patch6: 0007-Store-a-contact-s-avatar-where-readers-of-contacts-m.patch
 Requires: systemd
 Requires: systemd-user-session-targets
 BuildRequires: pkgconfig(Qt5Core)

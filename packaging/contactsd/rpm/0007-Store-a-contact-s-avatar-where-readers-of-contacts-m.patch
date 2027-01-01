@@ -1,0 +1,282 @@
+From fc7ab43c0ba2f488d5b8608c047cfff83509943d Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 1 Jan 2027 17:59:14 +0200
+Subject: [PATCH] Store a contact's avatar where readers of contacts may open
+ it
+
+contactsd linked a contact's avatar to Telepathy's own avatar cache, under
+~/.cache/telepathy, which sandboxed apps that read contacts (People,
+Messages) may not open, so they showed no picture while notifications did.
+It now stores a copy, named by its contents, in the contacts' avatar folder
+(data/avatars under the generic data location) and links that. A new roster
+cache version synchronises the contacts in full once, to copy the avatars of
+those already stored.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/telepathy/cdtpavatarcopy.cpp    | 27 +++++++++++
+ plugins/telepathy/cdtpavatarcopy.h      | 17 +++++++
+ plugins/telepathy/cdtprostercache.h     |  5 +-
+ plugins/telepathy/cdtpstorage.cpp       |  9 ++++
+ plugins/telepathy/telepathy.pro         |  2 +
+ tests/tests.pro                         |  2 +-
+ tests/ut_aliasname/test-aliasname.cpp   | 12 +++++
+ tests/ut_avatarcopy/test-avatarcopy.cpp | 61 +++++++++++++++++++++++++
+ tests/ut_avatarcopy/ut_avatarcopy.pro   | 13 ++++++
+ 9 files changed, 145 insertions(+), 3 deletions(-)
+ create mode 100644 plugins/telepathy/cdtpavatarcopy.cpp
+ create mode 100644 plugins/telepathy/cdtpavatarcopy.h
+ create mode 100644 tests/ut_avatarcopy/test-avatarcopy.cpp
+ create mode 100644 tests/ut_avatarcopy/ut_avatarcopy.pro
+
+diff --git a/plugins/telepathy/cdtpavatarcopy.cpp b/plugins/telepathy/cdtpavatarcopy.cpp
+new file mode 100644
+index 0000000..59dfcfc
+--- /dev/null
++++ b/plugins/telepathy/cdtpavatarcopy.cpp
+@@ -0,0 +1,27 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#include "cdtpavatarcopy.h"
++
++#include <QCryptographicHash>
++#include <QDir>
++#include <QFile>
++
++QString cdtpAvatarCopy(const QString &source, const QString &dir)
++{
++    QFile file(source);
++    if (!file.open(QIODevice::ReadOnly))
++        return QString();
++    const QByteArray data = file.readAll();
++
++    QDir().mkpath(dir);
++    // Named by its contents, as the account's own avatar is.
++    const QString copy = QDir(dir).filePath(QString::fromLatin1(
++            QCryptographicHash::hash(data, QCryptographicHash::Md5).toHex()));
++    QFile::copy(source, copy);
++    return copy;
++}
+diff --git a/plugins/telepathy/cdtpavatarcopy.h b/plugins/telepathy/cdtpavatarcopy.h
+new file mode 100644
+index 0000000..ee3e005
+--- /dev/null
++++ b/plugins/telepathy/cdtpavatarcopy.h
+@@ -0,0 +1,17 @@
++/** This file is part of Contacts daemon
++ **
++ ** GNU Lesser General Public License Usage
++ ** This file may be used under the terms of the GNU Lesser General Public License
++ ** version 2.1 as published by the Free Software Foundation.
++ **/
++
++#ifndef CDTPAVATARCOPY_H
++#define CDTPAVATARCOPY_H
++
++#include <QString>
++
++// A copy of the avatar file source in dir, for whoever reads the contact
++// (Telepathy's avatar cache is private to it); its path.
++QString cdtpAvatarCopy(const QString &source, const QString &dir);
++
++#endif
+diff --git a/plugins/telepathy/cdtprostercache.h b/plugins/telepathy/cdtprostercache.h
+index 74e335e..f546303 100644
+--- a/plugins/telepathy/cdtprostercache.h
++++ b/plugins/telepathy/cdtprostercache.h
+@@ -12,8 +12,9 @@
+ 
+ // The version of the roster cache's format. A new version synchronises the
+ // contacts in full once: 2, as names now follow aliases; 3, as a rename now
+-// stores the display label.
+-static const int CDTpRosterCacheVersion = 3;
++// stores the display label; 4, as avatars are now copied for readers of
++// contacts.
++static const int CDTpRosterCacheVersion = 4;
+ 
+ // The roster cache a stream holds; none if written in another version.
+ template<typename Cache>
+diff --git a/plugins/telepathy/cdtpstorage.cpp b/plugins/telepathy/cdtpstorage.cpp
+index 7114d34..e21baaa 100644
+--- a/plugins/telepathy/cdtpstorage.cpp
++++ b/plugins/telepathy/cdtpstorage.cpp
+@@ -36,6 +36,7 @@
+ #include <seasidecache.h>
+ 
+ #include "cdtpaliasname.h"
++#include "cdtpavatarcopy.h"
+ #include "cdtpchanges.h"
+ 
+ #include <QContact>
+@@ -50,6 +51,7 @@
+ 
+ #include <QContactAddress>
+ #include <QContactAvatar>
++#include <QStandardPaths>
+ #include <QContactBirthday>
+ #include <QContactDisplayLabel>
+ #include <QContactEmailAddress>
+@@ -1805,6 +1807,13 @@ CDTpContact::Changes updateContactDetails(QNetworkAccessManager &network, QConta
+         if (avatarPath.isEmpty()) {
+             avatarPath = contact->avatarData().fileName;
+         }
++        // Telepathy's avatar cache is private to it, and apps that read
++        // contacts may not open it: store a copy where contacts' avatars are
++        // kept for them.
++        if (!avatarPath.isEmpty()) {
++            avatarPath = cdtpAvatarCopy(avatarPath, QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
++                                                    + QStringLiteral("/data/avatars"));
++        }
+ 
+         QContactAvatar avatar = existing.detail<QContactAvatar>();
+ 
+diff --git a/plugins/telepathy/telepathy.pro b/plugins/telepathy/telepathy.pro
+index 565aaf7..b059ca1 100644
+--- a/plugins/telepathy/telepathy.pro
++++ b/plugins/telepathy/telepathy.pro
+@@ -55,6 +55,7 @@ HEADERS  = cdtpaccount.h \
+     devicepresenceadaptor.h \
+     cdtpavatarupdate.h \
+     cdtpaliasname.h \
++    cdtpavatarcopy.h \
+     cdtpchanges.h \
+     cdtprostercache.h
+ 
+@@ -70,6 +71,7 @@ SOURCES  = cdtpaccount.cpp \
+     devicepresenceadaptor.cpp \
+     cdtpavatarupdate.cpp \
+     cdtpaliasname.cpp \
++    cdtpavatarcopy.cpp \
+     cdtpchanges.cpp
+ 
+ VERSIONED_PACKAGENAME=contactsd-1.0
+diff --git a/tests/tests.pro b/tests/tests.pro
+index 1ab7c2b..866ffef 100644
+--- a/tests/tests.pro
++++ b/tests/tests.pro
+@@ -23,7 +23,7 @@
+ PACKAGENAME = contactsd
+ 
+ TEMPLATE = subdirs
+-SUBDIRS += libtelepathy ut_birthdayplugin ut_telepathyplugin ut_simplugin ut_aliasname
++SUBDIRS += libtelepathy ut_birthdayplugin ut_telepathyplugin ut_simplugin ut_aliasname ut_avatarcopy
+ 
+ ut_telepathyplugin.depends = libtelepathy
+ 
+diff --git a/tests/ut_aliasname/test-aliasname.cpp b/tests/ut_aliasname/test-aliasname.cpp
+index caae8fd..dda4768 100644
+--- a/tests/ut_aliasname/test-aliasname.cpp
++++ b/tests/ut_aliasname/test-aliasname.cpp
+@@ -115,6 +115,18 @@ private slots:
+         QVERIFY((cdtpReadRosterCache<QHash<QString, int>>(in).isEmpty()));
+     }
+ 
++    // Contacts stored before their avatars were copied for readers of
++    // contacts are synchronised in full once more, to copy them.
++    void aRosterCacheFromBeforeAvatarsWereCopiedIsNotRead()
++    {
++        QByteArray data;
++        QDataStream out(&data, QIODevice::WriteOnly);
++        out << 3 << QHash<QString, int>({ { QStringLiteral("id1"), 1 } });
++
++        QDataStream in(data);
++        QVERIFY((cdtpReadRosterCache<QHash<QString, int>>(in).isEmpty()));
++    }
++
+     // A contact without a cached record, as after a new cache version, is
+     // stored whole, even with nothing of it changed.
+     void aContactWithoutACachedRecordIsStoredWhole()
+diff --git a/tests/ut_avatarcopy/test-avatarcopy.cpp b/tests/ut_avatarcopy/test-avatarcopy.cpp
+new file mode 100644
+index 0000000..68438ed
+--- /dev/null
++++ b/tests/ut_avatarcopy/test-avatarcopy.cpp
+@@ -0,0 +1,61 @@
++#include "cdtpavatarcopy.h"
++
++#include <QTemporaryDir>
++#include <QtTest>
++
++class TestAvatarCopy : public QObject
++{
++    Q_OBJECT
++
++    static QString writeFile(const QString &path, const QByteArray &data)
++    {
++        QFile file(path);
++        file.open(QIODevice::WriteOnly);
++        file.write(data);
++        return path;
++    }
++
++    static QByteArray readFile(const QString &path)
++    {
++        QFile file(path);
++        file.open(QIODevice::ReadOnly);
++        return file.readAll();
++    }
++
++private slots:
++    void theCopyHoldsTheAvatar()
++    {
++        QTemporaryDir cache, avatars;
++        const QString source = writeFile(cache.path() + QStringLiteral("/token"), "picture");
++
++        QCOMPARE(readFile(cdtpAvatarCopy(source, avatars.path())), QByteArray("picture"));
++    }
++
++    void anotherAvatarHasACopyOfItsOwn()
++    {
++        QTemporaryDir cache, avatars;
++        cdtpAvatarCopy(writeFile(cache.path() + QStringLiteral("/token1"), "picture"), avatars.path());
++        const QString other = writeFile(cache.path() + QStringLiteral("/token2"), "another picture");
++
++        QCOMPARE(readFile(cdtpAvatarCopy(other, avatars.path())), QByteArray("another picture"));
++    }
++
++    void anAvatarThatCantBeReadHasNoCopy()
++    {
++        QTemporaryDir cache, avatars;
++
++        QCOMPARE(cdtpAvatarCopy(cache.path() + QStringLiteral("/missing"), avatars.path()), QString());
++    }
++
++    void theFolderIsMadeForTheFirstCopy()
++    {
++        QTemporaryDir cache, data;
++        const QString source = writeFile(cache.path() + QStringLiteral("/token"), "picture");
++
++        QCOMPARE(readFile(cdtpAvatarCopy(source, data.path() + QStringLiteral("/data/avatars"))),
++                 QByteArray("picture"));
++    }
++};
++
++QTEST_GUILESS_MAIN(TestAvatarCopy)
++#include "test-avatarcopy.moc"
+diff --git a/tests/ut_avatarcopy/ut_avatarcopy.pro b/tests/ut_avatarcopy/ut_avatarcopy.pro
+new file mode 100644
+index 0000000..bdc31a1
+--- /dev/null
++++ b/tests/ut_avatarcopy/ut_avatarcopy.pro
+@@ -0,0 +1,13 @@
++TARGET = ut_avatarcopy
++TEMPLATE = app
++CONFIG += test
++QT -= gui
++QT += testlib
++
++INCLUDEPATH += $$PWD/../../plugins/telepathy
++HEADERS += $$PWD/../../plugins/telepathy/cdtpavatarcopy.h
++SOURCES += test-avatarcopy.cpp \
++    $$PWD/../../plugins/telepathy/cdtpavatarcopy.cpp
++
++target.path = /opt/tests/contactsd
++INSTALLS += target
+-- 
+2.98.0
+
