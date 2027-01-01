@@ -309,7 +309,7 @@ Group events:
    - The libpurple patch is in Pidgin's style, to offer upstream later (ask first).
 
 Edited mark:
-5. **D1** (the patch): "edited" goes after the message's text, by the time, as in the networks' apps.
+5. **D1** (the patch): "edited" goes after the message's text, by the time, as in the networks' apps. **Done 2027-01-01** ([#6](https://github.com/joonne/sailfish-telepathy/issues/6)), Messages patch 0.2.0-24 (POC P22), meta 121: the mark is a line of its own under the time, in the time's colour one size smaller, so the time column keeps its width and the text isn't narrowed; our read ticks go under it. Checked on the Jolla.
 
 A card for members not in People:
 6. **C1** (the patch): tapping such a member opens a contact card for an unsaved person with their network ID and name and Sailfish's own "add to People", from stock Sailfish.Contacts components (checked first).
@@ -325,7 +325,7 @@ The group's picture and description:
 Conversations without messages:
 13. **#8, dated when made** ([#8](https://github.com/joonne/sailfish-telepathy/issues/8)), **done 2027-01-01**, libcommhistory 1.22.2.9 (patch 0007), meta 120: a conversation had no time of its own, only its last message's, so one made before anyone wrote (a restored or newly listed Signal group, a Telegram group opened from Settings) was dated 1970 and sorted last. libcommhistory now records when a conversation is made (`lastModified`), dates it by that until its first message, both as it's added and announced and as it reads back, and lets its first message date it however old. Checked on the Jolla: a Telegram group opened from Settings, and deleted and opened again, shows at the top dated now, live. Conversations made before the fix keep 1970 until their next message.
 
-11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes. Issues fixed so far, to close on publishing: [#8](https://github.com/joonne/sailfish-telepathy/issues/8) (13), [#20](https://github.com/joonne/sailfish-telepathy/issues/20) (N1, N3), [#21](https://github.com/joonne/sailfish-telepathy/issues/21) (N2, N3; contacts with no name anywhere are #22's).
+11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes. Issues fixed so far, to close on publishing: [#6](https://github.com/joonne/sailfish-telepathy/issues/6) (D1), [#8](https://github.com/joonne/sailfish-telepathy/issues/8) (13), [#20](https://github.com/joonne/sailfish-telepathy/issues/20) (N1, N3), [#21](https://github.com/joonne/sailfish-telepathy/issues/21) (N2, N3; contacts with no name anywhere are #22's).
 
 Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures (planned below as A0–A4), #26 small gaps; #11 muting open (network mutes only, or dropped).
 

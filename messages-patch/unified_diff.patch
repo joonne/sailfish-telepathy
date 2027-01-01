@@ -612,7 +612,7 @@ index cad24e6..e727588 100644
      function _findPage() {
          var parentItem = parent
 diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
-index aa56138..67f5f5c 100644
+index aa56138..2d8d954 100644
 --- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
 +++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
 @@ -11,12 +11,30 @@ ListItem {
@@ -643,7 +643,7 @@ index aa56138..67f5f5c 100644
 +                                                    senderLabel.height + quoteBlock.height + textLabel.implicitHeight
 +                                                    + attachments.height + attachments.anchors.topMargin
 +                                                    + reactionsLabel.height + errorLabel.height,
-+                                                    timeLabel.y + timeLabel.height + receipt.height)
++                                                    timeLabel.y + timeLabel.height + editedLabel.height + receipt.height)
                                             + Theme.paddingSmall
      Behavior on contentHeight {
          NumberAnimation {
@@ -661,28 +661,38 @@ index aa56138..67f5f5c 100644
      Image {
          id: retryIcon
  
-@@ -43,15 +68,150 @@ ListItem {
-         horizontalAlignment: Text.AlignRight
+@@ -48,10 +73,161 @@ ListItem {
+         opacity: textLabel.opacity - Theme.opacityFaint
+     }
  
-         font.pixelSize: Theme.fontSizeExtraSmall
--        text: modelData ? Format.formatDate(modelData.startTime, Formatter.TimeValue) : ""
-+        // An edited message says so before its time (extra property "edited",
-+        // set by commhistoryd).
++    // An edited message says so under its time, as the networks' apps mark
++    // it by the time, leaving the text its width (extra property "edited",
++    // set by commhistoryd).
++    Label {
++        id: editedLabel
++
 +        readonly property bool edited: modelData !== null && modelData.extraProperties !== undefined
 +                                       && String(modelData.extraProperties.edited) === "true"
-+        readonly property string editedText: {
++
++        anchors {
++            top: timeLabel.bottom
++            left: timeLabel.left
++            right: timeLabel.right
++        }
++        height: visible ? implicitHeight : 0
++        visible: edited && timeLabel.visible
++        horizontalAlignment: Text.AlignRight
++        truncationMode: TruncationMode.Fade
++        font.pixelSize: Theme.fontSizeTiny
++        text: {
 +            //% "edited"
 +            var text = qsTrId("messages-la-message_edited")
 +            return text === "messages-la-message_edited" ? "edited" : text
 +        }
++        color: timeLabel.color
++        opacity: timeLabel.opacity
++    }
 +
-+        text: modelData ? (edited ? editedText + " \u00b7 " : "")
-+                          + Format.formatDate(modelData.startTime, Formatter.TimeValue)
-+                        : ""
-         color: (!inbound || message.highlighted) ? Theme.highlightColor : Theme.primaryColor
-         opacity: textLabel.opacity - Theme.opacityFaint
-     }
- 
 +    Label {
 +        id: senderLabel
 +
@@ -783,7 +793,7 @@ index aa56138..67f5f5c 100644
 +        readonly property bool sent: delivered || eventStatus === CommHistory.SentStatus
 +
 +        anchors {
-+            top: timeLabel.bottom
++            top: editedLabel.bottom
 +            right: timeLabel.right
 +        }
 +        width: firstCheck.width + (read ? Theme.paddingMedium : 0)
@@ -814,7 +824,7 @@ index aa56138..67f5f5c 100644
          anchors {
              left: timeLabel.right
              leftMargin: Theme.paddingMedium
-@@ -61,12 +221,81 @@ ListItem {
+@@ -61,12 +237,81 @@ ListItem {
  
          font.pixelSize: Theme.fontSizeSmall
          wrapMode: Text.Wrap
@@ -897,7 +907,7 @@ index aa56138..67f5f5c 100644
      Label {
          id: errorLabel
  
-@@ -74,7 +303,7 @@ ListItem {
+@@ -74,7 +319,7 @@ ListItem {
          anchors {
              left: textLabel.left
              right: retryIcon.left

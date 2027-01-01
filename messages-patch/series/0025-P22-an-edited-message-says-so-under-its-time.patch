@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 1 Jan 2027 08:44:42 +0200
+Subject: [PATCH] P22: an edited message says so under its time
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/conversation/IMMessageDelegate.qml | 38 +++++++++++++++++-------
+ 1 file changed, 27 insertions(+), 11 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+index 67f5f5c..2d8d954 100644
+--- a/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
++++ b/usr/share/jolla-messages/pages/conversation/IMMessageDelegate.qml
+@@ -34,7 +34,7 @@ ListItem {
+                                                     senderLabel.height + quoteBlock.height + textLabel.implicitHeight
+                                                     + attachments.height + attachments.anchors.topMargin
+                                                     + reactionsLabel.height + errorLabel.height,
+-                                                    timeLabel.y + timeLabel.height + receipt.height)
++                                                    timeLabel.y + timeLabel.height + editedLabel.height + receipt.height)
+                                            + Theme.paddingSmall
+     Behavior on contentHeight {
+         NumberAnimation {
+@@ -68,21 +68,37 @@ ListItem {
+         horizontalAlignment: Text.AlignRight
+ 
+         font.pixelSize: Theme.fontSizeExtraSmall
+-        // An edited message says so before its time (extra property "edited",
+-        // set by commhistoryd).
++        text: modelData ? Format.formatDate(modelData.startTime, Formatter.TimeValue) : ""
++        color: (!inbound || message.highlighted) ? Theme.highlightColor : Theme.primaryColor
++        opacity: textLabel.opacity - Theme.opacityFaint
++    }
++
++    // An edited message says so under its time, as the networks' apps mark
++    // it by the time, leaving the text its width (extra property "edited",
++    // set by commhistoryd).
++    Label {
++        id: editedLabel
++
+         readonly property bool edited: modelData !== null && modelData.extraProperties !== undefined
+                                        && String(modelData.extraProperties.edited) === "true"
+-        readonly property string editedText: {
++
++        anchors {
++            top: timeLabel.bottom
++            left: timeLabel.left
++            right: timeLabel.right
++        }
++        height: visible ? implicitHeight : 0
++        visible: edited && timeLabel.visible
++        horizontalAlignment: Text.AlignRight
++        truncationMode: TruncationMode.Fade
++        font.pixelSize: Theme.fontSizeTiny
++        text: {
+             //% "edited"
+             var text = qsTrId("messages-la-message_edited")
+             return text === "messages-la-message_edited" ? "edited" : text
+         }
+-
+-        text: modelData ? (edited ? editedText + " \u00b7 " : "")
+-                          + Format.formatDate(modelData.startTime, Formatter.TimeValue)
+-                        : ""
+-        color: (!inbound || message.highlighted) ? Theme.highlightColor : Theme.primaryColor
+-        opacity: textLabel.opacity - Theme.opacityFaint
++        color: timeLabel.color
++        opacity: timeLabel.opacity
+     }
+ 
+     Label {
+@@ -185,7 +201,7 @@ ListItem {
+         readonly property bool sent: delivered || eventStatus === CommHistory.SentStatus
+ 
+         anchors {
+-            top: timeLabel.bottom
++            top: editedLabel.bottom
+             right: timeLabel.right
+         }
+         width: firstCheck.width + (read ? Theme.paddingMedium : 0)
