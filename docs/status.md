@@ -238,6 +238,8 @@ Note for Q3: a Telegram reply may quote only part of a message (`quote` in `repl
 
 ### Noticed on the phone, 2026-12-25 (not planned yet)
 
+- **The account's "Description" is our name** (noticed 2027-01-01, a gap, not ours to fix). Settings shows an account's display name as "Description" (`AccountMainSettingsDisplay` in the proprietary jolla-settings-accounts, which has no property for the label); the Signal account plugin uses it as the Signal profile name and the Telegram sign-in fills it with the account's name. Stock Messages falls back to it where it has no contact to name the network by (a group's account line, an unsaved person's card); the Messages patch now names those by the network (POC P24). Renaming the field is not possible without changing that component; the alternative is a "Name" field of our own in the account plugins, with "Description" left as the account's label.
+
 User-visible items are tracked as [GitHub issues](https://github.com/joonne/sailfish-telepathy/issues) since 2026-12-28; this file keeps the decisions, the plans and what was checked on the phones, and links each to its issue.
 
 Owners to be confirmed before each becomes an increment.
@@ -312,7 +314,7 @@ Edited mark:
 5. **D1** (the patch): "edited" goes after the message's text, by the time, as in the networks' apps. **Done 2027-01-01** ([#6](https://github.com/joonne/sailfish-telepathy/issues/6)), Messages patch 0.2.0-24 (POC P22), meta 121: the mark is a line of its own under the time, in the time's colour one size smaller, so the time column keeps its width and the text isn't narrowed; our read ticks go under it. Checked on the Jolla.
 
 A card for members not in People:
-6. **C1** (the patch): tapping such a member opens a contact card for an unsaved person with their network ID and name and Sailfish's own "add to People", from stock Sailfish.Contacts components (checked first).
+6. **C1** (the patch): tapping such a member opens a contact card for an unsaved person with their network ID and name and Sailfish's own "add to People", from stock Sailfish.Contacts components (checked first). **Done 2027-01-01** ([#22](https://github.com/joonne/sailfish-telepathy/issues/22)), Messages patch 0.2.0-25 (POC P23): a member without a People contact opens stock `ContactCardPage` with an unsaved person made as stock Messages makes one for a 1:1 chat (their account on this one and the group's name for them), whose pull-down has stock Save and Link. Signal members are mostly in People already (telepathy-signal's contact list holds every peer presage knows, which contactsd copies), so mostly Telegram members get Save. Patch 0.2.0-26 (P24), meta 123: group chats in the conversation list and unsaved people's cards name the network ("Telegram", "Signal") instead of the account's display name, which is ours. Checked on the Jolla.
 
 The group's picture and description:
 7. **P0, spike**: Telepathy's RoomConfig (Description, and whether there is an avatar), how TelepathyQt reads it, and what tdlib-purple, libpurple and presage give.
@@ -325,7 +327,7 @@ The group's picture and description:
 Conversations without messages:
 13. **#8, dated when made** ([#8](https://github.com/joonne/sailfish-telepathy/issues/8)), **done 2027-01-01**, libcommhistory 1.22.2.9 (patch 0007), meta 120: a conversation had no time of its own, only its last message's, so one made before anyone wrote (a restored or newly listed Signal group, a Telegram group opened from Settings) was dated 1970 and sorted last. libcommhistory now records when a conversation is made (`lastModified`), dates it by that until its first message, both as it's added and announced and as it reads back, and lets its first message date it however old. Checked on the Jolla: a Telegram group opened from Settings, and deleted and opened again, shows at the top dated now, live. Conversations made before the fix keep 1970 until their next message.
 
-11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes. Issues fixed so far, to close on publishing: [#6](https://github.com/joonne/sailfish-telepathy/issues/6) (D1), [#8](https://github.com/joonne/sailfish-telepathy/issues/8) (13), [#20](https://github.com/joonne/sailfish-telepathy/issues/20) (N1, N3), [#21](https://github.com/joonne/sailfish-telepathy/issues/21) (N2, N3; contacts with no name anywhere are #22's).
+11. **Release**: notes, pins, the full builds, publishing (asked first), and the issues closed with notes. Issues fixed so far, to close on publishing: [#22](https://github.com/joonne/sailfish-telepathy/issues/22) (C1), [#6](https://github.com/joonne/sailfish-telepathy/issues/6) (D1), [#8](https://github.com/joonne/sailfish-telepathy/issues/8) (13), [#20](https://github.com/joonne/sailfish-telepathy/issues/20) (N1, N3), [#21](https://github.com/joonne/sailfish-telepathy/issues/21) (N2, N3; contacts with no name anywhere are #22's).
 
 Not in 0.5.0: #24 admins, #25 invites and leaving, #14 contact pictures (planned below as A0–A4), #26 small gaps; #11 muting open (network mutes only, or dropped).
 

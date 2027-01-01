@@ -5,7 +5,7 @@
 
 Name:       sailfish-telepathy
 Version:    0.1.0
-Release:    121
+Release:    123
 Summary:    Telegram and Signal in the Sailfish OS Messages app
 License:    GPL-2.0-or-later
 URL:        https://github.com/joonne/sailfish-telepathy
@@ -31,7 +31,7 @@ Requires:   contactsd = 1.5.0-1.19.1.6
 # The Messages patch draws what Messages has no view for (reactions,
 # quotes, edits); plain messaging works without it.
 # pins patch
-Requires:   sailfish-telepathy-messages-patch = 0.2.0-24
+Requires:   sailfish-telepathy-messages-patch = 0.2.0-26
 # end pins
 
 %description messages

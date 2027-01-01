@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 1 Jan 2027 09:25:22 +0200
+Subject: [PATCH] P23: a group page opens a card for members not in People
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml | 34 +++++++++++++++++++++++++++++++---
+ 1 file changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index a86b0f9..a832050 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -2,6 +2,7 @@ import QtQuick 2.0
+ import Sailfish.Silica 1.0
+ import Sailfish.Messages 1.0
+ import Sailfish.Contacts 1.0
++import org.nemomobile.contacts 1.0
+ 
+ // A group conversation's page, attached in place of a contact card: the
+ // group's title, the network it is on, its picture, what it is about, and
+@@ -35,6 +36,31 @@ Page {
+         return member.self ? null : MessageUtils.peopleModel.personByOnlineAccount(localUid, member.id)
+     }
+ 
++    // A member not in People as stock Messages makes an unsaved person for
++    // a conversation's address: their account on this one, and the name the
++    // group knows them by, for the card's Save and Link.
++    Component {
++        id: unsavedPersonComponent
++        Person {}
++    }
++
++    function unsavedPersonOf(member) {
++        var person = unsavedPersonComponent.createObject(page)
++        person.resolveOnlineAccount(localUid, member.id, true)
++        if (!person.id) {
++            if (member.alias)
++                person.firstName = member.alias
++            person.accountDetails = [{
++                'type': Person.OnlineAccountType,
++                'accountUri': member.id,
++                'accountPath': localUid,
++                'serviceProvider': MessageUtils.telepathyAccounts.displayName(localUid),
++                'index': -1
++            }]
++        }
++        return person
++    }
++
+     // "Members · 12": the members' section of the page.
+     function membersText(count) {
+         //% "Members"
+@@ -157,10 +183,12 @@ Page {
+                 font.pixelSize: Theme.fontSizeSmall
+             }
+ 
+-            // Only a contact has a card to open.
++            // A member's card: their contact's, or one for saving them.
+             onClicked: {
+-                if (person)
+-                    pageStack.animatorPush("Sailfish.Contacts.ContactCardPage", { "contact": person })
++                if (member.self)
++                    return
++                pageStack.animatorPush("Sailfish.Contacts.ContactCardPage",
++                                       { "contact": person || unsavedPersonOf(member) })
+             }
+         }
+ 

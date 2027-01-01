@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jonne Pihlanen <jonne.pihlanen@gmail.com>
+Date: Fri, 1 Jan 2027 10:24:42 +0200
+Subject: [PATCH] P24: groups and unsaved contacts are named by their network
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pages/GroupPage.qml                  | 16 +++-------------
+ pages/common/CurrentConversation.qml |  4 +++-
+ pages/common/network.js              | 16 ++++++++++++++++
+ pages/groups/GroupDelegate.qml       | 10 ++++++++++
+ 4 files changed, 32 insertions(+), 14 deletions(-)
+ create mode 100644 pages/common/network.js
+
+diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
+index a832050..5fb20b9 100644
+--- a/usr/share/jolla-messages/pages/GroupPage.qml
++++ b/usr/share/jolla-messages/pages/GroupPage.qml
+@@ -3,6 +3,7 @@ import Sailfish.Silica 1.0
+ import Sailfish.Messages 1.0
+ import Sailfish.Contacts 1.0
+ import org.nemomobile.contacts 1.0
++import "common/network.js" as Network
+ 
+ // A group conversation's page, attached in place of a contact card: the
+ // group's title, the network it is on, its picture, what it is about, and
+@@ -12,23 +13,12 @@ Page {
+ 
+     property QtObject groupConversation
+ 
+-    // The network's name, as Messages names a contact's account: by its
+-    // provider (serviceProviderDisplayName), which contactsd sets on our
+-    // own contact's account from Mission Control's storage information.
+-    // Messages may not read the accounts themselves (its sandbox has no
+-    // Accounts permission), and the account's display name is the name its
+-    // contacts see.
+     readonly property QtObject selfPerson: MessageUtils.peopleModel.selfPerson()
+     readonly property var channel: groupConversation ? groupConversation.message : null
+     readonly property string localUid: channel ? channel.localUid : ""
+ 
+     function networkName(localUid) {
+-        var accounts = selfPerson ? selfPerson.accountDetails : []
+-        for (var i = 0; i < accounts.length; i++) {
+-            if (accounts[i].accountPath === localUid)
+-                return accounts[i].serviceProviderDisplayName || ""
+-        }
+-        return ""
++        return Network.name(selfPerson, localUid)
+     }
+ 
+     // A member's People contact, if they have one on this account.
+@@ -54,7 +44,7 @@ Page {
+                 'type': Person.OnlineAccountType,
+                 'accountUri': member.id,
+                 'accountPath': localUid,
+-                'serviceProvider': MessageUtils.telepathyAccounts.displayName(localUid),
++                'serviceProvider': networkName(localUid) || MessageUtils.telepathyAccounts.displayName(localUid),
+                 'index': -1
+             }]
+         }
+diff --git a/usr/share/jolla-messages/pages/common/CurrentConversation.qml b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
+index 094e6d1..721e5ce 100644
+--- a/usr/share/jolla-messages/pages/common/CurrentConversation.qml
++++ b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
+@@ -4,6 +4,7 @@ import org.nemomobile.contacts 1.0
+ import org.nemomobile.commhistory 1.0
+ import Sailfish.Contacts 1.0
+ import Sailfish.Messages 1.0
++import "network.js" as Network
+ 
+ Item {
+     id: conversation
+@@ -182,7 +183,8 @@ Item {
+                     'type': Person.OnlineAccountType,
+                     'accountUri': imAccounts[i].remoteUid,
+                     'accountPath': imAccounts[i].localUid,
+-                    'serviceProvider': MessageUtils.telepathyAccounts.displayName(imAccounts[i].localUid),
++                    'serviceProvider': Network.name(MessageUtils.peopleModel.selfPerson(), imAccounts[i].localUid)
++                                       || MessageUtils.telepathyAccounts.displayName(imAccounts[i].localUid),
+                     'index': -1
+                 })
+             }
+diff --git a/usr/share/jolla-messages/pages/common/network.js b/usr/share/jolla-messages/pages/common/network.js
+new file mode 100644
+index 0000000..63b537c
+--- /dev/null
++++ b/usr/share/jolla-messages/pages/common/network.js
+@@ -0,0 +1,16 @@
++.pragma library
++
++// The network's name, as Messages names a contact's account: by its
++// provider (serviceProviderDisplayName), which contactsd sets on our own
++// contact's account from Mission Control's storage information. Messages
++// may not read the accounts themselves (its sandbox has no Accounts
++// permission), and the account's display name is the name its contacts
++// see. Empty when our contact has no such account.
++function name(selfPerson, localUid) {
++    var accounts = selfPerson ? selfPerson.accountDetails : []
++    for (var i = 0; i < accounts.length; i++) {
++        if (accounts[i].accountPath === localUid)
++            return accounts[i].serviceProviderDisplayName || ""
++    }
++    return ""
++}
+diff --git a/usr/share/jolla-messages/pages/groups/GroupDelegate.qml b/usr/share/jolla-messages/pages/groups/GroupDelegate.qml
+index d122bba..01d97be 100644
+--- a/usr/share/jolla-messages/pages/groups/GroupDelegate.qml
++++ b/usr/share/jolla-messages/pages/groups/GroupDelegate.qml
+@@ -4,6 +4,7 @@ import org.nemomobile.contacts 1.0
+ import org.nemomobile.commhistory 1.0
+ import Sailfish.Contacts 1.0
+ import Sailfish.Messages 1.0
++import "../common/network.js" as Network
+ 
+ ListItem {
+     id: delegate
+@@ -25,6 +26,15 @@ ListItem {
+             return ""
+         }
+ 
++        // A group has no contact whose account names the network, and the
++        // account's own display name is ours: name it by the network.
++        if (!person) {
++            var network = Network.name(MessageUtils.peopleModel.selfPerson(),
++                                       model.lastEventGroup.localUid)
++            if (network)
++                return network
++        }
++
+         return MessageUtils.accountDisplayName(person,
+                                                model.lastEventGroup.localUid,
+                                                model.lastEventGroup.remoteUids[0])

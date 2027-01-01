@@ -149,14 +149,16 @@ index f8ec827..9774017 100644
              }
 diff --git a/usr/share/jolla-messages/pages/GroupPage.qml b/usr/share/jolla-messages/pages/GroupPage.qml
 new file mode 100644
-index 0000000..a86b0f9
+index 0000000..5fb20b9
 --- /dev/null
 +++ b/usr/share/jolla-messages/pages/GroupPage.qml
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,187 @@
 +import QtQuick 2.0
 +import Sailfish.Silica 1.0
 +import Sailfish.Messages 1.0
 +import Sailfish.Contacts 1.0
++import org.nemomobile.contacts 1.0
++import "common/network.js" as Network
 +
 +// A group conversation's page, attached in place of a contact card: the
 +// group's title, the network it is on, its picture, what it is about, and
@@ -166,28 +168,42 @@ index 0000000..a86b0f9
 +
 +    property QtObject groupConversation
 +
-+    // The network's name, as Messages names a contact's account: by its
-+    // provider (serviceProviderDisplayName), which contactsd sets on our
-+    // own contact's account from Mission Control's storage information.
-+    // Messages may not read the accounts themselves (its sandbox has no
-+    // Accounts permission), and the account's display name is the name its
-+    // contacts see.
 +    readonly property QtObject selfPerson: MessageUtils.peopleModel.selfPerson()
 +    readonly property var channel: groupConversation ? groupConversation.message : null
 +    readonly property string localUid: channel ? channel.localUid : ""
 +
 +    function networkName(localUid) {
-+        var accounts = selfPerson ? selfPerson.accountDetails : []
-+        for (var i = 0; i < accounts.length; i++) {
-+            if (accounts[i].accountPath === localUid)
-+                return accounts[i].serviceProviderDisplayName || ""
-+        }
-+        return ""
++        return Network.name(selfPerson, localUid)
 +    }
 +
 +    // A member's People contact, if they have one on this account.
 +    function personOf(member) {
 +        return member.self ? null : MessageUtils.peopleModel.personByOnlineAccount(localUid, member.id)
++    }
++
++    // A member not in People as stock Messages makes an unsaved person for
++    // a conversation's address: their account on this one, and the name the
++    // group knows them by, for the card's Save and Link.
++    Component {
++        id: unsavedPersonComponent
++        Person {}
++    }
++
++    function unsavedPersonOf(member) {
++        var person = unsavedPersonComponent.createObject(page)
++        person.resolveOnlineAccount(localUid, member.id, true)
++        if (!person.id) {
++            if (member.alias)
++                person.firstName = member.alias
++            person.accountDetails = [{
++                'type': Person.OnlineAccountType,
++                'accountUri': member.id,
++                'accountPath': localUid,
++                'serviceProvider': networkName(localUid) || MessageUtils.telepathyAccounts.displayName(localUid),
++                'index': -1
++            }]
++        }
++        return person
 +    }
 +
 +    // "Members · 12": the members' section of the page.
@@ -312,10 +328,12 @@ index 0000000..a86b0f9
 +                font.pixelSize: Theme.fontSizeSmall
 +            }
 +
-+            // Only a contact has a card to open.
++            // A member's card: their contact's, or one for saving them.
 +            onClicked: {
-+                if (person)
-+                    pageStack.animatorPush("Sailfish.Contacts.ContactCardPage", { "contact": person })
++                if (member.self)
++                    return
++                pageStack.animatorPush("Sailfish.Contacts.ContactCardPage",
++                                       { "contact": person || unsavedPersonOf(member) })
 +            }
 +        }
 +
@@ -367,10 +385,18 @@ index 83c1ddf..394f285 100644
                  attachedPageSource = Qt.resolvedUrl("../RecipientsPage.qml")
                  attachedPageProperties = { 'recipients': people }
 diff --git a/usr/share/jolla-messages/pages/common/CurrentConversation.qml b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
-index 87bc960..094e6d1 100644
+index 87bc960..721e5ce 100644
 --- a/usr/share/jolla-messages/pages/common/CurrentConversation.qml
 +++ b/usr/share/jolla-messages/pages/common/CurrentConversation.qml
-@@ -16,6 +16,12 @@ Item {
+@@ -4,6 +4,7 @@ import org.nemomobile.contacts 1.0
+ import org.nemomobile.commhistory 1.0
+ import Sailfish.Contacts 1.0
+ import Sailfish.Messages 1.0
++import "network.js" as Network
+ 
+ Item {
+     id: conversation
+@@ -16,6 +17,12 @@ Item {
      property string title
      property MessageChannel message: messageChannel
      property QtObject contactGroup
@@ -383,6 +409,16 @@ index 87bc960..094e6d1 100644
      property bool hasConversation: hasPeople || message.hasChannel || contactGroup !== null
      property bool modelPopulated
      property string recipients: {
+@@ -176,7 +183,8 @@ Item {
+                     'type': Person.OnlineAccountType,
+                     'accountUri': imAccounts[i].remoteUid,
+                     'accountPath': imAccounts[i].localUid,
+-                    'serviceProvider': MessageUtils.telepathyAccounts.displayName(imAccounts[i].localUid),
++                    'serviceProvider': Network.name(MessageUtils.peopleModel.selfPerson(), imAccounts[i].localUid)
++                                       || MessageUtils.telepathyAccounts.displayName(imAccounts[i].localUid),
+                     'index': -1
+                 })
+             }
 diff --git a/usr/share/jolla-messages/pages/common/MessageChannel.qml b/usr/share/jolla-messages/pages/common/MessageChannel.qml
 index e1ecacd..8e4786f 100644
 --- a/usr/share/jolla-messages/pages/common/MessageChannel.qml
@@ -563,6 +599,28 @@ index e1ecacd..8e4786f 100644
      // event should be an object with properties similar to those from EventModel
      function retryEvent(event) {
          if (event.eventId < 0)
+diff --git a/usr/share/jolla-messages/pages/common/network.js b/usr/share/jolla-messages/pages/common/network.js
+new file mode 100644
+index 0000000..63b537c
+--- /dev/null
++++ b/usr/share/jolla-messages/pages/common/network.js
+@@ -0,0 +1,16 @@
++.pragma library
++
++// The network's name, as Messages names a contact's account: by its
++// provider (serviceProviderDisplayName), which contactsd sets on our own
++// contact's account from Mission Control's storage information. Messages
++// may not read the accounts themselves (its sandbox has no Accounts
++// permission), and the account's display name is the name its contacts
++// see. Empty when our contact has no such account.
++function name(selfPerson, localUid) {
++    var accounts = selfPerson ? selfPerson.accountDetails : []
++    for (var i = 0; i < accounts.length; i++) {
++        if (accounts[i].accountPath === localUid)
++            return accounts[i].serviceProviderDisplayName || ""
++    }
++    return ""
++}
 diff --git a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml b/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
 index cad24e6..e727588 100644
 --- a/usr/share/jolla-messages/pages/conversation/ConversationTextInput.qml
@@ -1139,3 +1197,31 @@ index 631f222..ab9acd1 100644
                  //% "Delete"
                  text: qsTrId("messages-me-delete_message")
                  onClicked: remove(menu.parent)
+diff --git a/usr/share/jolla-messages/pages/groups/GroupDelegate.qml b/usr/share/jolla-messages/pages/groups/GroupDelegate.qml
+index d122bba..01d97be 100644
+--- a/usr/share/jolla-messages/pages/groups/GroupDelegate.qml
++++ b/usr/share/jolla-messages/pages/groups/GroupDelegate.qml
+@@ -4,6 +4,7 @@ import org.nemomobile.contacts 1.0
+ import org.nemomobile.commhistory 1.0
+ import Sailfish.Contacts 1.0
+ import Sailfish.Messages 1.0
++import "../common/network.js" as Network
+ 
+ ListItem {
+     id: delegate
+@@ -25,6 +26,15 @@ ListItem {
+             return ""
+         }
+ 
++        // A group has no contact whose account names the network, and the
++        // account's own display name is ours: name it by the network.
++        if (!person) {
++            var network = Network.name(MessageUtils.peopleModel.selfPerson(),
++                                       model.lastEventGroup.localUid)
++            if (network)
++                return network
++        }
++
+         return MessageUtils.accountDisplayName(person,
+                                                model.lastEventGroup.localUid,
+                                                model.lastEventGroup.remoteUids[0])
